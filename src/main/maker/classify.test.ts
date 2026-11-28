@@ -37,8 +37,12 @@ describe('classifyMakerPrompt', () => {
     'Create a custom pose pack for family photos',
     'Make a custom animation where sims do a cartwheel',
     'Add a new bubbly walkstyle for cheerful sims',
+    'Animate my Sim doing a backflip',
+    'A cartwheel animation',
+    'Add a custom pose pack',
     // Mixed request that still asks to create a 3D CAS item
-    'Make a new lace dress that also gives sims a happy moodlet'
+    'Make a new lace dress that also gives sims a happy moodlet',
+    'add a baseball jersey that gives a happy buff'
   ]
 
   const supportedPrompts = [
@@ -55,6 +59,10 @@ describe('classifyMakerPrompt', () => {
     'Stop sims from autonomously getting glasses of water',
     'Give sims a confident moodlet when wearing a new outfit',
     'Skip the idle animation when sims stand around',
+    'stop sims from doing idle animations',
+    'skip the autonomous dance animation',
+    'automatically change into CAS outfits they already own',
+    'no new meshes, just a trait that likes winter clothes',
     'Add a new painting interaction for toddlers',
     'Sims never get dirty clothes or piles of laundry',
     'Increase relationship gain from friendly interactions',

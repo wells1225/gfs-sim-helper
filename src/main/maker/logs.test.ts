@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -237,6 +237,117 @@ describe('findRelevantExceptionLog', () => {
     expect(match!.redactedTraceback.split('\n').length).toBeLessThanOrEqual(121)
     expect(match!.redactedTraceback.startsWith('(earlier lines cut)')).toBe(true)
     expect(match!.redactedTraceback).toContain("AttributeError: 'NoneType'")
+    expectClean(match!.redactedTraceback)
+  })
+
+  it('refuses a symlink to Options.ini inside the Sims folder, a hard link to Saves, and a symlinked Mods/MCCC folder', async () => {
+    const root = await simsFolder()
+    await writeFile(join(root, 'Options.ini'), '[options]\nsecret = Lila\n')
+
+    // (a) symlink named lastException.txt pointing to Options.ini inside the same Sims folder
+    try {
+      await symlink(join(root, 'Options.ini'), join(root, 'lastException.txt'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return
+      throw error
+    }
+    expect(
+      await findRelevantExceptionLog({
+        simsFolderPath: root,
+        project: PROJECT,
+        requestedLogFile: 'lastException.txt',
+        redact,
+        userNames
+      })
+    ).toBeNull()
+    expect(await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })).toBeNull()
+    await rm(join(root, 'lastException.txt'))
+
+    // (b) hard link named lastException.txt pointing to Saves/Slot_00000001.save
+    await link(join(root, 'Saves', 'Slot_00000001.save'), join(root, 'lastException.txt'))
+    expect(
+      await findRelevantExceptionLog({
+        simsFolderPath: root,
+        project: PROJECT,
+        requestedLogFile: 'lastException.txt',
+        redact,
+        userNames
+      })
+    ).toBeNull()
+    expect(await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })).toBeNull()
+    await rm(join(root, 'lastException.txt'))
+
+    // (c) symlinked Mods/MCCC folder
+    const outsideDir = join(root, '..', 'outside_mccc')
+    await mkdir(outsideDir, { recursive: true })
+    await writeFile(join(outsideDir, 'mc_lastexception.html'), mcccReport(traceback(true)))
+    await rm(join(root, 'Mods', 'MCCC'), { recursive: true, force: true })
+    await symlink(outsideDir, join(root, 'Mods', 'MCCC'))
+    expect(
+      await findRelevantExceptionLog({
+        simsFolderPath: root,
+        project: PROJECT,
+        requestedLogFile: 'Mods/MCCC/mc_lastexception.html',
+        redact,
+        userNames
+      })
+    ).toBeNull()
+    expect(await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })).toBeNull()
+  })
+
+  it('prefers newer disk logs over stale scanLogs and still finds disk logs when scanLogs points to a deleted log', async () => {
+    const root = await simsFolder()
+    await put(root, 'lastException_old.txt', lastException(traceback(false)), 30)
+    await put(root, 'lastException_new.txt', lastException(traceback(false)), 1)
+
+    const report = (file: string, at: number): LogReport => ({
+      file,
+      kind: 'exception',
+      fileModifiedAt: new Date(Date.now() - at * 60_000).toISOString(),
+      createdLocal: null,
+      gameVersion: null,
+      categoryId: null,
+      message: null,
+      count: 1,
+      frames: [],
+      modHints: [],
+      completeness: 'complete'
+    })
+
+    // (a) scanLogs only knows about the older log, disk has a newer log created after the scan
+    const newerMatch = await findRelevantExceptionLog({
+      simsFolderPath: root,
+      scanLogs: [report('lastException_old.txt', 30)],
+      project: PROJECT,
+      redact,
+      userNames
+    })
+    expect(newerMatch?.logFile).toBe('lastException_new.txt')
+
+    // (b) scanLogs points only to a deleted log, disk still has live logs
+    const liveMatch = await findRelevantExceptionLog({
+      simsFolderPath: root,
+      scanLogs: [report('lastException_deleted.txt', 0)],
+      project: PROJECT,
+      redact,
+      userNames
+    })
+    expect(liveMatch?.logFile).toBe('lastException_new.txt')
+  })
+
+  it('discards oversized single lines in scrubbedTraceback without stalling or leaking private suffixes', async () => {
+    const root = await simsFolder()
+    const hugeLine = `${'z'.repeat(10_000)} C:\\Users\\Lila\\secret.txt lila@example.com`
+    const body = `Traceback (most recent call last):\n${hugeLine}\nAttributeError: boom`
+    await put(root, 'lastException.txt', lastException(body), 1)
+
+    const t0 = performance.now()
+    const match = await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })
+    const elapsed = performance.now() - t0
+    expect(elapsed).toBeLessThan(200)
+    expect(match).not.toBeNull()
+    expect(match!.redactedTraceback).toContain('<line omitted>')
+    expect(match!.redactedTraceback).toContain('AttributeError: boom')
     expectClean(match!.redactedTraceback)
   })
 })

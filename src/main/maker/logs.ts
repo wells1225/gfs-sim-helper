@@ -2,13 +2,13 @@
 // "Fix this mod" (docs/plan/v0.4.0-mod-maker.md). Read-only: it lists folders, resolves real paths and
 // reads one bounded slice of a file through openForRead. Every line it returns has been scrubbed.
 
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, readdir, realpath } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { IsoTime, LogReport } from '../../shared/model.ts'
 import { safeSlice } from '../assist/index.ts'
 import { openForRead } from '../fs-read.ts'
 import { decodeEntities, stripHtmlTags } from '../logs/decode.ts'
-import { redactMakerText, redactTracebackLine } from './prompt.ts'
+import { LINE_OMITTED, MAX_SCRUB_LINE_CHARS, redactMakerText, redactTracebackLine } from './prompt.ts'
 
 export const MAX_TRACEBACK_READ_BYTES = 512 * 1024
 export const MAX_TRACEBACK_LINES = 120
@@ -70,33 +70,73 @@ function safeRelative(relFile: string): string | null {
   return TOP_LEVEL_LOG.test(normalized) || MCCC_LOG.test(normalized) ? normalized : null
 }
 
-/** The real path of a log, only when it resolves to a file strictly inside the Sims folder and outside Saves and Tray. */
-async function resolveInside(rootReal: string, relFile: string): Promise<string | null> {
+interface VerifiedLogTarget {
+  real: string
+  dev: bigint
+  ino: bigint
+  mtimeMs: bigint
+}
+
+/**
+ * Verifies every path segment from rootReal down to relFile with lstat (refusing any symlink or
+ * hard-link alias), then confirms realpath still resolves to a valid exception log strictly inside
+ * rootReal and outside Saves/Tray.
+ */
+async function resolveInside(rootReal: string, relFile: string): Promise<VerifiedLogTarget | null> {
+  const segments = relFile.split('/')
+  let current = rootReal
+  let leafDev = 0n
+  let leafIno = 0n
+  let leafMtimeMs = 0n
+
+  for (let i = 0; i < segments.length; i += 1) {
+    current = join(current, segments[i]!)
+    let info
+    try {
+      info = await lstat(current, { bigint: true })
+    } catch {
+      return null
+    }
+    if (info.isSymbolicLink()) return null
+    const isLast = i === segments.length - 1
+    if (!isLast) {
+      if (!info.isDirectory()) return null
+    } else {
+      if (!info.isFile()) return null
+      if (info.nlink !== 1n || info.ino === 0n) return null
+      leafDev = info.dev
+      leafIno = info.ino
+      leafMtimeMs = info.mtimeMs
+    }
+  }
+
   let real: string
   try {
-    real = await realpath(join(rootReal, ...relFile.split('/')))
+    real = await realpath(current)
   } catch {
     return null
   }
   const back = relative(rootReal, real)
   if (back === '') return null
-  const parts = back.split(/[\\/]/)
-  if (parts[0] === '..' || /^[A-Za-z]:/.test(back) || back.startsWith('/') || back.startsWith('\\')) return null
+  const normalizedBack = back.replace(/\\/g, '/')
+  const parts = normalizedBack.split('/')
+  if (parts[0] === '..' || /^[A-Za-z]:/.test(normalizedBack) || normalizedBack.startsWith('/')) return null
   if (parts.some((part) => part === '' || BAD_SEGMENT.test(part))) return null
-  return real
+  if (safeRelative(normalizedBack) === null) return null
+  return { real, dev: leafDev, ino: leafIno, mtimeMs: leafMtimeMs }
 }
 
 /** One bounded slice of the log: the whole file, or its newest end when it is larger than the cap. */
 async function readLog(rootReal: string, relFile: string): Promise<ReadLog | null> {
-  const real = await resolveInside(rootReal, relFile)
-  if (real === null) return null
+  const target = await resolveInside(rootReal, relFile)
+  if (target === null) return null
   let handle
   try {
-    const info = await stat(real, { bigint: true })
-    if (!info.isFile()) return null
-    handle = await openForRead(real)
+    handle = await openForRead(target.real)
     const identity = handle.identity
-    if (!identity || !identity.isFile || identity.dev !== info.dev || identity.ino !== info.ino) return null
+    if (!identity || !identity.isFile || identity.ino === 0n || identity.dev !== target.dev || identity.ino !== target.ino) {
+      return null
+    }
     const toRead = Math.min(handle.size, MAX_TRACEBACK_READ_BYTES)
     const start = handle.size - toRead
     const buffer = Buffer.alloc(toRead)
@@ -106,7 +146,7 @@ async function readLog(rootReal: string, relFile: string): Promise<ReadLog | nul
       const firstBreak = text.search(/\r?\n|\r/)
       text = firstBreak === -1 ? '' : text.slice(firstBreak + 1)
     }
-    const mtime = new Date(Number(info.mtimeMs))
+    const mtime = new Date(Number(target.mtimeMs))
     const fileModifiedAt = Number.isNaN(mtime.getTime()) ? new Date(0).toISOString() : mtime.toISOString()
     return { relFile, fileModifiedAt, text }
   } catch {
@@ -221,7 +261,9 @@ function scrubbedTraceback(raw: string, redact: (text: string) => string, userNa
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop()
   const cutLines = lines.length > MAX_TRACEBACK_LINES
   const kept = cutLines ? lines.slice(-MAX_TRACEBACK_LINES) : lines
-  const scrubbed = kept.map((line) => redactTracebackLine(line, redact, userNames)).filter((line) => line !== '')
+  const scrubbed = kept
+    .map((line) => (line.length > MAX_SCRUB_LINE_CHARS ? LINE_OMITTED : redactTracebackLine(line, redact, userNames)))
+    .filter((line) => line !== '')
 
   // The innermost frames and the error are at the end, so the end is what stays.
   const out: string[] = []
@@ -247,6 +289,7 @@ const ERROR_LINE = /^\s*[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Exit|I
 function summaryOf(raw: string, redact: (text: string) => string, userNames: readonly string[]): string {
   const lines = decodeFully(raw)
     .split(/\r\n|\r|\n/)
+    .filter((line) => line.length <= MAX_SCRUB_LINE_CHARS)
     .map((line) => line.trim())
     .filter((line) => line !== '')
   let pick: string | undefined
@@ -267,28 +310,26 @@ function newestFirst(candidates: Candidate[]): Candidate[] {
   })
 }
 
-function fromScan(scanLogs: readonly LogReport[]): Candidate[] {
-  const byFile = new Map<string, Candidate>()
+function fromScan(scanLogs: readonly LogReport[]): Map<string, string> {
+  const byFile = new Map<string, string>()
   for (const report of scanLogs) {
     if (report.kind === 'crash') continue
     const relFile = safeRelative(report.file)
     if (relFile === null) continue
     const text = [...report.modHints, ...report.frames.map((frame) => frame.path), report.message ?? ''].join('\n')
-    const known = byFile.get(relFile.toLowerCase())
-    if (known) {
-      known.reportText += `\n${text}`
-      if (Date.parse(report.fileModifiedAt) > Date.parse(known.modifiedAt)) known.modifiedAt = report.fileModifiedAt
-    } else {
-      byFile.set(relFile.toLowerCase(), { relFile, modifiedAt: report.fileModifiedAt, reportText: text })
-    }
+    const key = relFile.toLowerCase()
+    const known = byFile.get(key)
+    byFile.set(key, known === undefined ? text : `${known}\n${text}`)
   }
-  return [...byFile.values()]
+  return byFile
 }
 
 async function modifiedAt(path: string): Promise<IsoTime | null> {
   try {
-    const info = await stat(path)
-    return info.isFile() ? info.mtime.toISOString() : null
+    const info = await lstat(path, { bigint: true })
+    if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1n || info.ino === 0n) return null
+    const mtime = new Date(Number(info.mtimeMs))
+    return Number.isNaN(mtime.getTime()) ? new Date(0).toISOString() : mtime.toISOString()
   } catch {
     return null
   }
@@ -302,6 +343,7 @@ async function collectMccc(dir: string, relPrefix: string, depth: number, out: C
     return
   }
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
     const relFile = `${relPrefix}/${entry.name}`
     if (entry.isDirectory()) {
       if (depth < MCCC_SUBFOLDER_DEPTH_AT_MOST) await collectMccc(join(dir, entry.name), relFile, depth + 1, out)
@@ -324,6 +366,7 @@ async function fromDisk(rootReal: string): Promise<Candidate[]> {
   const out: Candidate[] = []
   let modsName: string | null = null
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
     if (entry.isDirectory()) {
       if (entry.name.toLowerCase() === 'mods') modsName = entry.name
       continue
@@ -366,8 +409,15 @@ export async function findRelevantExceptionLog(input: FindExceptionLogInput): Pr
     return finish(read, exceptionText(read, ids))
   }
 
-  const scanned = input.scanLogs ? fromScan(input.scanLogs) : []
-  const candidates = newestFirst(scanned.length > 0 ? scanned : await fromDisk(rootReal))
+  const scanHints = input.scanLogs ? fromScan(input.scanLogs) : null
+  const onDisk = await fromDisk(rootReal)
+  if (scanHints !== null) {
+    for (const candidate of onDisk) {
+      const hint = scanHints.get(candidate.relFile.toLowerCase())
+      if (hint !== undefined) candidate.reportText = hint
+    }
+  }
+  const candidates = newestFirst(onDisk)
 
   let newest: { read: ReadLog; raw: string } | null = null
   for (const candidate of candidates) {

@@ -30,7 +30,7 @@ const DIRECT_3D_CAS_RULES: readonly DirectRule[] = [
   {
     id: 'cc-styles-and-cas-parts',
     pattern:
-      /\b(?:(?:alpha|maxis[\s-]?match|mm)\s+(?:cc|hair|clothes|clothing|skin|eyes|lashes|eyelashes|makeup|furniture)|cas\s+(?:cc|item|items|part|parts|asset|assets|preset|presets|slider|sliders|background|clothes|clothing|hair|outfit|outfits|accessory|accessories)|build[\s/]?buy\s+(?:cc|item|items|set|pack|object|objects|furniture|decor))\b/i
+      /\b(?:(?:alpha|maxis[\s-]?match|mm)\s+(?:cc|hair|clothes|clothing|skin|eyes|lashes|eyelashes|makeup|furniture)|cas\s+(?:cc|item|items|part|parts|asset|assets|preset|presets|slider|sliders|background)|build[\s/]?buy\s+(?:cc|item|items|set|pack|object|objects|furniture|decor))\b/i
   },
   {
     id: 'recolors-and-textures',
@@ -44,9 +44,12 @@ const DIRECT_3D_CAS_RULES: readonly DirectRule[] = [
   {
     id: 'custom-animations-and-poses',
     pattern:
-      /\b(?:pose\s+pack(?:s)?|animation\s+pack(?:s)?|pose\s+player\s+poses?|(?:custom|new)\s+(?:[a-z0-9'-]+\s+){0,2}(?:poses?|animations?|walkstyles?))\b/i
+      /\b(?:pose\s+pack(?:s)?|animation\s+pack(?:s)?|pose\s+player\s+poses?|(?:custom|new)\s+(?:[a-z0-9'-]+\s+){0,2}(?:poses?|animations?|walkstyles?)|animate\s+(?:my\s+|a\s+|an\s+|the\s+|our\s+|your\s+)?(?:sims?\b|their\b|them\b|her\b|him\b))\b/i
   }
 ]
+
+const NEGATED_ASSET_DISCLAIMER =
+  /\b(?:no|without|not(?:\s+asking\s+for)?|don't\s+(?:need|want|make|add)|do\s+not\s+(?:need|want|make|add)|doesn't\s+need|does\s+not\s+need)\s+(?:any\s+)?(?:a\s+|an\s+)?(?:new\s+|custom\s+)?(?:3d\s+)?(?:mesh(?:es)?|models?|textures?|recolors?|recolours?|swatches?|animations?|poses?|walkstyles?|cas\s+(?:cc|items?|parts?|assets?|outfits?|clothes|clothing|hair)|cc|assets?)\b/gi
 
 const ASSET_CATEGORIES: readonly AssetCategory[] = [
   {
@@ -68,8 +71,18 @@ const ASSET_CATEGORIES: readonly AssetCategory[] = [
       'sweater',
       'hoodies',
       'hoodie',
+      'sweatshirts',
+      'sweatshirt',
+      'jerseys',
+      'jersey',
       'jackets',
       'jacket',
+      'blazers',
+      'blazer',
+      'pullover',
+      'overalls',
+      'vests',
+      'vest',
       'coats',
       'coat',
       'cardigan',
@@ -273,7 +286,7 @@ const ASSET_CATEGORIES: readonly AssetCategory[] = [
   },
   {
     id: 'animation-pose',
-    allowBareDescription: false,
+    allowBareDescription: true,
     terms: ['animations', 'animation', 'walkstyles', 'walkstyle', 'dance moves', 'dance move', 'poses', 'pose']
   }
 ]
@@ -292,7 +305,7 @@ const TUNING_FOLLOWUP =
 const WEAR_OR_USE_PREFIX = '(?<!\\b(?:wearing|wear|change\\s+into|putting\\s+on|put\\s+on|buying|buy|using|use)\\s+(?:a\\s+|an\\s+|the\\s+)?)'
 
 const GAMEPLAY_CUE_PATTERN =
-  /\b(?:moodlet|moodlets|buff|buffs|trait|traits|aspiration|aspirations|whim|whims|career|careers|skill|skills|autonom\w*|faster|slower|cheaper|expensive|simoleon|simoleons|money|salary|homework|relationship|relationships|romance|friendship|energy|hunger|hygiene|bladder|fun|social|comfort|comfortable|uncomfortable|motives?|needs?|lifespan|aging|pregnancy|cheat|cheats|command|commands|interaction|interactions|tuning|script|stop\s+sims?|prevent\s+sims?|disable|enable|never|always|restore|gain|decay|drain|bills?|rent|school|grades?|promotion|unbreakable|laundry|cooking|dancing|sitting|sleeping|wearing|wear|change\s+clothes|change\s+into|when\s+sims?)\b/i
+  /\b(?:moodlet|moodlets|buff|buffs|trait|traits|aspiration|aspirations|whim|whims|career|careers|skill|skills|autonom\w*|automatically|skip|idle|faster|slower|cheaper|expensive|simoleon|simoleons|money|salary|homework|relationship|relationships|romance|friendship|energy|hunger|hygiene|bladder|fun|social|comfort|comfortable|uncomfortable|motives?|needs?|lifespan|aging|pregnancy|cheat|cheats|command|commands|interaction|interactions|tuning|script|stop\s+sims?|prevent\s+sims?|disable|enable|never|always|restore|gain|decay|drain|bills?|rent|school|grades?|promotion|unbreakable|laundry|cooking|dancing|sitting|sleeping|wearing|wear|change\s+clothes|change\s+into|when\s+sims?)\b/i
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -342,22 +355,27 @@ export function classifyMakerPrompt(prompt: string): PromptClassification {
     return { supported: true }
   }
 
+  const normalized = trimmed.replace(NEGATED_ASSET_DISCLAIMER, ' ').trim()
+  if (normalized === '') {
+    return { supported: true }
+  }
+
   for (const rule of DIRECT_3D_CAS_RULES) {
-    if (rule.pattern.test(trimmed)) {
+    if (rule.pattern.test(normalized)) {
       return needs3dOrCas()
     }
   }
 
-  const hasGameplayCue = GAMEPLAY_CUE_PATTERN.test(trimmed)
+  const hasGameplayCue = GAMEPLAY_CUE_PATTERN.test(normalized)
 
   for (const category of COMPILED_CATEGORIES) {
-    if (category.creationPattern.test(trimmed)) {
+    if (category.creationPattern.test(normalized)) {
       return needs3dOrCas()
     }
-    if (category.customAssetPattern.test(trimmed)) {
+    if (category.customAssetPattern.test(normalized)) {
       return needs3dOrCas()
     }
-    if (!hasGameplayCue && category.allowBareDescription && category.bareTermPattern.test(trimmed)) {
+    if (!hasGameplayCue && category.allowBareDescription && category.bareTermPattern.test(normalized)) {
       return needs3dOrCas()
     }
   }

@@ -7,8 +7,10 @@ import {
   buildMakerFixUserPrompt,
   buildMakerSystemPrompt,
   buildMakerUserPrompt,
+  hasPrivacyLeak,
   MAKER_USER_PROMPT_CHARS_AT_MOST,
   parseMakerModelResponse,
+  redactLogLabel,
   redactMakerText,
   redactTracebackLine,
   type MakerModPayload
@@ -122,6 +124,99 @@ describe('redactMakerText', () => {
 
   it('removes her name as a whole word only, in any case', () => {
     expect(redactMakerText('LILA wants Lilac flowers', (t) => t, ['Lila'])).toBe('wants Lilac flowers')
+  })
+
+  it('scrubs generic env vars without breaking dollar prices and scrubs delimiter-separated usernames', () => {
+    const out = redactMakerText(
+      'Check $TEMP/settings.txt and ${USERPROFILE} and %CUSTOM_VAR% for $500 and $4.',
+      redact,
+      ['ExampleUser']
+    )
+    expect(out).not.toMatch(/\$TEMP|\$\{USERPROFILE\}|%CUSTOM_VAR%|settings\.txt/i)
+    expect(out).toContain('$500')
+    expect(out).toContain('$4')
+
+    const delim = redactMakerText('ExampleUser_hair and ExampleUser-mod.package and Annabelle', (t) => t, ['ExampleUser', 'Ann'])
+    expect(delim).not.toMatch(/ExampleUser/i)
+    expect(delim).toContain('Annabelle')
+
+    const frame = redactTracebackLine(
+      'File "C:\\Users\\ExampleUser\\Documents\\Electronic Arts\\The Sims 4\\Mods\\ExampleUser_hair\\file.py", line 9, in f',
+      (t) => t,
+      ['ExampleUser']
+    )
+    expect(frame).not.toMatch(/ExampleUser/i)
+    expect(frame).toContain('file.py')
+  })
+
+  it('discards oversized lines and scans huge single-token strings in linear time (<50ms)', () => {
+    const huge = `${'a'.repeat(80_000)}`
+    const t0 = performance.now()
+    const out = redactMakerText(huge, redact, userNames)
+    const elapsed = performance.now() - t0
+    expect(out).toBe('<line omitted>')
+    expect(elapsed).toBeLessThan(50)
+
+    const t1 = performance.now()
+    expect(hasPrivacyLeak(huge, userNames)).toBe(false)
+    expect(performance.now() - t1).toBeLessThan(50)
+
+    const oversizedWithSecret = `${'x'.repeat(4_500)} C:\\Users\\Lila\\secret.txt`
+    const scrubbed = redactMakerText(oversizedWithSecret, redact, userNames)
+    expect(scrubbed).toBe('<line omitted>')
+    expectNoLeak(scrubbed)
+  })
+
+  it('exports hasPrivacyLeak covering paths, env vars, Saves/Tray, emails, and delimiter-separated usernames', () => {
+    expect(hasPrivacyLeak('Make homework twice as fast for $500', ['ExampleUser'])).toBe(false)
+    expect(hasPrivacyLeak('C:\\Users\\Lila\\file.txt')).toBe(true)
+    expect(hasPrivacyLeak('$TEMP/settings.txt')).toBe(true)
+    expect(hasPrivacyLeak('${USERPROFILE}')).toBe(true)
+    expect(hasPrivacyLeak('%APPDATA%')).toBe(true)
+    expect(hasPrivacyLeak('Saves/Slot_00000001.save')).toBe(true)
+    expect(hasPrivacyLeak('Tray/0x01.trayitem')).toBe(true)
+    expect(hasPrivacyLeak('contact lila@example.com')).toBe(true)
+    expect(hasPrivacyLeak('Mods/ExampleUser_hair/file.py', ['ExampleUser'])).toBe(true)
+    expect(hasPrivacyLeak('Annabelle likes winter', ['Ann'])).toBe(false)
+  })
+
+  it('scrubs usernames from MCCC log labels in redactLogLabel and buildMakerFixUserPrompt', () => {
+    const label = redactLogLabel('Mods/Alice Private Mods/mc_lastexception.html', (t) => t, ['Alice'])
+    expect(label).not.toMatch(/Alice/i)
+    expect(label).toContain('mc_lastexception.html')
+
+    const payload: MakerModPayload = {
+      title: 'Fast Homework',
+      summary: 'Homework is done in half the time.',
+      kind: 'script',
+      slug: 'fast_homework',
+      pythonFiles: [{ path: 'sims_helper_fast_homework/__init__.py', source: SAMPLE_INIT }],
+      tuningFiles: [],
+      stblStrings: []
+    }
+    const prompt = buildMakerFixUserPrompt({
+      payload,
+      redactedTraceback: 'AttributeError: bad',
+      logFile: 'Mods/Alice Private Mods/mc_lastexception.html',
+      redact: (t) => t,
+      userNames: ['Alice'],
+      gameVersion: null
+    })
+    expect(prompt).not.toMatch(/Alice/i)
+    expect(prompt).toContain('mc_lastexception.html')
+    expect(hasPrivacyLeak(prompt, ['Alice'])).toBe(false)
+
+    // Detects leaks embedded inside stored mod source/XML/strings inside <current_mod>
+    const leakyPrompt = buildMakerFixUserPrompt({
+      payload: {
+        ...payload,
+        stblStrings: [{ keyName: 'sims_helper_fast_homework_note', text: 'Saved at C:\\Users\\Alice\\notes.txt' }]
+      },
+      redactedTraceback: 'AttributeError: bad',
+      logFile: 'lastException.txt',
+      gameVersion: null
+    })
+    expect(hasPrivacyLeak(leakyPrompt, ['Alice'])).toBe(true)
   })
 })
 
@@ -352,5 +447,40 @@ describe('parseMakerModelResponse', () => {
     expect(result.ok && Object.keys(result.payload).sort()).toEqual(
       ['kind', 'pythonFiles', 'slug', 'stblStrings', 'summary', 'title', 'tuningFiles'].sort()
     )
+  })
+
+  it('requires __init__.py in the root mod package and every nested subdirectory', () => {
+    const helperOnly = parseMakerModelResponse(
+      reply({
+        slug: 'demo',
+        pythonFiles: [{ path: 'sims_helper_demo/helpers.py', source: 'X = 1\n' }]
+      })
+    )
+    expect(helperOnly.ok).toBe(false)
+    if (!helperOnly.ok) expect(helperOnly.why).toBe('invalid-output')
+
+    const missingSubInit = parseMakerModelResponse(
+      reply({
+        slug: 'demo',
+        pythonFiles: [
+          { path: 'sims_helper_demo/__init__.py', source: 'X = 1\n' },
+          { path: 'sims_helper_demo/sub/x.py', source: 'Y = 2\n' }
+        ]
+      })
+    )
+    expect(missingSubInit.ok).toBe(false)
+    if (!missingSubInit.ok) expect(missingSubInit.why).toBe('invalid-output')
+
+    const nestedWithInit = parseMakerModelResponse(
+      reply({
+        slug: 'demo',
+        pythonFiles: [
+          { path: 'sims_helper_demo/__init__.py', source: 'X = 1\n' },
+          { path: 'sims_helper_demo/sub/__init__.py', source: 'Y = 2\n' },
+          { path: 'sims_helper_demo/sub/x.py', source: 'Z = 3\n' }
+        ]
+      })
+    )
+    expect(nestedWithInit.ok).toBe(true)
   })
 })

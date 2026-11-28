@@ -237,12 +237,64 @@ describe('packTs4Script', () => {
       }
     }
   })
+
+  it('fails closed when any packaged directory or nested directory is missing __init__.py', () => {
+    const missingRootInit = packTs4Script([{ path: 'pkg/mod.py', source: 'X = 1\n' }])
+    expect(missingRootInit.ok).toBe(false)
+    if (!missingRootInit.ok) expect(missingRootInit.why).toBe('pack-error')
+
+    const missingNestedInit = packTs4Script([
+      { path: 'pkg/__init__.py', source: 'X = 1\n' },
+      { path: 'pkg/sub/mod.py', source: 'Y = 2\n' }
+    ])
+    expect(missingNestedInit.ok).toBe(false)
+    if (!missingNestedInit.ok) expect(missingNestedInit.why).toBe('pack-error')
+
+    const nestedOk = packTs4Script([
+      { path: 'pkg/__init__.py', source: 'X = 1\n' },
+      { path: 'pkg/sub/__init__.py', source: 'Y = 2\n' },
+      { path: 'pkg/sub/mod.py', source: 'Z = 3\n' }
+    ])
+    expect(nestedOk.ok).toBe(true)
+  })
+
+  it('writes timezone-independent DOS timestamp bytes (2025-01-01 00:00:00) and identical hashes across timezones', () => {
+    const packed = packTs4Script([{ path: 'tz_test.py', source: 'X = 1\n' }])
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+
+    const view = new DataView(packed.bytes.buffer, packed.bytes.byteOffset, packed.bytes.byteLength)
+    // Local file header signature PK\x03\x04, mod time at offset 10, mod date at offset 12
+    expect(view.getUint32(0, true)).toBe(0x04034b50)
+    expect(view.getUint16(10, true)).toBe(0x0000)
+    expect(view.getUint16(12, true)).toBe(0x5a21)
+
+    const hashInTz = (tz: string): string =>
+      execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `import('./src/main/maker/pack.ts').then((m) => { const r = m.packTs4Script([{ path: 'tz_test.py', source: 'X = 1\\n' }]); if (!r.ok) process.exit(1); process.stdout.write(r.sha256) })`
+        ],
+        { encoding: 'utf8', env: { ...process.env, TZ: tz } }
+      ).trim()
+
+    const utcHash = hashInTz('UTC')
+    const nyHash = hashInTz('America/New_York')
+    const tokyoHash = hashInTz('Asia/Tokyo')
+    expect(utcHash).toBe(packed.sha256)
+    expect(nyHash).toBe(utcHash)
+    expect(tokyoHash).toBe(utcHash)
+  })
 })
 
 describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
+  const SAMPLE_BUFF_ID = fnv64HighBit('SimsHelper_CozyBuff')
+  const SAMPLE_MODULE_ID = fnv64HighBit('SimsHelper_FastHomework')
+
   const SAMPLE_BUFF_XML = [
     '<?xml version="1.0" encoding="utf-8"?>',
-    '<I c="Buff" i="buff" m="buffs.buff" n="SimsHelper_CozyBuff" s="1234567890123456789">',
+    `<I c="Buff" i="buff" m="buffs.buff" n="SimsHelper_CozyBuff" s="${SAMPLE_BUFF_ID.toString(10)}">`,
     '  <T n="audio_sting_on_add">39b2aa4a:00000000:8af8b916cf64c646</T>',
     '  <T n="buff_description">0x11223344</T>',
     '  <T n="buff_name">0x55667788</T>',
@@ -257,7 +309,7 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
 
   const SAMPLE_MODULE_XML = [
     '<?xml version="1.0" encoding="utf-8"?>',
-    '<M n="SimsHelper_FastHomework" s="9876543210">',
+    `<M n="SimsHelper_FastHomework" s="${SAMPLE_MODULE_ID.toString(10)}">`,
     '  <C n="HomeworkTuning">',
     '    <T n="speed_multiplier">2.0</T>',
     '  </C>',
@@ -334,12 +386,12 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
           {
             type: '0x6017E896',
             group: '0x00000000',
-            instance: `0x${1234567890123456789n.toString(16).toUpperCase().padStart(16, '0')}`
+            instance: `0x${SAMPLE_BUFF_ID.toString(16).toUpperCase().padStart(16, '0')}`
           },
           {
             type: '0x03B33DDF',
             group: '0x00000000',
-            instance: `0x${9876543210n.toString(16).toUpperCase().padStart(16, '0')}`
+            instance: `0x${SAMPLE_MODULE_ID.toString(16).toUpperCase().padStart(16, '0')}`
           },
           {
             type: `0x${STBL_TYPE.toString(16).toUpperCase().padStart(8, '0')}`,
@@ -474,7 +526,9 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
     if (!unknownTypeRes.ok) expect(unknownTypeRes.why).toBe('pack-error')
 
     const hexInstanceRes = packTuningPackage({
-      tuningFiles: [{ path: 'hex.xml', xml: '<I i="snippet" n="HexTest" s="0x8000000000001234" />' }],
+      tuningFiles: [
+        { path: 'hex.xml', xml: '<I i="snippet" n="HexTest" s="0x8000000000001234" />', instance: 0x8000000000001234n }
+      ],
       compress: false
     })
     expect(hexInstanceRes.ok).toBe(true)
@@ -484,5 +538,102 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
       expect(view.getUint32(idx, true)).toBe(TUNING_TYPE_IDS.snippet)
       expect((BigInt(view.getUint32(idx + 8, true)) << 32n) | BigInt(view.getUint32(idx + 12, true))).toBe(0x8000000000001234n)
     }
+  })
+
+  it('matches official S4TK DBPF tuning type IDs and rejects conflicting resourceType vs XML i', () => {
+    expect(TUNING_TYPE_IDS.broadcaster).toBe(0xdebafb73)
+    expect(TUNING_TYPE_IDS.career_track).toBe(0x48c75ce3)
+    expect(TUNING_TYPE_IDS.club_seed).toBe(0x2f59b437)
+    expect(TUNING_TYPE_IDS.holiday_tradition).toBe(0x3fcd2486)
+
+    const conflict = packTuningPackage({
+      tuningFiles: [{ path: 'conflict.xml', xml: '<I i="buff" n="SimsHelper_Conflict" />', resourceType: 'trait' }]
+    })
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.why).toBe('pack-error')
+
+    const unknownXmlI = packTuningPackage({
+      tuningFiles: [{ path: 'unknown_i.xml', xml: '<I i="bogus_type" n="SimsHelper_Bogus" />', resourceType: 'buff' }]
+    })
+    expect(unknownXmlI.ok).toBe(false)
+    if (!unknownXmlI.ok) expect(unknownXmlI.why).toBe('pack-error')
+  })
+
+  it('enforces XML s vs DBPF instance consistency, FNV high-bit derivation, and injects missing s into stored XML', () => {
+    // Low-bit EA ID in s must be rejected
+    const lowBit = packTuningPackage({
+      tuningFiles: [{ path: 'low.xml', xml: '<I i="buff" n="SimsHelper_LowBit" s="14640" />' }]
+    })
+    expect(lowBit.ok).toBe(false)
+    if (!lowBit.ok) expect(lowBit.why).toBe('pack-error')
+
+    // Arbitrary high-bit s that contradicts derived FNV of n must be rejected when spec.instance is omitted
+    const mismatchedS = packTuningPackage({
+      tuningFiles: [{ path: 'mismatch.xml', xml: '<I i="buff" n="SimsHelper_Mismatch" s="0x8000000000001234" />' }]
+    })
+    expect(mismatchedS.ok).toBe(false)
+    if (!mismatchedS.ok) expect(mismatchedS.why).toBe('pack-error')
+
+    // Oversized 64-bit s on a trait must be rejected
+    const oversizedTrait = packTuningPackage({
+      tuningFiles: [{ path: 'trait64.xml', xml: `<I i="trait" n="SimsHelper_BigTrait" s="${fnv64HighBit('SimsHelper_BigTrait')}" />` }]
+    })
+    expect(oversizedTrait.ok).toBe(false)
+    if (!oversizedTrait.ok) expect(oversizedTrait.why).toBe('pack-error')
+
+    // Missing n attribute on <I> when spec.instance is omitted must be rejected
+    const missingN = packTuningPackage({
+      tuningFiles: [{ path: 'no_n.xml', xml: '<I i="buff" />' }]
+    })
+    expect(missingN.ok).toBe(false)
+    if (!missingN.ok) expect(missingN.why).toBe('pack-error')
+
+    // Explicit spec.instance validation: low-bit rejected, oversized trait rejected, mismatch with XML s rejected
+    const explicitLow = packTuningPackage({
+      tuningFiles: [{ path: 'ex_low.xml', xml: '<I i="buff" n="SimsHelper_ExLow" />', instance: 12345n }]
+    })
+    expect(explicitLow.ok).toBe(false)
+
+    const explicitTrait64 = packTuningPackage({
+      tuningFiles: [{ path: 'ex_trait.xml', xml: '<I i="trait" n="SimsHelper_ExTrait" />', instance: 0x8000000100000000n }]
+    })
+    expect(explicitTrait64.ok).toBe(false)
+
+    const explicitDisagree = packTuningPackage({
+      tuningFiles: [{ path: 'ex_disagree.xml', xml: '<I i="buff" n="SimsHelper_ExDis" s="0x8000000000001111" />', instance: 0x8000000000002222n }]
+    })
+    expect(explicitDisagree.ok).toBe(false)
+
+    // Omitted s injects exact decimal s matching DBPF index instance in stored XML bytes
+    const injected = packTuningPackage({
+      tuningFiles: [
+        { path: 'bookworm.xml', xml: '<I c="Trait" i="trait" n="SimsHelper_BookwormInject" />' },
+        { path: 'cozy.xml', xml: '<I c="Buff" i="buff" n="SimsHelper_CozyInject"><T n="visible">True</T></I>' }
+      ],
+      compress: false
+    })
+    expect(injected.ok).toBe(true)
+    if (!injected.ok) return
+
+    const view = new DataView(injected.bytes.buffer, injected.bytes.byteOffset, injected.bytes.byteLength)
+    const idxStart = Number(view.getBigUint64(64, true)) + 4
+    const decoder = new TextDecoder()
+
+    const expectedTrait = BigInt(fnv32HighBit('SimsHelper_BookwormInject'))
+    const traitInst = (BigInt(view.getUint32(idxStart + 8, true)) << 32n) | BigInt(view.getUint32(idxStart + 12, true))
+    const traitOff = view.getUint32(idxStart + 16, true)
+    const traitLen = view.getUint32(idxStart + 20, true) & 0x7fffffff
+    const traitXml = decoder.decode(injected.bytes.subarray(traitOff, traitOff + traitLen))
+    expect(traitInst).toBe(expectedTrait)
+    expect(traitXml).toContain(`s="${expectedTrait.toString(10)}"`)
+
+    const buffIdx = idxStart + 32
+    const expectedBuff = fnv64HighBit('SimsHelper_CozyInject')
+    const buffInst = (BigInt(view.getUint32(buffIdx + 8, true)) << 32n) | BigInt(view.getUint32(buffIdx + 12, true))
+    const buffOff = view.getUint32(buffIdx + 16, true)
+    const buffLen = view.getUint32(buffIdx + 20, true) & 0x7fffffff
+    const buffXml = decoder.decode(injected.bytes.subarray(buffOff, buffOff + buffLen))
+    expect(buffInst).toBe(expectedBuff)
+    expect(buffXml).toContain(`s="${expectedBuff.toString(10)}"`)
   })
 })

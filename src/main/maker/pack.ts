@@ -13,6 +13,8 @@ const FNV32_OFFSET = 0x811c9dc5
 const FNV32_PRIME = 0x01000193
 const FNV64_OFFSET = 0xcbf29ce484222325n
 const FNV64_PRIME = 0x00000100000001b3n
+const UINT32_HIGH_BIT = 0x80000000n
+const UINT32_MASK = 0xffffffffn
 const UINT64_MASK = 0xffffffffffffffffn
 const UINT64_HIGH_BIT = 0x8000000000000000n
 const STBL_INSTANCE_LOW_MASK = 0x00ffffffffffffffn
@@ -31,7 +33,7 @@ const DBPF_COMPRESSION_ZLIB = 0x5a42
 const DBPF_COMMITTED = 0x0001
 
 const STALE_PYC_BYTES = 16
-const DETERMINISTIC_ZIP_MTIME = new Date(Date.UTC(2025, 0, 1, 0, 0, 0))
+const DETERMINISTIC_ZIP_MTIME = new Date(2025, 0, 1, 0, 0, 0)
 
 const UTF8_ENCODER = new TextEncoder()
 
@@ -48,10 +50,10 @@ export const TUNING_TYPE_IDS: Readonly<Record<string, number>> = {
   loot: 0x0c772e27,
   statistic: 0x339bc5bd,
   commodity: 0x339bc5bd,
-  broadcaster: 0xdebaabf7,
+  broadcaster: 0xdebafb73,
   career: 0x73996beb,
   career_level: 0x2c70adf8,
-  career_track: 0x48c75aae,
+  career_track: 0x48c75ce3,
   aspiration: 0x28b64675,
   aspiration_track: 0xc020fcad,
   whim: 0x749a0636,
@@ -60,10 +62,10 @@ export const TUNING_TYPE_IDS: Readonly<Record<string, number>> = {
   situation_goal: 0x598f28e7,
   object: 0xb61de6b4,
   object_state: 0x5b02819e,
-  club_seed: 0x0a5c8886,
+  club_seed: 0x2f59b437,
   role_state: 0x0e4d15fb,
   reward: 0x6fa49828,
-  holiday_tradition: 0x3ffc0c59,
+  holiday_tradition: 0x3fcd2486,
   venue: 0xe6bbd7de,
   zone_modifier: 0x3c1d8799,
   module: 0x03b33ddf,
@@ -374,6 +376,18 @@ export function packTs4Script(files: readonly PythonFileInput[]): PackResult {
     }
   }
 
+  const presentPaths = new Set(files.map((file) => file.path))
+  for (const file of files) {
+    const parts = file.path.split('/')
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const dir = parts.slice(0, depth).join('/')
+      const initPath = `${dir}/__init__.py`
+      if (!presentPaths.has(initPath)) {
+        return { ok: false, why: 'pack-error', detail: `Package directory "${dir}" is missing ${initPath}` }
+      }
+    }
+  }
+
   try {
     const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     const entries: Zippable = {}
@@ -393,6 +407,8 @@ export function packTs4Script(files: readonly PythonFileInput[]): PackResult {
 
 interface ParsedTuningRoot {
   tag: string
+  tagClosePos: number
+  selfClosing: boolean
   i?: string
   n?: string
   s?: string
@@ -435,11 +451,18 @@ function parseTuningRoot(xml: string): ParsedTuningRoot | null {
   if (tag === undefined) return null
   i += tag.length
 
-  const parsed: ParsedTuningRoot = { tag }
+  const parsed: ParsedTuningRoot = { tag, tagClosePos: -1, selfClosing: false }
   for (;;) {
     const ws = XML_WS.exec(xml.slice(i))![0].length
     i += ws
-    if (xml[i] === '>' || (xml[i] === '/' && xml[i + 1] === '>')) {
+    if (xml[i] === '>') {
+      parsed.tagClosePos = i
+      parsed.selfClosing = false
+      return parsed
+    }
+    if (xml[i] === '/' && xml[i + 1] === '>') {
+      parsed.tagClosePos = i
+      parsed.selfClosing = true
       return parsed
     }
     const attr = XML_NAME.exec(xml.slice(i, i + 64))?.[0]
@@ -480,22 +503,43 @@ function parseUnsigned64(raw: string): bigint | null {
   }
 }
 
+function isValidCustomInstance(instance: bigint, typeId: number): boolean {
+  if (!isUint64(instance)) return false
+  if (typeId === TUNING_TYPE_IDS.trait) {
+    return instance <= UINT32_MASK && (instance & UINT32_HIGH_BIT) !== 0n
+  }
+  return instance >= UINT64_HIGH_BIT
+}
+
 function resolveTuningType(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; type: number } | { ok: false; detail: string } {
+  let specType: number | null = null
   if (spec.resourceType !== undefined) {
-    const found = lookupTuningType(spec.resourceType)
-    if (found === null) {
+    specType = lookupTuningType(spec.resourceType)
+    if (specType === null) {
       return { ok: false, detail: `Unknown tuning resourceType "${spec.resourceType}" for ${spec.path}` }
     }
-    return { ok: true, type: found }
   }
 
-  if (root.i !== undefined && root.i.trim() !== '') {
-    const found = lookupTuningType(root.i)
-    if (found === null) {
+  let xmlType: number | null = null
+  if (root.i !== undefined) {
+    xmlType = lookupTuningType(root.i)
+    if (xmlType === null) {
       return { ok: false, detail: `Unknown tuning i="${root.i}" attribute in ${spec.path}` }
     }
-    return { ok: true, type: found }
   }
+
+  if (specType !== null && xmlType !== null) {
+    if (specType !== xmlType) {
+      return {
+        ok: false,
+        detail: `Conflicting tuning type in ${spec.path}: resourceType "${spec.resourceType}" disagrees with XML i="${root.i}"`
+      }
+    }
+    return { ok: true, type: specType }
+  }
+
+  if (specType !== null) return { ok: true, type: specType }
+  if (xmlType !== null) return { ok: true, type: xmlType }
 
   if (root.tag === 'M' || root.tag === 'C') {
     return { ok: true, type: TUNING_TYPE_IDS.module! }
@@ -508,25 +552,54 @@ function resolveTuningInstance(
   spec: TuningResourceSpec,
   root: ParsedTuningRoot,
   typeId: number
-): { ok: true; instance: bigint } | { ok: false; detail: string } {
-  if (spec.instance !== undefined) {
-    if (!isUint64(spec.instance)) {
-      return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
-    }
-    return { ok: true, instance: spec.instance }
-  }
-
-  if (root.s !== undefined && root.s.trim() !== '') {
+): { ok: true; instance: bigint; needsInjectS: boolean } | { ok: false; detail: string } {
+  let xmlInstance: bigint | null = null
+  if (root.s !== undefined) {
     const parsed = parseUnsigned64(root.s)
     if (parsed === null) {
       return { ok: false, detail: `Invalid root s="${root.s}" instance ID in ${spec.path}` }
     }
-    return { ok: true, instance: parsed }
+    xmlInstance = parsed
   }
 
-  const hashSource = root.n !== undefined && root.n.trim() !== '' ? root.n.trim() : spec.path
-  const instance = typeId === TUNING_TYPE_IDS.trait ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
-  return { ok: true, instance }
+  if (spec.instance !== undefined) {
+    if (!isValidCustomInstance(spec.instance, typeId)) {
+      return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
+    }
+    if (xmlInstance !== null && xmlInstance !== spec.instance) {
+      return { ok: false, detail: `Tuning instance ID for ${spec.path} disagrees with XML s="${root.s}"` }
+    }
+    return { ok: true, instance: spec.instance, needsInjectS: xmlInstance === null }
+  }
+
+  const name = root.n?.trim() ?? ''
+  if (root.tag === 'I' && name === '') {
+    return { ok: false, detail: `Tuning file ${spec.path} is missing a non-empty root n attribute` }
+  }
+  const hashSource = name !== '' ? name : spec.path
+  const derived = typeId === TUNING_TYPE_IDS.trait ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
+
+  if (xmlInstance !== null) {
+    if (xmlInstance !== derived) {
+      return {
+        ok: false,
+        detail: `XML s="${root.s}" in ${spec.path} does not match derived FNV instance ${derived.toString(10)}`
+      }
+    }
+    return { ok: true, instance: derived, needsInjectS: false }
+  }
+
+  return { ok: true, instance: derived, needsInjectS: true }
+}
+
+function injectRootInstanceAttr(xml: string, root: ParsedTuningRoot, instance: bigint): string {
+  const attr = ` s="${instance.toString(10)}"`
+  const before = xml.slice(0, root.tagClosePos)
+  const after = xml.slice(root.tagClosePos)
+  if (root.selfClosing) {
+    return `${before.replace(/[ \t]+$/, '')}${attr} ${after}`
+  }
+  return `${before}${attr}${after}`
 }
 
 /** Validates tuning XML files and packs tuning + optional STBL resources into a DBPF 2.1 .package binary. */
@@ -590,11 +663,25 @@ export function packTuningPackage(input: {
         return { ok: false, why: 'pack-error', detail: instanceResult.detail }
       }
 
+      let finalXml = spec.xml
+      if (instanceResult.needsInjectS) {
+        finalXml = injectRootInstanceAttr(spec.xml, root, instanceResult.instance)
+        const recheck = validateTuningXmlFiles([{ path: spec.path, xml: finalXml }])
+        if (!recheck.ok) {
+          return {
+            ok: false,
+            why: 'safety-blocked',
+            detail: formatViolationSummary(recheck.violations),
+            violations: recheck.violations
+          }
+        }
+      }
+
       resources.push({
         type: typeResult.type,
         group: spec.group ?? 0x00000000,
         instance: instanceResult.instance,
-        data: UTF8_ENCODER.encode(spec.xml),
+        data: UTF8_ENCODER.encode(finalXml),
         compress: input.compress
       })
     }
