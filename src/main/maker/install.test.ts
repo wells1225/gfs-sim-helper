@@ -47,7 +47,7 @@ interface World {
   journalDir: string
   ctx: AppContext
   handlers: ReturnType<typeof makerHandlers>
-  replies: MakerReply[]
+  replies: (MakerReply | (() => Promise<MakerReply>))[]
   calls: MakerMessage[]
   processes: string[] | null // null: listing the processes fails
   refuseInstall: boolean // ctx.safety.runAction refuses install-mod plans
@@ -135,7 +135,7 @@ async function makeWorld(): Promise<World> {
         world.calls.push(message)
         const next = world.replies.shift()
         if (next === undefined) throw new Error('no reply queued')
-        return next
+        return typeof next === 'function' ? await next() : next
       }
     }
   }
@@ -301,9 +301,13 @@ describe('maker:install', () => {
 
     await expectPruneRuns(w)
 
+    // The old version in holding is never offered as a set-aside group to turn back on.
+    expect(await w.ctx.fixes.disabledGroups(w.simsFolder)).toEqual([])
+
     expect((await w.ctx.safety.undo(second.entry.id)).status).toBe('done')
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(v1Files)
     expect(await savesAndTray(w)).toEqual(before)
+    await expectPruneRuns(w)
     // v1 is in Mods again, and v2 is ready to install.
     expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 2, status: 'ready', installedFolder: 'Sims Helper - Fast Homework' })
 
@@ -461,6 +465,57 @@ describe('maker:install', () => {
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toHaveLength(2)
     const saved = JSON.parse(await readFile(file, 'utf8'))
     expect(saved.projects[0]).toMatchObject({ installedVersion: 1, project: { lastEntryId: outcome.entry.id } })
+  })
+
+  it('an install started during a fix waits for it, then installs the new version', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const body = `Traceback (most recent call last):\n  File "x/sims_helper_fast_homework/__init__.py", line 2, in tick\nAttributeError: boom`
+    await writeFile(join(w.simsFolder, 'lastException_1.txt'), `<root><report><desyncdata>${body}</desyncdata></report></root>`)
+    const preview = await w.handlers['maker:fix-preview']({ projectId: v1.id })
+    if (preview === null) throw new Error('no fix preview')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    w.replies.push(async () => {
+      await gate
+      return { status: 'text', text: mixedReply(FIXED_PY), usage: USED }
+    })
+    const fixing = w.handlers['maker:fix']({ previewId: preview.id })
+    while (w.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    let installDone = false
+    const installing = w.handlers['maker:install']({ projectId: v1.id }).then((outcome) => {
+      installDone = true
+      return outcome
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(installDone).toBe(false)
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+    release()
+    expect((await fixing).status).toBe('ready')
+    expectDone(await installing)
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([
+      'Sims Helper - Fast Homework v2/sims_helper_fast_homework.package',
+      'Sims Helper - Fast Homework v2/sims_helper_fast_homework.ts4script'
+    ])
+  })
+
+  it.each([
+    ['another group id', (p: Record<string, any>) => void (p['project'].installedGroupId = 'maker:m-20261126-143000-zzzz')],
+    ['no entry id', (p: Record<string, any>) => void (p['project'].lastEntryId = null)],
+    ['a file spec missing', (p: Record<string, any>) => void (p['installedFileSpecs'] = p['installedFileSpecs'].slice(1))],
+    ['a file outside its folder', (p: Record<string, any>) => void (p['installedFiles'][0] = `Elsewhere/${p['installedFileSpecs'][0].name}`)],
+    ['a version newer than built', (p: Record<string, any>) => void (p['installedVersion'] = 2)],
+    ['no Sims folder', (p: Record<string, any>) => void (p['installedSimsFolder'] = null)]
+  ])('reads an installed project with %s as damaged', async (_name, spoil) => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    const file = join(w.stateDir, 'maker-projects.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    spoil(raw.projects[0])
+    await writeFile(file, JSON.stringify(raw))
+    expect(await w.handlers['maker:list']()).toEqual([])
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
   })
 
   it('moves nothing when History cannot be read', async () => {

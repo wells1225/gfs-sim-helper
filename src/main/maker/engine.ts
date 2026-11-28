@@ -160,7 +160,9 @@ function draftTitleOf(redactedPrompt: string): string {
 
 /** One idea in any spacing or letter case is one key, so a retry of it finds the draft it left. */
 export function draftKeyOf(redactedPrompt: string): string {
-  return truncateCodePoints(redactedPrompt.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
+  const key = truncateCodePoints(redactedPrompt.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
+  // The store counts UTF-16 units: half as many code points always fits.
+  return key.length <= DRAFT_KEY_CHARS ? key : truncateCodePoints(key, DRAFT_KEY_CHARS / 2)
 }
 
 function settleOutcome(reply: MakerReply): { billed: false } | { billed: true; usage?: MakerReply['usage'] } {
@@ -416,6 +418,8 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         if (got.stored !== null && got.stored.payload !== null) {
           return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
         }
+        const key = await keyEligibility()
+        if (key !== null) return { status: 'ask-tyler', projectId, why: key.why, message: key.message, budget: await budgetNow() }
         // The draft, with the words this build sends, is saved before a cent is reserved: after a crash, the same
         // idea finds it again, and nothing is spent on a build that could not be saved.
         const persisted = await store.update(projectId, (current) => {

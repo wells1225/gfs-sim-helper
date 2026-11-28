@@ -232,6 +232,22 @@ describe('maker:preview and maker:build', () => {
     expect(fresh.eligibility).toEqual({ kind: 'ok' })
   })
 
+  it('saves no draft for a build that goes to Ask Tyler before any call', async () => {
+    const w = await makeWorld()
+    w.keyStatus = 'not-set'
+    const preview = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    expect(await w.handlers['maker:build']({ previewId: preview.id })).toMatchObject({ status: 'ask-tyler', why: 'no-key' })
+    expect(await w.handlers['maker:list']()).toEqual([])
+  })
+
+  it('saves the draft of a very long idea full of emoji', async () => {
+    const w = await makeWorld()
+    const preview = await w.handlers['maker:preview']({ prompt: `Make homework faster ${'\u{1F600}'.repeat(9_000)}` })
+    w.replies.push({ status: 'failed', why: 'offline' })
+    expect(await w.handlers['maker:build']({ previewId: preview.id })).toMatchObject({ status: 'failed', why: 'offline' })
+    expect(await w.handlers['maker:list']()).toHaveLength(1)
+  })
+
   it('refuses a made-up draft id, so a forged id never gets a fresh cap', async () => {
     const w = await makeWorld()
     await expect(w.handlers['maker:preview']({ prompt: 'Make homework faster', projectId: 'm-20990101-000000-fake' })).rejects.toThrow(
