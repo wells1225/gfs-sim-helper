@@ -1,0 +1,512 @@
+// The Mod Maker's build and fix flow. She sees a preview of exactly what will be sent, and the build sends only a
+// preview main kept, by its id, so the renderer can never change the text. Every paid call is reserved against
+// the budget before it is made and settled once after, billed unless the call surely never reached Anthropic.
+import { randomBytes } from 'node:crypto'
+import type {
+  MakerAskTylerReason,
+  MakerBudgetSummary,
+  MakerBuildFailure,
+  MakerBuildPreview,
+  MakerBuildResult,
+  MakerEligibility,
+  MakerFixPreview,
+  MakerModFileSpec,
+  MakerProject
+} from '../../shared/model.ts'
+import type { AppContext, MakerMessage, MakerReply } from '../ports.ts'
+import { truncateCodePoints } from '../requests/names.ts'
+import {
+  MAKER_PER_MOD_CAP_CENTS,
+  estimateMaxCostCents,
+  readBudgetSummary,
+  reserveBudget,
+  settleBudget,
+  type BudgetDeps,
+  type MakerAllowedModel
+} from './budget.ts'
+import { classifyMakerPrompt } from './classify.ts'
+import { findRelevantExceptionLog } from './logs.ts'
+import { packTs4Script, packTuningPackage } from './pack.ts'
+import {
+  buildMakerFixSystemPrompt,
+  buildMakerFixUserPrompt,
+  buildMakerSystemPrompt,
+  buildMakerUserPrompt,
+  parseMakerModelResponse,
+  redactMakerText,
+  type MakerModPayload
+} from './prompt.ts'
+import { gatherGameFacts, resolveSimsFolder, userNamesOf } from './sims.ts'
+import { MAKER_PROJECT_ID, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
+
+export { MAKER_PROJECT_ID } from './store.ts'
+
+export const MAKER_DEFAULT_MODEL: MakerAllowedModel = 'claude-sonnet-5-5'
+export const MAKER_MAX_OUTPUT_TOKENS = 8_192
+const PREVIEWS_KEPT = 32
+const PROMPT_CHARS_KEPT = 3_000
+const DRAFT_TITLE_CHARS = 60
+const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
+
+type KeyOrBudgetReason = Exclude<MakerAskTylerReason, 'needs-3d-or-cas'>
+type AskTyler = Extract<MakerEligibility, { kind: 'ask-tyler' }>
+
+const ASK_TYLER_MESSAGES: Readonly<Record<KeyOrBudgetReason, string>> = {
+  'monthly-cap-reached': "This month's mod-making budget is used up. You can send this idea to Tyler instead.",
+  'per-mod-cap-reached': 'This mod has used all the building money one mod may use. You can send it to Tyler instead.',
+  'no-key': 'Tyler has not set up mod making on this PC yet. You can send this idea to Tyler instead.',
+  'encryption-unavailable': 'This PC cannot keep the mod-making key safe right now. You can send this idea to Tyler instead.'
+}
+
+const FAILURE_DETAILS: Readonly<Record<MakerBuildFailure, string>> = {
+  'safety-blocked': 'The mod Claude wrote did something Sims Helper does not allow, so it was not built.',
+  'invalid-output': 'Claude did not send back a mod Sims Helper could read.',
+  'cut-off': 'The mod was too big to finish in one go.',
+  'key-rejected': 'The mod-making key no longer works. Ask Tyler to check it.',
+  declined: 'Claude would not make this mod.',
+  offline: 'Sims Helper could not reach Claude. Check the internet connection and try again.',
+  'limit-reached': 'The mod-making account has reached its limit. Ask Tyler.',
+  'budget-damaged': 'Sims Helper cannot read its budget file, so it will not spend anything. Ask Tyler.',
+  error: 'Something went wrong while making the mod. Try again later.'
+}
+
+const EXPIRED = 'Preview expired. Preview your mod idea again before building.'
+
+interface BuildPreviewHeld {
+  projectId: string
+  redactedPrompt: string
+  system: string
+  userText: string
+  eligibility: MakerEligibility
+}
+
+interface FixPreviewHeld {
+  projectId: string
+  version: number
+  system: string
+  userText: string
+}
+
+export interface MakerEngine {
+  preview(req: unknown): Promise<MakerBuildPreview>
+  build(req: unknown): Promise<MakerBuildResult>
+  fixPreview(req: unknown): Promise<MakerFixPreview | null>
+  fix(req: unknown): Promise<MakerBuildResult>
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function randomBase36(length: number): string {
+  let out = ''
+  while (out.length < length) {
+    for (const byte of randomBytes(length * 2)) {
+      if (byte < 252) {
+        out += ID_ALPHABET[byte % 36]! // 252 = 36 * 7: no character is likelier than another
+        if (out.length === length) break
+      }
+    }
+  }
+  return out
+}
+
+/** m-<yyyymmdd>-<hhmmss>-<4 random a-z0-9>, in UTC. */
+export function newMakerProjectId(now: Date): string {
+  const date = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}`
+  const time = `${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${pad2(now.getUTCSeconds())}`
+  return `m-${date}-${time}-${randomBase36(4)}`
+}
+
+function field(req: unknown, name: string): string | undefined {
+  if (typeof req !== 'object' || req === null) return undefined
+  const value = (req as Record<string, unknown>)[name]
+  return typeof value === 'string' ? value : undefined
+}
+
+/** A bounded map that forgets its oldest entry first; `take` removes, so an id is good for one send. */
+class Held<T> {
+  private readonly map = new Map<string, T>()
+  put(id: string, value: T): void {
+    this.map.set(id, value)
+    while (this.map.size > PREVIEWS_KEPT) this.map.delete(this.map.keys().next().value!)
+  }
+  take(id: string | undefined): T | null {
+    if (id === undefined || !this.map.has(id)) return null
+    const value = this.map.get(id)!
+    this.map.delete(id)
+    return value
+  }
+}
+
+function askTyler(why: KeyOrBudgetReason): AskTyler {
+  return { kind: 'ask-tyler', why, message: ASK_TYLER_MESSAGES[why] }
+}
+
+/** The settle the budget gets for a reply: only a call that surely never reached Anthropic is free. */
+function settleOutcome(reply: MakerReply): { billed: false } | { billed: true; usage?: MakerReply['usage'] } {
+  if (reply.status === 'failed' && (reply.why === 'no-key' || reply.why === 'key-rejected')) return { billed: false }
+  return reply.usage === undefined ? { billed: true } : { billed: true, usage: reply.usage }
+}
+
+export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngine {
+  const budgetDeps: BudgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
+  const buildPreviews = new Held<BuildPreviewHeld>()
+  const fixPreviews = new Held<FixPreviewHeld>()
+
+  const now = (): string => ctx.clock.now().toISOString()
+  const budgetNow = async (): Promise<MakerBudgetSummary> => (await readBudgetSummary(budgetDeps)).summary
+
+  async function keyEligibility(): Promise<AskTyler | null> {
+    const status = await ctx.keyStore.status().catch(() => 'not-set' as const)
+    if (status === 'not-set') return askTyler('no-key')
+    if (status === 'encryption-unavailable') return askTyler('encryption-unavailable')
+    return null
+  }
+
+  async function eligibilityFor(projectId: string, estimatedMaxCents: number): Promise<MakerEligibility> {
+    const key = await keyEligibility()
+    if (key !== null) return key
+    const { summary, projectSpentCents } = await readBudgetSummary(budgetDeps, projectId)
+    if (summary.damaged) return { kind: 'ok' } // the build answers 'budget-damaged' and spends nothing
+    if (summary.monthlyCapReached || summary.monthlySpentCents + estimatedMaxCents > summary.monthlyCapCents) {
+      return askTyler('monthly-cap-reached')
+    }
+    if (projectSpentCents + estimatedMaxCents > summary.perModCapCents) return askTyler('per-mod-cap-reached')
+    return { kind: 'ok' }
+  }
+
+  async function spentOn(projectId: string): Promise<{ spentCents: number; perModCapReached: boolean } | null> {
+    const { summary, projectSpentCents } = await readBudgetSummary(budgetDeps, projectId)
+    if (summary.damaged) return null
+    return { spentCents: projectSpentCents, perModCapReached: projectSpentCents >= MAKER_PER_MOD_CAP_CENTS }
+  }
+
+  function draftOf(projectId: string, redactedPrompt: string): StoredMakerProject {
+    const at = now()
+    const firstLine = redactedPrompt.trim().split('\n')[0]!.trim()
+    const project: MakerProject = {
+      id: projectId,
+      createdAt: at,
+      updatedAt: at,
+      title: firstLine === '' ? 'New mod' : truncateCodePoints(firstLine, DRAFT_TITLE_CHARS),
+      prompt: truncateCodePoints(redactedPrompt, PROMPT_CHARS_KEPT),
+      summary: '',
+      kind: 'script',
+      version: 0,
+      status: 'draft',
+      hasScript: false,
+      spentCents: 0,
+      perModCapReached: false,
+      installedFolder: null,
+      installedGroupId: null,
+      lastEntryId: null,
+      files: [],
+      lastError: null
+    }
+    return { project, slug: '', payload: null, artifactVersion: null, installedVersion: null, installedFiles: [] }
+  }
+
+  /** Records a failure on the project without touching what it has built or installed. */
+  async function recordFailure(projectId: string, draft: StoredMakerProject | null, detail: string): Promise<void> {
+    const spent = await spentOn(projectId)
+    await store.update(projectId, (current) => {
+      const next = current ?? draft
+      if (next === null) return null
+      if (current === null) next.project.status = 'failed'
+      next.project.lastError = detail
+      next.project.updatedAt = now()
+      if (spent !== null) {
+        next.project.spentCents = spent.spentCents
+        next.project.perModCapReached = spent.perModCapReached
+      }
+      return next
+    })
+  }
+
+  /** Packs the payload into its .ts4script and .package; each one passes the safety check inside the packer first. */
+  function packPayload(
+    payload: MakerModPayload
+  ): { ok: true; artifacts: MakerArtifact[]; files: MakerModFileSpec[] } | { ok: false; why: MakerBuildFailure; detail: string } {
+    const artifacts: MakerArtifact[] = []
+    const files: MakerModFileSpec[] = []
+    if (payload.pythonFiles.length > 0) {
+      const packed = packTs4Script(payload.pythonFiles)
+      if (!packed.ok) return { ok: false, why: packed.why === 'safety-blocked' ? 'safety-blocked' : 'error', detail: packed.detail }
+      const name = `sims_helper_${payload.slug}.ts4script`
+      artifacts.push({ name, bytes: packed.bytes })
+      files.push({ name, kind: 'ts4script', bytes: packed.bytes.byteLength, sha256: packed.sha256 })
+    }
+    if (payload.tuningFiles.length > 0 || payload.stblStrings.length > 0) {
+      const packed = packTuningPackage({
+        tuningFiles: payload.tuningFiles,
+        stblStrings: payload.stblStrings,
+        stblName: `sims_helper_${payload.slug}_stbl`
+      })
+      if (!packed.ok) return { ok: false, why: packed.why === 'safety-blocked' ? 'safety-blocked' : 'error', detail: packed.detail }
+      const name = `sims_helper_${payload.slug}.package`
+      artifacts.push({ name, bytes: packed.bytes })
+      files.push({ name, kind: 'package', bytes: packed.bytes.byteLength, sha256: packed.sha256 })
+    }
+    if (artifacts.length === 0) return { ok: false, why: 'invalid-output', detail: 'the mod has no files' }
+    return { ok: true, artifacts, files }
+  }
+
+  type Sent =
+    | { kind: 'payload'; payload: MakerModPayload; budget: MakerBudgetSummary }
+    | { kind: 'answer'; result: MakerBuildResult; detail: string | null }
+
+  /** One paid call: key check, reservation, the call, one settle, and reading the reply. */
+  async function send(projectId: string, system: string, userText: string): Promise<Sent> {
+    const key = await keyEligibility()
+    if (key !== null) {
+      return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: key.why, message: key.message, budget: await budgetNow() }, detail: null }
+    }
+    const message: MakerMessage = {
+      model: MAKER_DEFAULT_MODEL,
+      system,
+      messages: [{ role: 'user', content: userText }],
+      maxTokens: MAKER_MAX_OUTPUT_TOKENS,
+      effort: 'medium'
+    }
+    const promptChars = message.system.length + message.messages.reduce((sum, turn) => sum + turn.content.length, 0)
+    const reserved = await reserveBudget(budgetDeps, {
+      projectId,
+      model: MAKER_DEFAULT_MODEL,
+      promptChars,
+      maxOutputTokens: MAKER_MAX_OUTPUT_TOKENS
+    })
+    if (!reserved.ok) {
+      if (reserved.why === 'monthly-cap-reached' || reserved.why === 'per-mod-cap-reached') {
+        const ask = askTyler(reserved.why)
+        return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: ask.why, message: ask.message, budget: reserved.summary }, detail: null }
+      }
+      const why: MakerBuildFailure = reserved.why === 'budget-damaged' ? 'budget-damaged' : 'error'
+      return { kind: 'answer', result: { status: 'failed', projectId, why, detail: FAILURE_DETAILS[why], budget: reserved.summary }, detail: null }
+    }
+
+    let reply: MakerReply
+    try {
+      reply = await ctx.keyStore.generate(message)
+    } catch {
+      reply = { status: 'failed', why: 'error' } // a throw may have come after the request went out: billed
+    }
+    const budget = await settleBudget(budgetDeps, reserved.reservation, settleOutcome(reply))
+
+    if (reply.status === 'failed') {
+      if (reply.why === 'no-key') {
+        const ask = askTyler('no-key')
+        return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: ask.why, message: ask.message, budget }, detail: null }
+      }
+      const why: MakerBuildFailure = reply.why
+      return { kind: 'answer', result: { status: 'failed', projectId, why, detail: FAILURE_DETAILS[why], budget }, detail: FAILURE_DETAILS[why] }
+    }
+    const parsed = parseMakerModelResponse(reply.text)
+    if (!parsed.ok) {
+      const detail = `${FAILURE_DETAILS['invalid-output']} (${parsed.detail})`
+      return { kind: 'answer', result: { status: 'failed', projectId, why: 'invalid-output', detail, budget }, detail }
+    }
+    return { kind: 'payload', payload: parsed.payload, budget }
+  }
+
+  return {
+    async preview(req) {
+      const rawPrompt = field(req, 'prompt') ?? ''
+      const askedId = field(req, 'projectId')
+      const userNames = userNamesOf(ctx)
+      const redactedPrompt = redactMakerText(rawPrompt, ctx.redact, userNames)
+
+      // A retry of a build that never finished keeps its id, so it stays under the same per-mod cap. An id that
+      // already has a built mod is never reused: a new idea is a new project.
+      let projectId: string | null = null
+      if (askedId !== undefined && MAKER_PROJECT_ID.test(askedId)) {
+        const got = await store.get(askedId)
+        if (got.ok && (got.stored === null || got.stored.payload === null)) projectId = askedId
+      }
+      projectId ??= newMakerProjectId(ctx.clock.now())
+
+      const game = await gatherGameFacts(ctx)
+      const system = buildMakerSystemPrompt()
+      const userText = buildMakerUserPrompt({ redactedPrompt, gameVersion: game.version, packs: game.packs })
+      const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
+
+      const classified = classifyMakerPrompt(redactedPrompt)
+      const eligibility: MakerEligibility = classified.supported
+        ? await eligibilityFor(projectId, estimatedMaxCents)
+        : { kind: 'ask-tyler', why: 'needs-3d-or-cas', message: classified.message }
+
+      const id = ctx.newId()
+      buildPreviews.put(id, { projectId, redactedPrompt, system, userText, eligibility })
+      return { id, projectId, text: userText, eligibility, estimatedMaxCents }
+    },
+
+    async build(req) {
+      const held = buildPreviews.take(field(req, 'previewId'))
+      if (held === null) return { status: 'failed', projectId: null, why: 'error', detail: EXPIRED, budget: await budgetNow() }
+      const { projectId } = held
+      if (held.redactedPrompt.trim() === '') {
+        return { status: 'failed', projectId, why: 'error', detail: 'Describe what you want the mod to do first.', budget: await budgetNow() }
+      }
+      if (held.eligibility.kind === 'ask-tyler' && held.eligibility.why === 'needs-3d-or-cas') {
+        return { status: 'ask-tyler', projectId, why: 'needs-3d-or-cas', message: held.eligibility.message, budget: await budgetNow() }
+      }
+
+      // Nothing is spent on a build that could not be saved.
+      const got = await store.get(projectId)
+      if (!got.ok) {
+        return { status: 'failed', projectId, why: 'error', detail: 'Sims Helper cannot read its list of made mods. Ask Tyler.', budget: await budgetNow() }
+      }
+      if (got.stored !== null && got.stored.payload !== null) {
+        return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
+      }
+      const draft = got.stored ?? draftOf(projectId, held.redactedPrompt)
+
+      const sent = await send(projectId, held.system, held.userText)
+      if (sent.kind === 'answer') {
+        if (sent.detail !== null) await recordFailure(projectId, draft, sent.detail)
+        return sent.result
+      }
+      const { payload, budget } = sent
+      const packed = packPayload(payload)
+      if (!packed.ok) {
+        await recordFailure(projectId, draft, packed.detail)
+        return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
+      }
+      const written = await store.writeArtifacts(projectId, 1, packed.artifacts)
+      if (!written.ok) {
+        await recordFailure(projectId, draft, written.detail)
+        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+      }
+      const spent = await spentOn(projectId)
+      const saved = await store.update(projectId, (current) => {
+        const next = current ?? draft
+        next.project = {
+          ...next.project,
+          updatedAt: now(),
+          title: payload.title,
+          summary: payload.summary,
+          kind: payload.kind,
+          version: 1,
+          status: 'ready',
+          hasScript: payload.pythonFiles.length > 0,
+          spentCents: spent?.spentCents ?? next.project.spentCents,
+          perModCapReached: spent?.perModCapReached ?? next.project.perModCapReached,
+          files: packed.files,
+          lastError: null
+        }
+        next.slug = payload.slug
+        next.payload = payload
+        next.artifactVersion = 1
+        return next
+      })
+      if (!saved.ok || saved.stored === null) {
+        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+      }
+      return { status: 'ready', project: saved.stored.project, budget }
+    },
+
+    async fixPreview(req) {
+      const projectId = field(req, 'projectId')
+      if (projectId === undefined || !MAKER_PROJECT_ID.test(projectId)) return null
+      const logFile = field(req, 'logFile')
+      const got = await store.get(projectId)
+      if (!got.ok || got.stored === null || got.stored.payload === null) return null
+      const stored = got.stored
+      const payload = stored.payload!
+      const simsFolderPath = await resolveSimsFolder(ctx)
+      if (!simsFolderPath) return null
+      const userNames = userNamesOf(ctx)
+      const match = await findRelevantExceptionLog({
+        simsFolderPath,
+        scanLogs: ctx.session.scan?.logs,
+        project: { slug: stored.slug, installedFolder: stored.project.installedFolder, files: stored.project.files },
+        ...(logFile === undefined ? {} : { requestedLogFile: logFile }),
+        redact: ctx.redact,
+        userNames
+      })
+      if (match === null) return null
+
+      const game = await gatherGameFacts(ctx)
+      const system = buildMakerFixSystemPrompt()
+      const userText = buildMakerFixUserPrompt({
+        payload,
+        redactedTraceback: match.redactedTraceback,
+        logFile: match.logFile,
+        gameVersion: game.version,
+        redactedPrompt: stored.project.prompt
+      })
+      const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
+      const eligibility = await eligibilityFor(projectId, estimatedMaxCents)
+
+      const id = ctx.newId()
+      fixPreviews.put(id, { projectId, version: stored.project.version, system, userText })
+      const text = [
+        `Mod: ${stored.project.title} (version ${stored.project.version})`,
+        `Log file: ${match.logFile}`,
+        '',
+        'What the game logged:',
+        match.redactedTraceback
+      ].join('\n')
+      return { id, projectId, logFile: match.logFile, text, eligibility, estimatedMaxCents }
+    },
+
+    async fix(req) {
+      const held = fixPreviews.take(field(req, 'previewId'))
+      if (held === null) return { status: 'failed', projectId: null, why: 'error', detail: EXPIRED, budget: await budgetNow() }
+      const { projectId } = held
+      const got = await store.get(projectId)
+      if (!got.ok) {
+        return { status: 'failed', projectId, why: 'error', detail: 'Sims Helper cannot read its list of made mods. Ask Tyler.', budget: await budgetNow() }
+      }
+      // A preview of an older version is not sent: the mod in it is not the mod as it is now.
+      if (got.stored === null || got.stored.payload === null || got.stored.project.version !== held.version) {
+        return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
+      }
+
+      const sent = await send(projectId, held.system, held.userText)
+      if (sent.kind === 'answer') {
+        if (sent.detail !== null) await recordFailure(projectId, null, sent.detail)
+        return sent.result
+      }
+      const { payload, budget } = sent
+      const packed = packPayload(payload)
+      if (!packed.ok) {
+        await recordFailure(projectId, null, packed.detail)
+        return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
+      }
+      const version = held.version + 1
+      const written = await store.writeArtifacts(projectId, version, packed.artifacts)
+      if (!written.ok) {
+        await recordFailure(projectId, null, written.detail)
+        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+      }
+      const spent = await spentOn(projectId)
+      const saved = await store.update(projectId, (current) => {
+        if (current === null || current.project.version !== held.version) return null
+        // What is installed stays recorded until the new version is installed over it.
+        current.project = {
+          ...current.project,
+          updatedAt: now(),
+          title: payload.title,
+          summary: payload.summary,
+          kind: payload.kind,
+          version,
+          status: 'ready',
+          hasScript: payload.pythonFiles.length > 0,
+          spentCents: spent?.spentCents ?? current.project.spentCents,
+          perModCapReached: spent?.perModCapReached ?? current.project.perModCapReached,
+          files: packed.files,
+          lastError: null
+        }
+        current.slug = payload.slug
+        current.payload = payload
+        current.artifactVersion = version
+        return current
+      })
+      if (!saved.ok || saved.stored === null || saved.stored.project.version !== version) {
+        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+      }
+      return { status: 'ready', project: saved.stored.project, budget }
+    }
+  }
+}
