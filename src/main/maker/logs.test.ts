@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { link, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -333,6 +333,88 @@ describe('findRelevantExceptionLog', () => {
       userNames
     })
     expect(liveMatch?.logFile).toBe('lastException_new.txt')
+  })
+
+  it('trusts a scan hint only for the log file as the scan saw it, not one the game wrote again since', async () => {
+    const root = await simsFolder()
+    await put(root, 'lastException_old.txt', lastException(traceback(true)), 30)
+    await put(root, 'lastException.txt', lastException(traceback(false)), 1)
+    const scannedAt = (await stat(join(root, 'lastException_old.txt'))).mtime.toISOString()
+    const hint = (file: string, fileModifiedAt: string): LogReport => ({
+      file,
+      kind: 'exception',
+      fileModifiedAt,
+      createdLocal: null,
+      gameVersion: null,
+      categoryId: null,
+      message: null,
+      count: 1,
+      frames: [],
+      modHints: ['mods/sims helper - fast homework/sims_helper_fast_homework'],
+      completeness: 'complete'
+    })
+    // The scan read lastException.txt at the older time, when it named the mod; the game has since rewritten it.
+    const stale = await findRelevantExceptionLog({
+      simsFolderPath: root,
+      scanLogs: [hint('lastException.txt', scannedAt)],
+      project: PROJECT,
+      redact,
+      userNames
+    })
+    expect(stale?.logFile).toBe('lastException_old.txt')
+
+    // A hint for the file as it is now still counts, even when its text does not name the mod.
+    const now = (await stat(join(root, 'lastException.txt'))).mtime.toISOString()
+    const fresh = await findRelevantExceptionLog({
+      simsFolderPath: root,
+      scanLogs: [hint('lastException.txt', now)],
+      project: PROJECT,
+      redact,
+      userNames
+    })
+    expect(fresh?.logFile).toBe('lastException.txt')
+  })
+
+  it('trusts a scan hint for a log whose date has a fraction of a millisecond, as the scanner reads it', async () => {
+    const root = await simsFolder()
+    await put(root, 'lastException_old.txt', lastException(traceback(true)), 30)
+    const file = join(root, 'lastException.txt')
+    await writeFile(file, lastException(traceback(false)))
+    const seconds = Math.floor(Date.now() / 1000) - 60 + 0.1237
+    await utimes(file, seconds, seconds)
+    const hint: LogReport = {
+      file: 'lastException.txt',
+      kind: 'exception',
+      fileModifiedAt: (await stat(file)).mtime.toISOString(),
+      createdLocal: null,
+      gameVersion: null,
+      categoryId: null,
+      message: null,
+      count: 1,
+      frames: [],
+      modHints: ['mods/sims helper - fast homework/sims_helper_fast_homework'],
+      completeness: 'complete'
+    }
+    const match = await findRelevantExceptionLog({ simsFolderPath: root, scanLogs: [hint], project: PROJECT, redact, userNames })
+    expect(match?.logFile).toBe('lastException.txt')
+  })
+
+  it('reads a big log of many reports and blank lines in linear time', async () => {
+    const root = await simsFolder()
+    const blocks = Array.from({ length: 11_000 }, (_, i) => `<desyncdata>KeyError: ${i}</desyncdata>`)
+    const last = `<report><desyncdata>${'\n'.repeat(5_000)}${escapeXml(traceback(true))}${'\n'.repeat(5_000)}</desyncdata></report>`
+    const text = `<?xml version="1.0"?>\n<root>\n${blocks.join('\n')}\n${last}\n</root>\n`
+    expect(text.length).toBeGreaterThan(300_000)
+    expect(text.length).toBeLessThan(500_000)
+    await put(root, 'lastException.txt', text, 1)
+
+    const t0 = performance.now()
+    const match = await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })
+    const elapsed = performance.now() - t0
+    expect(match?.logFile).toBe('lastException.txt')
+    expect(match!.redactedTraceback).toContain('toggle_fast_homework')
+    expect(match!.redactedTraceback.startsWith('\n')).toBe(false)
+    expect(elapsed).toBeLessThan(100)
   })
 
   it('discards oversized single lines in scrubbedTraceback without stalling or leaking private suffixes', async () => {

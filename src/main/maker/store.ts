@@ -178,6 +178,19 @@ function uniqueFolded(names: readonly string[]): boolean {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 
+/** The same files, by name in any letter case, kind, size and SHA-256, in any order. */
+function sameFiles(a: readonly MakerModFileSpec[], b: readonly MakerModFileSpec[]): boolean {
+  const sorted = (files: readonly MakerModFileSpec[]): string[] =>
+    files.map((f) => JSON.stringify([f.name.toLowerCase(), f.kind, f.bytes, f.sha256])).sort()
+  return a.length === b.length && same(sorted(a), sorted(b))
+}
+
+/** Exactly the keys '1' to String(version), one each. */
+function isWholeHistory(record: Record<string, unknown>, version: number): boolean {
+  const keys = Object.keys(record)
+  return keys.length === version && keys.every((key) => Number(key) >= 1 && Number(key) <= version)
+}
+
 /** Every built version's record, keyed '1' to the project's version. */
 function readByVersion<T>(value: unknown, version: number, read: (item: unknown) => T | null): Record<string, T> | null {
   if (!isPlainObject(value)) return null
@@ -229,7 +242,8 @@ function readStored(value: unknown): StoredMakerProject | null {
   if (project.hasScript !== project.files.some((f) => f.kind === 'ts4script')) return null
 
   if (payload === null) {
-    // A draft: nothing built, nothing installed.
+    // A draft: nothing built, nothing installed, and the key a retry of the same request finds it by.
+    if (typeof draftPromptKey !== 'string' || draftPromptKey.trim() === '') return null
     if (project.version !== 0 || artifactVersion !== null || project.files.length !== 0) return null
     if (Object.keys(versionPayloads).length !== 0 || installedVersion !== null) return null
     if (project.lastEntryId !== null || project.installedGroupId !== null) return null
@@ -238,6 +252,7 @@ function readStored(value: unknown): StoredMakerProject | null {
     const current = String(project.version)
     if (project.version < 1 || artifactVersion !== project.version || project.files.length < 1) return null
     if (slug !== payload.slug || project.kind !== payload.kind) return null
+    if (!isWholeHistory(versionPayloads, project.version) || !isWholeHistory(versionFiles, project.version)) return null
     if (!same(versionPayloads[current], payload) || !same(versionFiles[current], project.files)) return null
   }
 
@@ -246,6 +261,7 @@ function readStored(value: unknown): StoredMakerProject | null {
     if (installedSimsFolder === null || project.installedFolder === null) return null
     if (project.installedGroupId !== `maker:${project.id}` || project.lastEntryId === null) return null
     if (installedFiles.length < 1 || installedFileSpecs.length !== installedFiles.length) return null
+    if (!sameFiles(installedFileSpecs, versionFiles[String(installedVersion)]!)) return null
     const folder = project.installedFolder
     if (!installedFiles.every((rel, i) => rel === `${folder}/${installedFileSpecs[i]!.name}`)) return null
   } else if (

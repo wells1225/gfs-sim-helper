@@ -223,9 +223,10 @@ function rawLeBlock(html: string): string | null {
 function desyncBlocks(xml: string): string[] {
   const blocks: string[] = []
   const open = /<desyncdata>/gi
+  const lower = xml.toLowerCase() // once: lowering it for each block made a log of many reports quadratic
   for (let match = open.exec(xml); match !== null; match = open.exec(xml)) {
     const from = match.index + match[0].length
-    const closeAt = xml.toLowerCase().indexOf('</desyncdata>', from)
+    const closeAt = lower.indexOf('</desyncdata>', from)
     blocks.push(xml.slice(from, closeAt === -1 ? xml.length : closeAt))
     if (closeAt === -1) break
     open.lastIndex = closeAt
@@ -256,9 +257,12 @@ function exceptionText(read: ReadLog, ids: readonly string[]): string {
 }
 
 function scrubbedTraceback(raw: string, redact: (text: string) => string, userNames: readonly string[]): string {
-  const lines = decodeFully(raw).split(/\r\n|\r|\n/)
-  while (lines.length > 0 && lines[0]!.trim() === '') lines.shift()
-  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop()
+  const all = decodeFully(raw).split(/\r\n|\r|\n/)
+  let start = 0
+  let end = all.length
+  while (start < end && all[start]!.trim() === '') start += 1
+  while (end > start && all[end - 1]!.trim() === '') end -= 1
+  const lines = all.slice(start, end)
   const cutLines = lines.length > MAX_TRACEBACK_LINES
   const kept = cutLines ? lines.slice(-MAX_TRACEBACK_LINES) : lines
   const scrubbed = kept
@@ -310,19 +314,26 @@ function newestFirst(candidates: Candidate[]): Candidate[] {
   })
 }
 
-function fromScan(scanLogs: readonly LogReport[]): Map<string, string> {
-  const byFile = new Map<string, string>()
+/** What the scan read from each log, and the file's date then: the newest date it saw for that file. */
+function fromScan(scanLogs: readonly LogReport[]): Map<string, { modifiedMs: number; text: string }> {
+  const byFile = new Map<string, { modifiedMs: number; text: string }>()
   for (const report of scanLogs) {
     if (report.kind === 'crash') continue
     const relFile = safeRelative(report.file)
     if (relFile === null) continue
+    const modifiedMs = Date.parse(report.fileModifiedAt)
+    if (!Number.isFinite(modifiedMs)) continue
     const text = [...report.modHints, ...report.frames.map((frame) => frame.path), report.message ?? ''].join('\n')
     const key = relFile.toLowerCase()
     const known = byFile.get(key)
-    byFile.set(key, known === undefined ? text : `${known}\n${text}`)
+    if (known === undefined || modifiedMs > known.modifiedMs) byFile.set(key, { modifiedMs, text })
+    else if (modifiedMs === known.modifiedMs) known.text = `${known.text}\n${text}`
   }
   return byFile
 }
+
+// The scan dates a log from a rounded stat and this file from a truncated one, so one file can differ by 1 ms.
+const SAME_FILE_DATE_MS = 1
 
 async function modifiedAt(path: string): Promise<IsoTime | null> {
   try {
@@ -413,8 +424,11 @@ export async function findRelevantExceptionLog(input: FindExceptionLogInput): Pr
   const onDisk = await fromDisk(rootReal)
   if (scanHints !== null) {
     for (const candidate of onDisk) {
+      // A hint is only for the file as the scan read it: one the game has written again since says nothing now.
       const hint = scanHints.get(candidate.relFile.toLowerCase())
-      if (hint !== undefined) candidate.reportText = hint
+      if (hint !== undefined && Math.abs(hint.modifiedMs - Date.parse(candidate.modifiedAt)) <= SAME_FILE_DATE_MS) {
+        candidate.reportText = hint.text
+      }
     }
   }
   const candidates = newestFirst(onDisk)

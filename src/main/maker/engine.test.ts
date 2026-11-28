@@ -232,6 +232,24 @@ describe('maker:preview and maker:build', () => {
     expect(fresh.eligibility).toEqual({ kind: 'ok' })
   })
 
+  it('one idea the same for the first 3,000 units sends the same words and finds the same capped draft', async () => {
+    const w = await makeWorld()
+    const head = `Make homework faster ${'x'.repeat(3_000)}`
+    const first = await w.handlers['maker:preview']({ prompt: `${head} and also sing` })
+    w.replies.push({ status: 'failed', why: 'error', usage: usage(0, 200_000) })
+    expect(await w.handlers['maker:build']({ previewId: first.id })).toMatchObject({ status: 'failed', why: 'error' })
+
+    const other = await w.handlers['maker:preview']({ prompt: `${head} and also dance` })
+    expect(other.text).toBe(first.text)
+    expect(other.projectId).toBe(first.projectId)
+    expect(other.eligibility).toMatchObject({ kind: 'ask-tyler', why: 'per-mod-cap-reached' })
+    expect(await w.handlers['maker:build']({ previewId: other.id })).toMatchObject({ status: 'ask-tyler', why: 'per-mod-cap-reached' })
+    expect(w.calls).toHaveLength(1)
+    const stored = (await w.handlers['maker:list']())[0]!
+    expect(first.text).toContain(stored.prompt)
+    expect(stored.prompt.length).toBeLessThanOrEqual(3_000)
+  })
+
   it('saves no draft for a build that goes to Ask Tyler before any call', async () => {
     const w = await makeWorld()
     w.keyStatus = 'not-set'
@@ -615,6 +633,21 @@ describe('the projects store', () => {
     const raw = JSON.parse(await readFile(projectsFile(w), 'utf8'))
     expect(await store(w).list()).toMatchObject({ ok: true })
     raw.projects[0].project.version = 1
+    await writeFile(projectsFile(w), JSON.stringify(raw))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it.each([
+    ['no key', null],
+    ['an empty key', ''],
+    ['a blank key', '   ']
+  ])('reports an unfinished draft with %s as damaged', async (_name, key) => {
+    const w = await makeWorld()
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:build']({ previewId: (await w.handlers['maker:preview']({ prompt: 'Make homework faster' })).id })
+    const raw = JSON.parse(await readFile(projectsFile(w), 'utf8'))
+    expect(await store(w).list()).toMatchObject({ ok: true })
+    raw.projects[0].draftPromptKey = key
     await writeFile(projectsFile(w), JSON.stringify(raw))
     expect(await store(w).list()).toEqual({ ok: false, damaged: true })
   })

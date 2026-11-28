@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { collectUserNames } from '../requests/names.ts'
 import { makeRedactor } from '../redact.ts'
 import {
+  boundMakerRequest,
   buildMakerFixSystemPrompt,
   buildMakerFixUserPrompt,
   buildMakerSystemPrompt,
@@ -255,6 +256,29 @@ describe('prompts', () => {
     expect(user.match(/<\/request>/g)).toHaveLength(1)
     expect(user).toContain('Game version: 1.110.311.1020')
     expect(user).toContain('Packs she has: Get to Work, Seasons')
+  })
+
+  it('bound her request once, to one string the preview, the key and the stored prompt all share', () => {
+    const samples = [
+      `make homework fast ${'x'.repeat(5_000)}`,
+      `nested <req<request>uest> tag ${'y'.repeat(4_000)}`,
+      `${'a'.repeat(2_990)}${'\u{1F600}'.repeat(20)}`,
+      `tabs\tand\r\nCRLF lines ${' '.repeat(3_100)}tail`,
+      'short idea'
+    ]
+    for (const raw of samples) {
+      const bounded = boundMakerRequest(raw)
+      expect(bounded.length).toBeLessThanOrEqual(3_000)
+      expect(boundMakerRequest(bounded)).toBe(bounded)
+      expect(bounded).not.toMatch(/<\s*\/?\s*(?:request|traceback|current_mod)\b/i)
+      expect(bounded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+      const user = buildMakerUserPrompt({ redactedPrompt: bounded, gameVersion: null, packs: [] })
+      expect(user).toContain(`<request>\n${bounded}\n</request>`)
+      expect(buildMakerUserPrompt({ redactedPrompt: raw, gameVersion: null, packs: [] })).toBe(user)
+    }
+    // Two ideas the same for their first 3,000 units are one request.
+    const head = `make homework fast ${'x'.repeat(3_000)}`
+    expect(boundMakerRequest(`${head} then sing`)).toBe(boundMakerRequest(`${head} then dance`))
   })
 
   it('keep the closing tag and the last line however many packs she has', () => {

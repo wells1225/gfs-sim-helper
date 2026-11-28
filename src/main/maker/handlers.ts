@@ -3,7 +3,7 @@ import type { JournalEntry, MakerProject, MakerStatus } from '../../shared/model
 import type { AppContext } from '../ports.ts'
 import { MAKER_PER_MOD_CAP_CENTS, readBudgetSummary } from './budget.ts'
 import { createMakerEngine } from './engine.ts'
-import { installMakerProject, reconcileProjectInstall } from './install.ts'
+import { installMakerProject, makerGroupId, reconcileProjectInstall } from './install.ts'
 import { resolveSimsFolder } from './sims.ts'
 import { createMakerStore } from './store.ts'
 
@@ -57,16 +57,23 @@ export function makerHandlers(ctx: AppContext): Handlers<MakerChannel> {
           simsFolderPath && journal !== null && stored.payload !== null
             ? await reconcileProjectInstall(simsFolderPath, journal, stored)
             : null
+        // The folder, its group and the entry that put it there are always set, or cleared, together.
+        const installedAs = (folder: string | null, entryId: string | null): void => {
+          project.installedFolder = folder
+          project.installedGroupId = folder === null ? null : makerGroupId(project.id)
+          project.lastEntryId = folder === null ? null : entryId
+        }
         if (onDisk?.ok) {
           const latestRels = new Set(project.files.map((file) => `${onDisk.latestFolder}/${file.name}`.toLowerCase()))
           const onlyLatest = onDisk.latestFolder !== null && onDisk.active.every((file) => latestRels.has(file.rel.toLowerCase()))
-          project.installedFolder = onlyLatest ? onDisk.latestFolder : onDisk.activeFolder
+          if (onlyLatest) installedAs(onDisk.latestFolder, onDisk.latestEntryId)
+          else installedAs(onDisk.activeFolder, onDisk.activeEntryId)
           project.status = onlyLatest ? 'installed' : 'ready'
         } else {
           // An install she undid in History leaves the mod built and ready to install again.
           const last = project.lastEntryId === null ? undefined : byId.get(project.lastEntryId)
           if (last?.status === 'undone') {
-            project.installedFolder = null
+            installedAs(null, null)
             if (project.files.length > 0) project.status = 'ready'
           }
         }

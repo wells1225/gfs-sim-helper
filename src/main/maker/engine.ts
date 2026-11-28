@@ -28,6 +28,7 @@ import { classifyMakerPrompt } from './classify.ts'
 import { findRelevantExceptionLog } from './logs.ts'
 import { packTs4Script, packTuningPackage } from './pack.ts'
 import {
+  boundMakerRequest,
   buildMakerFixSystemPrompt,
   buildMakerFixUserPrompt,
   buildMakerSystemPrompt,
@@ -38,7 +39,7 @@ import {
   redactMakerText,
   type MakerModPayload
 } from './prompt.ts'
-import { reconcileProjectInstall } from './install.ts'
+import { installManifestKey, readHistory, reconcileProjectInstall } from './install.ts'
 import { gatherGameFacts, resolveSimsFolder, userNamesOf } from './sims.ts'
 import { MAKER_PROJECT_ID, withProjectLock, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
 
@@ -47,7 +48,6 @@ export { MAKER_PROJECT_ID } from './store.ts'
 export const MAKER_DEFAULT_MODEL: MakerAllowedModel = 'claude-sonnet-5-5'
 export const MAKER_MAX_OUTPUT_TOKENS = 8_192
 const PREVIEWS_KEPT = 32
-const PROMPT_CHARS_KEPT = 3_000
 const DRAFT_TITLE_CHARS = 60
 const DRAFT_KEY_CHARS = 10_000
 const RAW_PROMPT_CHARS_AT_MOST = 20_000
@@ -83,7 +83,8 @@ const EXPIRED = 'Preview expired. Preview your mod idea again before building.'
 
 interface BuildPreviewHeld {
   projectId: string
-  redactedPrompt: string
+  /** Her redacted request as bounded for sending: what is classified, keyed, saved and sent. */
+  request: string
   system: string
   userText: string
   eligibility: MakerEligibility
@@ -94,6 +95,10 @@ interface FixPreviewHeld {
   version: number
   system: string
   userText: string
+  /** What was in Mods when she saw the preview: the fix is sent only while it still is. */
+  canonicalSimsFolder: string
+  activeVersion: number | null
+  activeManifestKey: string
 }
 
 export interface MakerEngine {
@@ -153,14 +158,14 @@ function askTyler(why: KeyOrBudgetReason): AskTyler {
 }
 
 /** The settle the budget gets for a reply: only a call that surely never reached Anthropic is free. */
-function draftTitleOf(redactedPrompt: string): string {
-  const firstLine = redactedPrompt.trim().split('\n')[0]!.trim()
+function draftTitleOf(request: string): string {
+  const firstLine = request.trim().split('\n')[0]!.trim()
   return firstLine === '' ? 'New mod' : truncateCodePoints(firstLine, DRAFT_TITLE_CHARS)
 }
 
-/** One idea in any spacing or letter case is one key, so a retry of it finds the draft it left. */
-export function draftKeyOf(redactedPrompt: string): string {
-  const key = truncateCodePoints(redactedPrompt.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
+/** One request in any spacing or letter case is one key, so a retry of it finds the draft it left. */
+export function draftKeyOf(request: string): string {
+  const key = truncateCodePoints(request.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
   // The store counts UTF-16 units: half as many code points always fits.
   return key.length <= DRAFT_KEY_CHARS ? key : truncateCodePoints(key, DRAFT_KEY_CHARS / 2)
 }
@@ -204,14 +209,14 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     return { spentCents: projectSpentCents, perModCapReached: projectSpentCents >= MAKER_PER_MOD_CAP_CENTS }
   }
 
-  function draftOf(projectId: string, redactedPrompt: string): StoredMakerProject {
+  function draftOf(projectId: string, request: string): StoredMakerProject {
     const at = now()
     const project: MakerProject = {
       id: projectId,
       createdAt: at,
       updatedAt: at,
-      title: draftTitleOf(redactedPrompt),
-      prompt: truncateCodePoints(redactedPrompt, PROMPT_CHARS_KEPT),
+      title: draftTitleOf(request),
+      prompt: request,
       summary: '',
       kind: 'script',
       version: 0,
@@ -228,7 +233,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     return {
       project,
       slug: '',
-      draftPromptKey: draftKeyOf(redactedPrompt),
+      draftPromptKey: draftKeyOf(request),
       payload: null,
       versionPayloads: {},
       versionFiles: {},
@@ -347,13 +352,29 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     return { kind: 'payload', payload: parsed.payload, budget }
   }
 
+  /** Mods holds now what it held when the fix was previewed, read from the disk and a History read whole. */
+  async function sameInstallAsPreview(stored: StoredMakerProject, held: FixPreviewHeld): Promise<boolean> {
+    const simsFolderPath = await resolveSimsFolder(ctx)
+    if (!simsFolderPath) return false
+    const journal = await readHistory(ctx)
+    if (journal === null) return false
+    const install = await reconcileProjectInstall(simsFolderPath, journal, stored)
+    return (
+      install.ok &&
+      install.canonicalSims === held.canonicalSimsFolder &&
+      install.activeVersion === held.activeVersion &&
+      installManifestKey(install) === held.activeManifestKey
+    )
+  }
+
   return {
     async preview(req) {
       const rawPrompt = truncateCodePoints(field(req, 'prompt') ?? '', RAW_PROMPT_CHARS_AT_MOST)
       const askedId = field(req, 'projectId')
       const userNames = userNamesOf(ctx)
-      const redactedPrompt = redactMakerText(rawPrompt, ctx.redact, userNames)
-      const key = draftKeyOf(redactedPrompt)
+      // One bounded request, so what she sees, what is sent, its draft key and the saved prompt never differ.
+      const request = boundMakerRequest(redactMakerText(rawPrompt, ctx.redact, userNames))
+      const key = draftKeyOf(request)
 
       // A retry of a build that never finished keeps its id, so it stays under the same per-mod cap: the id she
       // sends back, or the unfinished draft of the same idea. Only an id main made is kept: one that is unknown,
@@ -386,16 +407,16 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
 
       const game = await gatherGameFacts(ctx)
       const system = buildMakerSystemPrompt()
-      const userText = buildMakerUserPrompt({ redactedPrompt, gameVersion: game.version, packs: game.packs })
+      const userText = buildMakerUserPrompt({ redactedPrompt: request, gameVersion: game.version, packs: game.packs })
       const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
 
-      const classified = classifyMakerPrompt(redactedPrompt)
+      const classified = classifyMakerPrompt(request)
       const eligibility: MakerEligibility = classified.supported
         ? await eligibilityFor(projectId, estimatedMaxCents)
         : { kind: 'ask-tyler', why: 'needs-3d-or-cas', message: classified.message }
 
       const id = ctx.newId()
-      buildPreviews.put(id, { projectId, redactedPrompt, system, userText, eligibility })
+      buildPreviews.put(id, { projectId, request, system, userText, eligibility })
       return { id, projectId, text: userText, eligibility, estimatedMaxCents }
     },
 
@@ -403,7 +424,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const held = buildPreviews.take(field(req, 'previewId'))
       if (held === null) return { status: 'failed', projectId: null, why: 'error', detail: EXPIRED, budget: await budgetNow() }
       const { projectId } = held
-      if (held.redactedPrompt.trim() === '') {
+      if (held.request.trim() === '') {
         return { status: 'failed', projectId, why: 'error', detail: 'Describe what you want the mod to do first.', budget: await budgetNow() }
       }
       if (held.eligibility.kind === 'ask-tyler' && held.eligibility.why === 'needs-3d-or-cas') {
@@ -424,11 +445,11 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         // idea finds it again, and nothing is spent on a build that could not be saved.
         const persisted = await store.update(projectId, (current) => {
           if (current !== null && current.payload !== null) return null
-          const next = current ?? draftOf(projectId, held.redactedPrompt)
-          next.project.title = draftTitleOf(held.redactedPrompt)
-          next.project.prompt = truncateCodePoints(held.redactedPrompt, PROMPT_CHARS_KEPT)
+          const next = current ?? draftOf(projectId, held.request)
+          next.project.title = draftTitleOf(held.request)
+          next.project.prompt = held.request
           next.project.updatedAt = now()
-          next.draftPromptKey = draftKeyOf(held.redactedPrompt)
+          next.draftPromptKey = draftKeyOf(held.request)
           return next
         })
         if (!persisted.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_SAVE, budget: await budgetNow() }
@@ -492,14 +513,12 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       if (!simsFolderPath) return null
 
       // The fix patches the version that is in Mods now, which after an Undo may be older than the newest built.
-      let journal
-      try {
-        journal = await ctx.safety.listJournal()
-      } catch {
-        return null
-      }
+      const journal = await readHistory(ctx)
+      if (journal === null) return null
       const install = await reconcileProjectInstall(simsFolderPath, journal, stored)
       if (!install.ok) return null
+      // Files of this mod in Mods that are no version it knows: no guess at which one to patch.
+      if (install.active.length > 0 && install.activeVersion === null) return null
       const activePayload = (install.activeVersion === null ? undefined : stored.versionPayloads[String(install.activeVersion)]) ?? stored.payload!
 
       const userNames = userNamesOf(ctx)
@@ -531,7 +550,15 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const eligibility = await eligibilityFor(projectId, estimatedMaxCents)
 
       const id = ctx.newId()
-      fixPreviews.put(id, { projectId, version: stored.project.version, system, userText })
+      fixPreviews.put(id, {
+        projectId,
+        version: stored.project.version,
+        system,
+        userText,
+        canonicalSimsFolder: install.canonicalSims,
+        activeVersion: install.activeVersion,
+        activeManifestKey: installManifestKey(install)
+      })
       return { id, projectId, logFile: safeLogLabel, text: userText, eligibility, estimatedMaxCents }
     },
 
@@ -544,6 +571,10 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         if (!got.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }
         // A preview of an older version is not sent: the mod in it is not the mod as it is now.
         if (got.stored === null || got.stored.payload === null || got.stored.project.version !== held.version) {
+          return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
+        }
+        // Nor is one of a mod that changed in Mods since (an Undo in History, say): before a cent is reserved.
+        if (!(await sameInstallAsPreview(got.stored, held))) {
           return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
         }
 
