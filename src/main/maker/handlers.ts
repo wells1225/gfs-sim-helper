@@ -1,9 +1,9 @@
 import type { Handlers } from '../../shared/ipc.ts'
-import type { JournalEntry, MakerProject, MakerStatus } from '../../shared/model.ts'
+import type { MakerProject, MakerStatus } from '../../shared/model.ts'
 import type { AppContext } from '../ports.ts'
 import { MAKER_PER_MOD_CAP_CENTS, readBudgetSummary } from './budget.ts'
 import { createMakerEngine } from './engine.ts'
-import { installMakerProject, makerGroupId, reconcileProjectInstall } from './install.ts'
+import { installMakerProject, makerGroupId, readHistory, reconcileProjectInstall } from './install.ts'
 import { resolveSimsFolder } from './sims.ts'
 import { createMakerStore } from './store.ts'
 
@@ -35,12 +35,7 @@ export function makerHandlers(ctx: AppContext): Handlers<MakerChannel> {
       await ctx.startupRecovery()
       const read = await store.list()
       if (!read.ok) return []
-      let journal: JournalEntry[] | null
-      try {
-        journal = await ctx.safety.listJournal()
-      } catch {
-        journal = null
-      }
+      const journal = await readHistory(ctx)
       const simsFolderPath = await resolveSimsFolder(ctx)
       const byId = new Map((journal ?? []).map((entry) => [entry.id, entry]))
       const out: MakerProject[] = []

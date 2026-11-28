@@ -989,6 +989,88 @@ describe('maker:install after the R3 re-check', () => {
     expect(w.calls).toHaveLength(calls)
     expect(await monthlySpent(w)).toBe(spentBefore)
   })
+
+  it('refuses install and fix when a real History entry lacks groupId or has non-integer bytes or invalid sha256', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const first = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(first)
+
+    const entryFile = join(w.journalDir, `${first.entry.id}.json`)
+    const originalText = await readFile(entryFile, 'utf8')
+    const baseEntry = JSON.parse(originalText) as Record<string, unknown>
+
+    // 1) Real entry with ONLY groupId removed and status set to needs-attention
+    const missingGroup: Record<string, unknown> = { ...baseEntry, status: 'needs-attention' }
+    delete missingGroup.groupId
+    await writeFile(entryFile, JSON.stringify(missingGroup))
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({
+      status: 'refused',
+      refusal: { why: 'not-started' }
+    })
+
+    // 2) Real entry with fractional bytes and malformed sha256
+    const badSteps = (baseEntry.steps as Record<string, unknown>[]).map((step, idx) =>
+      idx === 0 ? { ...step, bytes: 0.5, sha256: 'bad' } : step
+    )
+    await writeFile(entryFile, JSON.stringify({ ...baseEntry, steps: badSteps }))
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({
+      status: 'refused',
+      refusal: { why: 'not-started' }
+    })
+
+    // 3) Real entry with invalid origin
+    await writeFile(entryFile, JSON.stringify({ ...baseEntry, origin: { by: 'unknown' } }))
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({
+      status: 'refused',
+      refusal: { why: 'not-started' }
+    })
+
+    // Restore original entry and confirm install sees it cleanly again
+    await writeFile(entryFile, originalText)
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({
+      status: 'refused',
+      refusal: { why: 'out-of-date', detail: 'nothing-to-do' }
+    })
+  })
+
+  it('does not treat a folder with an unrecognized extra file as latestFolder, preserves the extra file, and installs into a clean folder', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+
+    const extraPath = join(w.simsFolder, 'Mods', 'Sims Helper - Fast Homework', 'extra.package')
+    await writeFile(extraPath, 'player extra mod bytes')
+
+    // Reinstalling v1 must NOT return nothing-to-do: the extra file disqualifies that folder as a clean latestFolder.
+    const reinstall = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(reinstall)
+
+    // The player's unrecognized file stays untouched in the original folder; the mod moves into a clean folder.
+    expect(await readFile(extraPath, 'utf8')).toBe('player extra mod bytes')
+    const modFiles = await filesUnder(join(w.simsFolder, 'Mods'))
+    expect(modFiles).toContain('Sims Helper - Fast Homework/extra.package')
+    expect(modFiles).not.toContain('Sims Helper - Fast Homework/sims_helper_fast_homework.ts4script')
+    expect(modFiles).not.toContain('Sims Helper - Fast Homework/sims_helper_fast_homework.package')
+    const cleanFolder = `Sims Helper - Fast Homework-${v1.id.slice(-4)}`
+    expect(modFiles).toContain(`${cleanFolder}/sims_helper_fast_homework.ts4script`)
+    expect(modFiles).toContain(`${cleanFolder}/sims_helper_fast_homework.package`)
+  })
+
+  it('maker:list returns stored projects instead of throwing when a History entry has steps: [null]', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const first = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(first)
+
+    const entryFile = join(w.journalDir, `${first.entry.id}.json`)
+    const parsed = JSON.parse(await readFile(entryFile, 'utf8')) as Record<string, unknown>
+    await writeFile(entryFile, JSON.stringify({ ...parsed, steps: [null] }))
+
+    const listed = await w.handlers['maker:list']()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.id).toBe(v1.id)
+  })
 })
 
 describe('safeMakerFolderName', () => {

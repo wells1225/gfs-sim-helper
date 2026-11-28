@@ -11,7 +11,7 @@ import { truncateCodePoints } from '../requests/names.ts'
 import { findEntry } from '../safety/journal.ts'
 import { isStrictIsoTime } from '../safety/manifest.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { exists, isSafeId } from '../safety/where.ts'
+import { isSafeId } from '../safety/where.ts'
 import { isFiftyFiftyRunning, resolveSimsFolder } from './sims.ts'
 import { MAKER_PROJECT_ID, withProjectLock, type MakerStore, type StoredMakerProject } from './store.ts'
 
@@ -75,7 +75,28 @@ function isAbsolutePath(value: unknown): value is string {
   return isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value)
 }
 
-const isHash = (value: unknown): boolean => typeof value === 'string' && value.length > 0
+const SHA256_HEX = /^[0-9a-f]{64}$/
+const isHash = (value: unknown): boolean => typeof value === 'string' && SHA256_HEX.test(value)
+const isNonNegInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+function isWholeOrigin(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const origin = value as Record<string, unknown>
+  switch (origin['by']) {
+    case 'fix':
+      return true
+    case 'fifty-fifty':
+      return typeof origin['sessionId'] === 'string' && origin['sessionId'].length > 0 && isNonNegInt(origin['round'])
+    case 'share':
+      return (
+        typeof origin['shareId'] === 'string' &&
+        origin['shareId'].length > 0 &&
+        (origin['seq'] === null || isNonNegInt(origin['seq']))
+      )
+    default:
+      return false
+  }
+}
 
 function isWholeStep(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -84,7 +105,7 @@ function isWholeStep(value: unknown): boolean {
   switch (step['kind']) {
     case 'move': {
       const { from, to, bytes, sha256 } = step
-      return isAbsolutePath(from) && isAbsolutePath(to) && typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 && isHash(sha256)
+      return isAbsolutePath(from) && isAbsolutePath(to) && isNonNegInt(bytes) && isHash(sha256)
     }
     case 'edit':
       return isAbsolutePath(step['path']) && isAbsolutePath(step['savedCopy']) && isHash(step['beforeSha256']) && isHash(step['afterSha256'])
@@ -100,13 +121,25 @@ function isWholeEntry(entry: JournalEntry): boolean {
   const raw = entry as unknown as Record<string, unknown>
   const action = raw['action']
   const backupId = raw['backupId']
+  const groupId = raw['groupId']
+  const groupLabel = raw['groupLabel']
+  const undoneAt = raw['undoneAt']
+  if (typeof action !== 'string' || !Object.hasOwn(ACTIONS, action)) return false
+  const needsGroup = action === 'install-mod' || action === 'disable-group'
+  const validGroupId = needsGroup
+    ? typeof groupId === 'string' && groupId.length > 0
+    : groupId === null || (typeof groupId === 'string' && groupId.length > 0)
   return (
     STATUSES.includes(raw['status']) &&
     (raw['undo'] === 'can-undo' || raw['undo'] === 'cannot-undo') &&
-    typeof action === 'string' &&
-    Object.hasOwn(ACTIONS, action) &&
+    typeof raw['summary'] === 'string' &&
+    isWholeOrigin(raw['origin']) &&
     isAbsolutePath(raw['folderPath']) &&
     isStrictIsoTime(raw['at']) &&
+    (undoneAt === null || isStrictIsoTime(undoneAt)) &&
+    validGroupId &&
+    (groupLabel === null || typeof groupLabel === 'string') &&
+    typeof raw['hasScript'] === 'boolean' &&
     (backupId === null || (typeof backupId === 'string' && isSafeId(backupId))) &&
     Array.isArray(raw['steps']) &&
     raw['steps'].every(isWholeStep)
@@ -317,6 +350,7 @@ export async function reconcileProjectInstall(
 
   // A folder is a built version only when it holds every file that was put there, and nothing else of this mod.
   // A folder missing one is partial: what is left is never taken for another version that has fewer files.
+  // A folder containing unrecognized extra files is never treated as a clean latestFolder, so extra files are preserved.
   const folders = [...new Set(active.map((file) => folderOf(file.rel)))]
   const partialFolders: string[] = []
   const whole = new Map<string, ManifestFile[]>()
@@ -324,11 +358,22 @@ export async function reconcileProjectInstall(
     const files = inFolder(folder)
     const here = manifestIn(folder, files)
     const put = putIn(folder)
+    let dirEntries: string[] | null = null
+    try {
+      dirEntries = await readdir(join(simsFolderPath, 'Mods', folder))
+    } catch {
+      dirEntries = null
+    }
+    const expectedNames = new Set(here.map((file) => fold(file.name)))
+    const hasExactDirEntries =
+      dirEntries !== null &&
+      dirEntries.length === expectedNames.size &&
+      dirEntries.every((name) => expectedNames.has(fold(name)))
     let version: number | null = null
     if (put === null || !sameManifest(put.files, here)) {
       partialFolders.push(folder)
     } else {
-      whole.set(folder, here)
+      if (hasExactDirEntries) whole.set(folder, here)
       version = pickVersion(stored, versionsWith(stored, here), folder, storedHere)
     }
     for (const file of files) file.version = version
@@ -526,13 +571,24 @@ async function installLocked(ctx: AppContext, store: MakerStore, projectId: stri
     const artifacts = await store.readArtifacts(projectId, stored.artifactVersion, project.files)
     if (!artifacts.ok) return FILE_CHANGED
 
-    // One folder deep, and never onto a file that is already there.
+    // One folder deep, and into a clean directory that holds no existing or unrecognized files.
     const base = safeMakerFolderName(project.title, projectId, project.version)
     const candidates = [base, `${base}-${projectId.slice(-4)}`, `${base}-${projectId.slice(2)}`]
     let chosen: string | null = null
     for (const candidate of candidates) {
+      const candidateDir = join(simsFolderPath, 'Mods', candidate)
       let taken = false
-      for (const file of artifacts.files) if (await exists(join(simsFolderPath, 'Mods', candidate, file.name))) taken = true
+      try {
+        const info = await lstat(candidateDir)
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          taken = true
+        } else {
+          const entries = await readdir(candidateDir)
+          if (entries.length > 0) taken = true
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') taken = true
+      }
       if (!taken) {
         chosen = candidate
         break
