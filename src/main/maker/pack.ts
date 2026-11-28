@@ -1,0 +1,617 @@
+import { createHash } from 'node:crypto'
+import { deflateSync } from 'node:zlib'
+import { zipSync, type Zippable } from 'fflate'
+import {
+  validateArchiveEntryPath,
+  validatePythonModFiles,
+  validateTuningXmlFiles,
+  type PythonFileInput,
+  type SafetyViolation
+} from './safety-validator.ts'
+
+const FNV32_OFFSET = 0x811c9dc5
+const FNV32_PRIME = 0x01000193
+const FNV64_OFFSET = 0xcbf29ce484222325n
+const FNV64_PRIME = 0x00000100000001b3n
+const UINT64_MASK = 0xffffffffffffffffn
+const UINT64_HIGH_BIT = 0x8000000000000000n
+const STBL_INSTANCE_LOW_MASK = 0x00ffffffffffffffn
+
+const STBL_HEADER_SIZE = 21
+const STBL_VERSION = 5
+const MAX_UINT16 = 0xffff
+const MAX_UINT32 = 0xffffffff
+const MAX_STORED_SIZE = 0x7fffffff
+
+const DBPF_HEADER_SIZE = 96
+const DBPF_INDEX_ENTRY_SIZE = 32
+const DBPF_MAX_INDEX_BYTES = 64 * 1024 * 1024
+const DBPF_COMPRESSION_NONE = 0x0000
+const DBPF_COMPRESSION_ZLIB = 0x5a42
+const DBPF_COMMITTED = 0x0001
+
+const STALE_PYC_BYTES = 16
+const DETERMINISTIC_ZIP_MTIME = new Date(Date.UTC(2025, 0, 1, 0, 0, 0))
+
+const UTF8_ENCODER = new TextEncoder()
+
+export const STBL_TYPE = 0x220557da
+export const STBL_GROUP = 0x80000000
+
+export const TUNING_TYPE_IDS: Readonly<Record<string, number>> = {
+  buff: 0x6017e896,
+  trait: 0xcb5fddc7,
+  interaction: 0xe882d22f,
+  snippet: 0x7df2169c,
+  recipe: 0xeb97f823,
+  action: 0x0c772e27,
+  loot: 0x0c772e27,
+  statistic: 0x339bc5bd,
+  commodity: 0x339bc5bd,
+  broadcaster: 0xdebaabf7,
+  career: 0x73996beb,
+  career_level: 0x2c70adf8,
+  career_track: 0x48c75aae,
+  aspiration: 0x28b64675,
+  aspiration_track: 0xc020fcad,
+  whim: 0x749a0636,
+  situation: 0xfbc3aeeb,
+  situation_job: 0x9c07855f,
+  situation_goal: 0x598f28e7,
+  object: 0xb61de6b4,
+  object_state: 0x5b02819e,
+  club_seed: 0x0a5c8886,
+  role_state: 0x0e4d15fb,
+  reward: 0x6fa49828,
+  holiday_tradition: 0x3ffc0c59,
+  venue: 0xe6bbd7de,
+  zone_modifier: 0x3c1d8799,
+  module: 0x03b33ddf,
+  tuning: 0x03b33ddf
+}
+
+export interface StblEntry {
+  key: number
+  text: string
+}
+
+export interface DbpfResourceInput {
+  type: number
+  group: number
+  instance: bigint
+  data: Uint8Array
+  compress?: boolean
+}
+
+export interface TuningResourceSpec {
+  path: string
+  xml: string
+  resourceType?: string
+  group?: number
+  instance?: bigint
+}
+
+export interface StblStringInput {
+  key?: number
+  keyName?: string
+  text: string
+}
+
+export type PackResult =
+  | { ok: true; bytes: Uint8Array; sha256: string }
+  | { ok: false; why: 'safety-blocked' | 'pack-error'; detail: string; violations?: readonly SafetyViolation[] }
+
+function isUint32(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= MAX_UINT32
+}
+
+function isUint64(value: bigint): boolean {
+  return typeof value === 'bigint' && value >= 0n && value <= UINT64_MASK
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function formatViolationSummary(violations: readonly SafetyViolation[]): string {
+  const first = violations[0]
+  if (first === undefined) return 'Safety validation failed'
+  const loc = first.file === '' ? '' : first.line === null ? `${first.file}: ` : `${first.file}:${first.line}: `
+  const extra = violations.length > 1 ? ` (+${violations.length - 1} more)` : ''
+  return `${loc}${first.detail}${extra}`
+}
+
+/** FNV-1 32-bit hash (multiply then XOR) on lowercased UTF-16 code units. Used for STBL keys. */
+export function fnv32(text: string): number {
+  const lower = text.toLowerCase()
+  let h = FNV32_OFFSET
+  for (let i = 0; i < lower.length; i += 1) {
+    h = Math.imul(h, FNV32_PRIME) >>> 0
+    h = (h ^ lower.charCodeAt(i)) >>> 0
+  }
+  return h >>> 0
+}
+
+/** FNV-1 32-bit hash with the high bit set, used for 32-bit Sims 4 trait/tuning IDs. */
+export function fnv32HighBit(text: string): number {
+  return (fnv32(text) | 0x80000000) >>> 0
+}
+
+/** FNV-1 64-bit hash (multiply then XOR) on lowercased UTF-16 code units. */
+export function fnv64(text: string): bigint {
+  const lower = text.toLowerCase()
+  let h = FNV64_OFFSET
+  for (let i = 0; i < lower.length; i += 1) {
+    h = ((h * FNV64_PRIME) & UINT64_MASK) ^ BigInt(lower.charCodeAt(i))
+  }
+  return h
+}
+
+/** FNV-1 64-bit hash with the high bit set, used for 64-bit Sims 4 tuning IDs. */
+export function fnv64HighBit(text: string): bigint {
+  return fnv64(text) | UINT64_HIGH_BIT
+}
+
+/** Builds a 64-bit STBL instance ID with the locale byte in the top byte (English = 0x00). */
+export function stblInstanceId(name: string, localeByte = 0x00): bigint {
+  if (!Number.isInteger(localeByte) || localeByte < 0 || localeByte > 0xff) {
+    throw new Error(`Invalid STBL locale byte: ${String(localeByte)}`)
+  }
+  return (BigInt(localeByte & 0xff) << 56n) | (fnv64(name) & STBL_INSTANCE_LOW_MASK)
+}
+
+/** Encodes a Sims 4 STBL v5 binary resource. */
+export function encodeStbl(entries: readonly StblEntry[]): Uint8Array {
+  if (!Array.isArray(entries)) {
+    throw new Error('STBL entries must be an array')
+  }
+
+  const seenKeys = new Set<number>()
+  const encoded: { key: number; bytes: Uint8Array }[] = []
+  let mnStringLength = 0
+  let bodyBytes = 0
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!
+    if (!isUint32(entry.key)) {
+      throw new Error(`Invalid STBL key at index ${i}: ${String(entry.key)}`)
+    }
+    if (seenKeys.has(entry.key)) {
+      throw new Error(`Duplicate STBL key: 0x${entry.key.toString(16).padStart(8, '0')}`)
+    }
+    seenKeys.add(entry.key)
+
+    if (typeof entry.text !== 'string') {
+      throw new Error(`Invalid STBL text at index ${i}: expected string`)
+    }
+    const bytes = UTF8_ENCODER.encode(entry.text)
+    if (bytes.length > MAX_UINT16) {
+      throw new Error(`STBL string at index ${i} exceeds 65535 UTF-8 bytes (${bytes.length})`)
+    }
+    mnStringLength += bytes.length + 1
+    if (mnStringLength > MAX_UINT32) {
+      throw new Error('STBL total string length exceeds uint32 limit')
+    }
+    bodyBytes += 7 + bytes.length
+    encoded.push({ key: entry.key, bytes })
+  }
+
+  const out = new Uint8Array(STBL_HEADER_SIZE + bodyBytes)
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
+
+  out[0] = 0x53 // S
+  out[1] = 0x54 // T
+  out[2] = 0x42 // B
+  out[3] = 0x4c // L
+  view.setUint16(4, STBL_VERSION, true)
+  view.setUint8(6, 0)
+  view.setBigUint64(7, BigInt(encoded.length), true)
+  view.setUint16(15, 0, true)
+  view.setUint32(17, mnStringLength >>> 0, true)
+
+  let offset = STBL_HEADER_SIZE
+  for (const item of encoded) {
+    view.setUint32(offset, item.key >>> 0, true)
+    view.setUint8(offset + 4, 0)
+    view.setUint16(offset + 5, item.bytes.length, true)
+    out.set(item.bytes, offset + 7)
+    offset += 7 + item.bytes.length
+  }
+
+  return out
+}
+
+interface PreparedDbpfEntry {
+  type: number
+  group: number
+  instance: bigint
+  offset: number
+  stored: Uint8Array
+  rawLength: number
+  compression: number
+}
+
+/** Packs resources into a Sims 4 DBPF 2.1 .package binary. */
+export function packDbpf(resources: readonly DbpfResourceInput[]): Uint8Array {
+  if (!Array.isArray(resources)) {
+    throw new Error('DBPF resources must be an array')
+  }
+
+  const indexSize = 4 + resources.length * DBPF_INDEX_ENTRY_SIZE
+  if (indexSize > DBPF_MAX_INDEX_BYTES || indexSize > MAX_UINT32) {
+    throw new Error(`DBPF index size ${indexSize} exceeds maximum allowed limit`)
+  }
+
+  const seenKeys = new Set<string>()
+  const prepared: PreparedDbpfEntry[] = []
+  let cursor = DBPF_HEADER_SIZE
+
+  for (let i = 0; i < resources.length; i += 1) {
+    const res = resources[i]!
+    if (!isUint32(res.type)) {
+      throw new Error(`Invalid DBPF resource type at index ${i}: ${String(res.type)}`)
+    }
+    if (!isUint32(res.group)) {
+      throw new Error(`Invalid DBPF resource group at index ${i}: ${String(res.group)}`)
+    }
+    if (!isUint64(res.instance)) {
+      throw new Error(`Invalid DBPF resource instance at index ${i}: ${String(res.instance)}`)
+    }
+    if (!(res.data instanceof Uint8Array)) {
+      throw new Error(`Invalid DBPF resource data at index ${i}: expected Uint8Array`)
+    }
+    if (res.data.length > MAX_UINT32) {
+      throw new Error(`DBPF resource at index ${i} raw size ${res.data.length} exceeds uint32 limit`)
+    }
+
+    const tgiKey = `${res.type}:${res.group}:${res.instance.toString(16)}`
+    if (seenKeys.has(tgiKey)) {
+      throw new Error(
+        `Duplicate DBPF resource key (type=0x${res.type.toString(16)}, group=0x${res.group.toString(16)}, instance=0x${res.instance.toString(16)})`
+      )
+    }
+    seenKeys.add(tgiKey)
+
+    let stored: Uint8Array = res.data
+    let compression = DBPF_COMPRESSION_NONE
+    if (res.compress !== false && res.data.length > 0) {
+      const deflated = deflateSync(res.data)
+      if (deflated.length < res.data.length) {
+        stored = deflated
+        compression = DBPF_COMPRESSION_ZLIB
+      }
+    }
+
+    if (stored.length > MAX_STORED_SIZE) {
+      throw new Error(`DBPF resource at index ${i} stored size ${stored.length} exceeds 31-bit limit`)
+    }
+    if (cursor > MAX_UINT32) {
+      throw new Error(`DBPF resource offset ${cursor} exceeds uint32 limit`)
+    }
+    if (cursor + stored.length > MAX_UINT32) {
+      throw new Error(`DBPF payload end ${cursor + stored.length} exceeds uint32 offset limit`)
+    }
+
+    prepared.push({
+      type: res.type >>> 0,
+      group: res.group >>> 0,
+      instance: res.instance,
+      offset: cursor,
+      stored,
+      rawLength: res.data.length,
+      compression
+    })
+    cursor += stored.length
+  }
+
+  const indexOffset = cursor
+  const totalBytes = indexOffset + indexSize
+  const out = new Uint8Array(totalBytes)
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
+
+  out[0] = 0x44 // D
+  out[1] = 0x42 // B
+  out[2] = 0x50 // P
+  out[3] = 0x46 // F
+  view.setUint32(4, 2, true)
+  view.setUint32(8, 1, true)
+  view.setUint32(36, prepared.length, true)
+  view.setUint32(40, 0, true)
+  view.setUint32(44, indexSize, true)
+  view.setUint32(60, 3, true)
+  view.setBigUint64(64, BigInt(indexOffset), true)
+
+  for (const entry of prepared) {
+    out.set(entry.stored, entry.offset)
+  }
+
+  view.setUint32(indexOffset, 0, true)
+  let entryPos = indexOffset + 4
+  for (const entry of prepared) {
+    const instHigh = Number((entry.instance >> 32n) & 0xffffffffn) >>> 0
+    const instLow = Number(entry.instance & 0xffffffffn) >>> 0
+    view.setUint32(entryPos, entry.type, true)
+    view.setUint32(entryPos + 4, entry.group, true)
+    view.setUint32(entryPos + 8, instHigh, true)
+    view.setUint32(entryPos + 12, instLow, true)
+    view.setUint32(entryPos + 16, entry.offset, true)
+    view.setUint32(entryPos + 20, ((entry.stored.length & MAX_STORED_SIZE) | 0x80000000) >>> 0, true)
+    view.setUint32(entryPos + 24, entry.rawLength >>> 0, true)
+    view.setUint16(entryPos + 28, entry.compression, true)
+    view.setUint16(entryPos + 30, DBPF_COMMITTED, true)
+    entryPos += DBPF_INDEX_ENTRY_SIZE
+  }
+
+  return out
+}
+
+/** Validates Python mod files and packs them into a deterministic .ts4script ZIP with 16-byte stale .pyc stubs. */
+export function packTs4Script(files: readonly PythonFileInput[]): PackResult {
+  const safety = validatePythonModFiles(files)
+  if (!safety.ok) {
+    return {
+      ok: false,
+      why: 'safety-blocked',
+      detail: formatViolationSummary(safety.violations),
+      violations: safety.violations
+    }
+  }
+
+  for (const file of files) {
+    const pathProblem = validateArchiveEntryPath(file.path, '.py')
+    if (pathProblem !== null) {
+      const violation: SafetyViolation = { code: 'bad-path', file: file.path, line: null, detail: pathProblem }
+      return {
+        ok: false,
+        why: 'safety-blocked',
+        detail: `${file.path}: ${pathProblem}`,
+        violations: [violation]
+      }
+    }
+  }
+
+  try {
+    const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    const entries: Zippable = {}
+    for (const file of sorted) {
+      const pyBytes = UTF8_ENCODER.encode(file.source)
+      const pycPath = `${file.path.slice(0, -3)}.pyc`
+      entries[file.path] = pyBytes
+      entries[pycPath] = new Uint8Array(STALE_PYC_BYTES)
+    }
+
+    const bytes = zipSync(entries, { level: 6, mtime: DETERMINISTIC_ZIP_MTIME })
+    return { ok: true, bytes, sha256: sha256Hex(bytes) }
+  } catch (err) {
+    return { ok: false, why: 'pack-error', detail: formatError(err) }
+  }
+}
+
+interface ParsedTuningRoot {
+  tag: string
+  i?: string
+  n?: string
+  s?: string
+}
+
+const XML_WS = /^[ \t\r\n]*/
+const XML_DECL = /^<\?xml[ \t\r\n]+[\s\S]*?\?>/
+const XML_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*/
+const XML_EQ = /^[ \t\r\n]*=[ \t\r\n]*/
+
+function decodeBasicEntities(value: string): string {
+  return value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+}
+
+function parseTuningRoot(xml: string): ParsedTuningRoot | null {
+  let i = 0
+  const decl = XML_DECL.exec(xml)
+  if (decl !== null) i += decl[0].length
+
+  for (;;) {
+    const ws = XML_WS.exec(xml.slice(i))![0].length
+    i += ws
+    if (xml.startsWith('<!--', i)) {
+      const end = xml.indexOf('-->', i + 4)
+      if (end === -1) return null
+      i = end + 3
+      continue
+    }
+    break
+  }
+
+  if (xml[i] !== '<') return null
+  i += 1
+  const tag = XML_NAME.exec(xml.slice(i, i + 64))?.[0]
+  if (tag === undefined) return null
+  i += tag.length
+
+  const parsed: ParsedTuningRoot = { tag }
+  for (;;) {
+    const ws = XML_WS.exec(xml.slice(i))![0].length
+    i += ws
+    if (xml[i] === '>' || (xml[i] === '/' && xml[i + 1] === '>')) {
+      return parsed
+    }
+    const attr = XML_NAME.exec(xml.slice(i, i + 64))?.[0]
+    if (attr === undefined || ws === 0) return null
+    i += attr.length
+
+    const eq = XML_EQ.exec(xml.slice(i, i + 64))
+    if (eq === null) return null
+    i += eq[0].length
+
+    const quote = xml[i]
+    if (quote !== '"' && quote !== "'") return null
+    const valStart = i + 1
+    const valEnd = xml.indexOf(quote, valStart)
+    if (valEnd === -1) return null
+    const value = decodeBasicEntities(xml.slice(valStart, valEnd))
+    if (attr === 'i') parsed.i = value
+    else if (attr === 'n') parsed.n = value
+    else if (attr === 's') parsed.s = value
+    i = valEnd + 1
+  }
+}
+
+function lookupTuningType(name: string): number | null {
+  const key = name.trim().toLowerCase()
+  if (!Object.hasOwn(TUNING_TYPE_IDS, key)) return null
+  return TUNING_TYPE_IDS[key]!
+}
+
+function parseUnsigned64(raw: string): bigint | null {
+  const trimmed = raw.trim()
+  if (!/^(?:[0-9]+|0[xX][0-9a-fA-F]+)$/.test(trimmed)) return null
+  try {
+    const value = BigInt(trimmed)
+    return isUint64(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+function resolveTuningType(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; type: number } | { ok: false; detail: string } {
+  if (spec.resourceType !== undefined) {
+    const found = lookupTuningType(spec.resourceType)
+    if (found === null) {
+      return { ok: false, detail: `Unknown tuning resourceType "${spec.resourceType}" for ${spec.path}` }
+    }
+    return { ok: true, type: found }
+  }
+
+  if (root.i !== undefined && root.i.trim() !== '') {
+    const found = lookupTuningType(root.i)
+    if (found === null) {
+      return { ok: false, detail: `Unknown tuning i="${root.i}" attribute in ${spec.path}` }
+    }
+    return { ok: true, type: found }
+  }
+
+  if (root.tag === 'M' || root.tag === 'C') {
+    return { ok: true, type: TUNING_TYPE_IDS.module! }
+  }
+
+  return { ok: false, detail: `Tuning file ${spec.path} is missing a resourceType or root i attribute` }
+}
+
+function resolveTuningInstance(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; instance: bigint } | { ok: false; detail: string } {
+  if (spec.instance !== undefined) {
+    if (!isUint64(spec.instance)) {
+      return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
+    }
+    return { ok: true, instance: spec.instance }
+  }
+
+  if (root.s !== undefined && root.s.trim() !== '') {
+    const parsed = parseUnsigned64(root.s)
+    if (parsed === null) {
+      return { ok: false, detail: `Invalid root s="${root.s}" instance ID in ${spec.path}` }
+    }
+    return { ok: true, instance: parsed }
+  }
+
+  const hashSource = root.n !== undefined && root.n.trim() !== '' ? root.n.trim() : spec.path
+  return { ok: true, instance: fnv64HighBit(hashSource) }
+}
+
+/** Validates tuning XML files and packs tuning + optional STBL resources into a DBPF 2.1 .package binary. */
+export function packTuningPackage(input: {
+  tuningFiles: readonly TuningResourceSpec[]
+  stblStrings?: readonly StblStringInput[]
+  stblName?: string
+  compress?: boolean
+}): PackResult {
+  const tuningFiles = input.tuningFiles
+  const stblStrings = input.stblStrings ?? []
+
+  if (!Array.isArray(tuningFiles) || !Array.isArray(stblStrings)) {
+    return { ok: false, why: 'pack-error', detail: 'tuningFiles and stblStrings must be arrays' }
+  }
+  if (tuningFiles.length === 0 && stblStrings.length === 0) {
+    return { ok: false, why: 'pack-error', detail: 'Cannot pack an empty package: provide tuningFiles or stblStrings' }
+  }
+
+  if (tuningFiles.length > 0) {
+    const safety = validateTuningXmlFiles(tuningFiles.map((file) => ({ path: file.path, xml: file.xml })))
+    if (!safety.ok) {
+      return {
+        ok: false,
+        why: 'safety-blocked',
+        detail: formatViolationSummary(safety.violations),
+        violations: safety.violations
+      }
+    }
+
+    for (const file of tuningFiles) {
+      const pathProblem = validateArchiveEntryPath(file.path, '.xml')
+      if (pathProblem !== null) {
+        const violation: SafetyViolation = { code: 'bad-path', file: file.path, line: null, detail: pathProblem }
+        return {
+          ok: false,
+          why: 'safety-blocked',
+          detail: `${file.path}: ${pathProblem}`,
+          violations: [violation]
+        }
+      }
+    }
+  }
+
+  try {
+    const resources: DbpfResourceInput[] = []
+
+    for (const spec of tuningFiles) {
+      const root = parseTuningRoot(spec.xml)
+      if (root === null) {
+        return { ok: false, why: 'pack-error', detail: `Could not read root tuning tag in ${spec.path}` }
+      }
+
+      const typeResult = resolveTuningType(spec, root)
+      if (!typeResult.ok) {
+        return { ok: false, why: 'pack-error', detail: typeResult.detail }
+      }
+
+      const instanceResult = resolveTuningInstance(spec, root)
+      if (!instanceResult.ok) {
+        return { ok: false, why: 'pack-error', detail: instanceResult.detail }
+      }
+
+      resources.push({
+        type: typeResult.type,
+        group: spec.group ?? 0x00000000,
+        instance: instanceResult.instance,
+        data: UTF8_ENCODER.encode(spec.xml),
+        compress: input.compress
+      })
+    }
+
+    if (stblStrings.length > 0) {
+      const entries: StblEntry[] = stblStrings.map((item) => ({
+        key: item.key ?? fnv32(item.keyName ?? item.text),
+        text: item.text
+      }))
+      const stblBytes = encodeStbl(entries)
+      resources.push({
+        type: STBL_TYPE,
+        group: STBL_GROUP,
+        instance: stblInstanceId(input.stblName ?? 'sims_helper_stbl', 0x00),
+        data: stblBytes,
+        compress: input.compress
+      })
+    }
+
+    const bytes = packDbpf(resources)
+    return { ok: true, bytes, sha256: sha256Hex(bytes) }
+  } catch (err) {
+    return { ok: false, why: 'pack-error', detail: formatError(err) }
+  }
+}
