@@ -135,7 +135,7 @@ function redactPathTokens(text: string, redact: (text: string) => string): strin
 }
 
 /** The part of a path after its Mods folder, as 'Mods/...', or null when the path is not safely inside Mods. */
-function insideMods(path: string): string | null {
+export function insideMods(path: string): string | null {
   if (UNC_OR_ENV_START.test(path)) return null
   if (SAVES_OR_TRAY_PATH.test(path) || HAS_PARENT_REF.test(path)) return null
   const match = MODS_PART.exec(path)
@@ -170,7 +170,7 @@ function modsPathEnd(path: string): number {
  * Redacts and strips paths from free text, collapsing newlines onto one line so a split path or
  * username after a line break cannot slip through and a mod name cannot forge preview sections.
  */
-function cleanFreeText(text: string, redact: (text: string) => string): string {
+export function cleanFreeText(text: string, redact: (text: string) => string): string {
   const rawLines = text.split(/\r\n|\r|\n/)
   const out: string[] = []
   for (const rawLine of rawLines) {
@@ -203,7 +203,7 @@ function cleanFreeText(text: string, redact: (text: string) => string): string {
 }
 
 /** A frame keeps its place in Mods, or else only its folder and file name: never the rest of the path. */
-function framePath(rawPath: string, redact: (text: string) => string): string {
+export function framePath(rawPath: string, redact: (text: string) => string): string {
   if (/[\r\n]/.test(rawPath)) return '<path>'
   const stripped = redactPathTokens(rawPath, redact).trim().replace(/^(['"])(.*)\1$/, '$2')
   if (stripped === '' || BARE_SAVES_OR_TRAY.test(stripped) || SAVES_OR_TRAY_PATH.test(stripped)) return '<path>'
@@ -217,7 +217,7 @@ function framePath(rawPath: string, redact: (text: string) => string): string {
   return parts.slice(-2).join('/') || '<path>'
 }
 
-function modFilePath(file: string, redact: (text: string) => string): string {
+export function modFilePath(file: string, redact: (text: string) => string): string {
   if (/[\r\n]/.test(file)) return '<path>'
   const normalized = redactPathTokens(file.replace(/\\/g, '/'), redact)
   if (
@@ -269,11 +269,11 @@ function gameVersion(scan: Scan, newest: LogReport[]): string {
 }
 
 /** Lone surrogates (a broken emoji in a CC name) would be changed on the way out; this makes the text match. */
-function wellFormed(text: string): string {
+export function wellFormed(text: string): string {
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
 }
 
-function safeSlice(text: string, maxChars: number): string {
+export function safeSlice(text: string, maxChars: number): string {
   let end = Math.min(text.length, maxChars)
   if (end > 0) {
     const code = text.charCodeAt(end - 1)
