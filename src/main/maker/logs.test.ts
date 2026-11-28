@@ -417,6 +417,14 @@ describe('findRelevantExceptionLog', () => {
     expect(elapsed).toBeLessThan(100)
   })
 
+  it('cuts a report at its own closing tag when a letter before it grows when lowered', async () => {
+    const root = await simsFolder()
+    // 'İ' is one UTF-16 unit and lowers to two.
+    await put(root, 'lastException.txt', '<root><report><createtime>İpek</createtime><desyncdata>Error A</desyncdata></report></root>', 1)
+    const match = await findRelevantExceptionLog({ simsFolderPath: root, project: PROJECT, redact, userNames })
+    expect(match?.redactedTraceback).toBe('Error A')
+  })
+
   it('discards oversized single lines in scrubbedTraceback without stalling or leaking private suffixes', async () => {
     const root = await simsFolder()
     const hugeLine = `${'z'.repeat(10_000)} C:\\Users\\Lila\\secret.txt lila@example.com`

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import type { MakerFileKind, MakerModFileSpec, MakerProject, MakerProjectStatus } from '../../shared/model.ts'
 import { openForRead } from '../fs-read.ts'
 import type { AppPaths, Gate } from '../ports.ts'
+import { truncateCodePoints } from '../requests/names.ts'
 import { parseMakerModelResponse, type MakerModPayload } from './prompt.ts'
 
 export const MAKER_PROJECT_ID = /^m-\d{8}-\d{6}-[a-z0-9]{4}$/
@@ -24,6 +25,14 @@ const TEXT_CHARS_AT_MOST = 10_000
 const INSTALLED_FILES_AT_MOST = 20
 const VERSIONS_AT_MOST = 64
 const VERSION_KEY = /^[1-9][0-9]{0,5}$/
+const DRAFT_KEY_CHARS = 10_000
+
+/** One request in any spacing or letter case is one key, so a retry of it finds the draft it left. */
+export function draftPromptKeyOf(prompt: string): string {
+  const key = truncateCodePoints(prompt.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
+  // The store counts UTF-16 units: half as many code points always fits.
+  return key.length <= DRAFT_KEY_CHARS ? key : truncateCodePoints(key, DRAFT_KEY_CHARS / 2)
+}
 
 export interface StoredMakerProject {
   project: MakerProject
@@ -244,6 +253,7 @@ function readStored(value: unknown): StoredMakerProject | null {
   if (payload === null) {
     // A draft: nothing built, nothing installed, and the key a retry of the same request finds it by.
     if (typeof draftPromptKey !== 'string' || draftPromptKey.trim() === '') return null
+    if (draftPromptKey !== draftPromptKeyOf(project.prompt)) return null
     if (project.version !== 0 || artifactVersion !== null || project.files.length !== 0) return null
     if (Object.keys(versionPayloads).length !== 0 || installedVersion !== null) return null
     if (project.lastEntryId !== null || project.installedGroupId !== null) return null

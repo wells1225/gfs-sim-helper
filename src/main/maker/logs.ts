@@ -51,7 +51,8 @@ const BAD_CHARS = /[\u0000-\u001f\u007f:*?"<>|]/
 interface Candidate {
   relFile: string
   modifiedAt: IsoTime
-  reportText: string
+  /** What the scan read from this log, and the file's date then: it counts only while the file still has that date. */
+  scanHint: { modifiedAt: IsoTime; reportText: string } | null
 }
 
 interface ReadLog {
@@ -223,10 +224,12 @@ function rawLeBlock(html: string): string | null {
 function desyncBlocks(xml: string): string[] {
   const blocks: string[] = []
   const open = /<desyncdata>/gi
-  const lower = xml.toLowerCase() // once: lowering it for each block made a log of many reports quadratic
+  // Searched in the text itself: a lowered copy can be longer (İ lowers to two units), and its offsets would drift.
+  const close = /<\/desyncdata>/gi
   for (let match = open.exec(xml); match !== null; match = open.exec(xml)) {
     const from = match.index + match[0].length
-    const closeAt = lower.indexOf('</desyncdata>', from)
+    close.lastIndex = from
+    const closeAt = close.exec(xml)?.index ?? -1
     blocks.push(xml.slice(from, closeAt === -1 ? xml.length : closeAt))
     if (closeAt === -1) break
     open.lastIndex = closeAt
@@ -335,6 +338,11 @@ function fromScan(scanLogs: readonly LogReport[]): Map<string, { modifiedMs: num
 // The scan dates a log from a rounded stat and this file from a truncated one, so one file can differ by 1 ms.
 const SAME_FILE_DATE_MS = 1
 
+function sameModifiedAt(a: IsoTime, b: IsoTime): boolean {
+  const diff = Math.abs(Date.parse(a) - Date.parse(b))
+  return Number.isFinite(diff) && diff <= SAME_FILE_DATE_MS
+}
+
 async function modifiedAt(path: string): Promise<IsoTime | null> {
   try {
     const info = await lstat(path, { bigint: true })
@@ -362,7 +370,7 @@ async function collectMccc(dir: string, relPrefix: string, depth: number, out: C
     }
     if (entry.name.toLowerCase() !== 'mc_lastexception.html' || safeRelative(relFile) === null) continue
     const at = await modifiedAt(join(dir, entry.name))
-    if (at !== null) out.push({ relFile, modifiedAt: at, reportText: '' })
+    if (at !== null) out.push({ relFile, modifiedAt: at, scanHint: null })
   }
 }
 
@@ -384,7 +392,7 @@ async function fromDisk(rootReal: string): Promise<Candidate[]> {
     }
     if (!TOP_LEVEL_LOG.test(entry.name)) continue
     const at = await modifiedAt(join(rootReal, entry.name))
-    if (at !== null) out.push({ relFile: entry.name, modifiedAt: at, reportText: '' })
+    if (at !== null) out.push({ relFile: entry.name, modifiedAt: at, scanHint: null })
   }
   if (modsName !== null) await collectMccc(join(rootReal, modsName), modsName, 0, out)
   return out
@@ -424,11 +432,8 @@ export async function findRelevantExceptionLog(input: FindExceptionLogInput): Pr
   const onDisk = await fromDisk(rootReal)
   if (scanHints !== null) {
     for (const candidate of onDisk) {
-      // A hint is only for the file as the scan read it: one the game has written again since says nothing now.
       const hint = scanHints.get(candidate.relFile.toLowerCase())
-      if (hint !== undefined && Math.abs(hint.modifiedMs - Date.parse(candidate.modifiedAt)) <= SAME_FILE_DATE_MS) {
-        candidate.reportText = hint.text
-      }
+      if (hint !== undefined) candidate.scanHint = { modifiedAt: new Date(hint.modifiedMs).toISOString(), reportText: hint.text }
     }
   }
   const candidates = newestFirst(onDisk)
@@ -438,7 +443,11 @@ export async function findRelevantExceptionLog(input: FindExceptionLogInput): Pr
     const read = await readLog(rootReal, candidate.relFile)
     if (read === null) continue
     const raw = exceptionText(read, ids)
-    if (mentions(candidate.reportText, ids) || mentions(raw, ids)) return finish(read, raw)
+    // A hint is only for the file as the scan read it, judged by the date read with the file: one the game has
+    // written again since, even after the folder was listed, says nothing now.
+    const hint = candidate.scanHint
+    const hinted = hint !== null && sameModifiedAt(hint.modifiedAt, read.fileModifiedAt) && mentions(hint.reportText, ids)
+    if (hinted || mentions(raw, ids)) return finish(read, raw)
     newest ??= { read, raw }
   }
   return newest === null ? null : finish(newest.read, newest.raw)

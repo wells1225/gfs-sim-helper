@@ -22,6 +22,7 @@ import {
   reserveBudget,
   settleBudget,
   type BudgetDeps,
+  type BudgetReservation,
   type MakerAllowedModel
 } from './budget.ts'
 import { classifyMakerPrompt } from './classify.ts'
@@ -40,8 +41,9 @@ import {
   type MakerModPayload
 } from './prompt.ts'
 import { installManifestKey, readHistory, reconcileProjectInstall } from './install.ts'
+import { oneAtATime } from '../safety/lock.ts'
 import { gatherGameFacts, resolveSimsFolder, userNamesOf } from './sims.ts'
-import { MAKER_PROJECT_ID, withProjectLock, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
+import { MAKER_PROJECT_ID, draftPromptKeyOf, withProjectLock, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
 
 export { MAKER_PROJECT_ID } from './store.ts'
 
@@ -49,7 +51,6 @@ export const MAKER_DEFAULT_MODEL: MakerAllowedModel = 'claude-sonnet-5-5'
 export const MAKER_MAX_OUTPUT_TOKENS = 8_192
 const PREVIEWS_KEPT = 32
 const DRAFT_TITLE_CHARS = 60
-const DRAFT_KEY_CHARS = 10_000
 const RAW_PROMPT_CHARS_AT_MOST = 20_000
 const MINTED_KEPT = 64
 const UNKNOWN_DRAFT = 'Unknown or completed mod draft'
@@ -163,13 +164,6 @@ function draftTitleOf(request: string): string {
   return firstLine === '' ? 'New mod' : truncateCodePoints(firstLine, DRAFT_TITLE_CHARS)
 }
 
-/** One request in any spacing or letter case is one key, so a retry of it finds the draft it left. */
-export function draftKeyOf(request: string): string {
-  const key = truncateCodePoints(request.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
-  // The store counts UTF-16 units: half as many code points always fits.
-  return key.length <= DRAFT_KEY_CHARS ? key : truncateCodePoints(key, DRAFT_KEY_CHARS / 2)
-}
-
 function settleOutcome(reply: MakerReply): { billed: false } | { billed: true; usage?: MakerReply['usage'] } {
   if (reply.status === 'failed' && (reply.why === 'no-key' || reply.why === 'key-rejected')) return { billed: false }
   return reply.usage === undefined ? { billed: true } : { billed: true, usage: reply.usage }
@@ -233,7 +227,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     return {
       project,
       slug: '',
-      draftPromptKey: draftKeyOf(request),
+      draftPromptKey: draftPromptKeyOf(request),
       payload: null,
       versionPayloads: {},
       versionFiles: {},
@@ -294,8 +288,10 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     | { kind: 'payload'; payload: MakerModPayload; budget: MakerBudgetSummary }
     | { kind: 'answer'; result: MakerBuildResult; detail: string | null }
 
-  /** One paid call: key check, reservation, the call, one settle, and reading the reply. */
-  async function send(projectId: string, system: string, userText: string): Promise<Sent> {
+  type Reserved = { kind: 'reserved'; message: MakerMessage; reservation: BudgetReservation }
+
+  /** The first half of a paid call: the key check and the reservation. Nothing is sent yet. */
+  async function reserve(projectId: string, system: string, userText: string): Promise<Reserved | Extract<Sent, { kind: 'answer' }>> {
     const key = await keyEligibility()
     if (key !== null) {
       return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: key.why, message: key.message, budget: await budgetNow() }, detail: null }
@@ -322,14 +318,18 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const why: MakerBuildFailure = reserved.why === 'budget-damaged' ? 'budget-damaged' : 'error'
       return { kind: 'answer', result: { status: 'failed', projectId, why, detail: FAILURE_DETAILS[why], budget: reserved.summary }, detail: null }
     }
+    return { kind: 'reserved', message, reservation: reserved.reservation }
+  }
 
+  /** The second half: the call, one settle, and reading the reply. */
+  async function call(projectId: string, { message, reservation }: Reserved): Promise<Sent> {
     let reply: MakerReply
     try {
       reply = await ctx.keyStore.generate(message)
     } catch {
       reply = { status: 'failed', why: 'error' } // a throw may have come after the request went out: billed
     }
-    const budget = await settleBudget(budgetDeps, reserved.reservation, settleOutcome(reply))
+    const budget = await settleBudget(budgetDeps, reservation, settleOutcome(reply))
 
     if (reply.status === 'failed') {
       if (reply.why === 'no-key') {
@@ -374,7 +374,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const userNames = userNamesOf(ctx)
       // One bounded request, so what she sees, what is sent, its draft key and the saved prompt never differ.
       const request = boundMakerRequest(redactMakerText(rawPrompt, ctx.redact, userNames))
-      const key = draftKeyOf(request)
+      const key = draftPromptKeyOf(request)
 
       // A retry of a build that never finished keeps its id, so it stays under the same per-mod cap: the id she
       // sends back, or the unfinished draft of the same idea. Only an id main made is kept: one that is unknown,
@@ -449,13 +449,14 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
           next.project.title = draftTitleOf(held.request)
           next.project.prompt = held.request
           next.project.updatedAt = now()
-          next.draftPromptKey = draftKeyOf(held.request)
+          next.draftPromptKey = draftPromptKeyOf(held.request)
           return next
         })
         if (!persisted.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_SAVE, budget: await budgetNow() }
         const draft = persisted.stored
 
-        const sent = await send(projectId, held.system, held.userText)
+        const reserved = await reserve(projectId, held.system, held.userText)
+        const sent = reserved.kind === 'answer' ? reserved : await call(projectId, reserved)
         if (sent.kind === 'answer') {
           if (sent.detail !== null) await recordFailure(projectId, draft, sent.detail)
           return sent.result
@@ -567,18 +568,26 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       if (held === null) return { status: 'failed', projectId: null, why: 'error', detail: EXPIRED, budget: await budgetNow() }
       const { projectId } = held
       return await withProjectLock(ctx.paths.stateDir, projectId, async (): Promise<MakerBuildResult> => {
-        const got = await store.get(projectId)
-        if (!got.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }
-        // A preview of an older version is not sent: the mod in it is not the mod as it is now.
-        if (got.stored === null || got.stored.payload === null || got.stored.project.version !== held.version) {
-          return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
-        }
-        // Nor is one of a mod that changed in Mods since (an Undo in History, say): before a cent is reserved.
-        if (!(await sameInstallAsPreview(got.stored, held))) {
-          return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
-        }
+        // The last look at the project and at Mods, and the reservation, run as one safety action: an Undo in
+        // History or another fix waits until the money is committed for what she saw, or runs first and the
+        // preview expires. The lock is let go before the call, so a slow reply never holds up Undo.
+        const reserved = await oneAtATime(ctx, async (): Promise<Reserved | Extract<Sent, { kind: 'answer' }>> => {
+          const got = await store.get(projectId)
+          if (!got.ok) return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }, detail: null }
+          // A preview of an older version is not sent: the mod in it is not the mod as it is now. Nor is one of a mod
+          // that changed in Mods since (an Undo in History, say).
+          if (
+            got.stored === null ||
+            got.stored.payload === null ||
+            got.stored.project.version !== held.version ||
+            !(await sameInstallAsPreview(got.stored, held))
+          ) {
+            return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }, detail: null }
+          }
+          return await reserve(projectId, held.system, held.userText)
+        })
 
-        const sent = await send(projectId, held.system, held.userText)
+        const sent = reserved.kind === 'answer' ? reserved : await call(projectId, reserved)
         if (sent.kind === 'answer') {
           if (sent.detail !== null) await recordFailure(projectId, null, sent.detail)
           return sent.result

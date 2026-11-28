@@ -3,12 +3,13 @@
 // Undo. A new version never overwrites the old one: in the same action, every file of an older version in Mods is
 // moved into holding/<entryId>/replaced/ first, so one Undo, or recovery after a crash, brings the old one back.
 import { lstat, readdir, realpath } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
-import type { FixOutcome, JournalEntry, MakerModFileSpec } from '../../shared/model.ts'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import type { ActionKind, FixOutcome, JournalEntry, MakerModFileSpec } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
 import type { ActionPlan, AppContext } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
 import { findEntry } from '../safety/journal.ts'
+import { isStrictIsoTime } from '../safety/manifest.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { exists, isSafeId } from '../safety/where.ts'
 import { isFiftyFiftyRunning, resolveSimsFolder } from './sims.ts'
@@ -53,6 +54,65 @@ export function safeMakerFolderName(title: string, projectId: string, version: n
   return Number.isSafeInteger(version) && version >= 2 ? `${base} v${version}` : base
 }
 
+const ACTIONS: Readonly<Record<ActionKind, true>> = {
+  'turn-mods-on': true,
+  'clear-caches': true,
+  'move-script-up': true,
+  'move-package-up': true,
+  'set-aside-files': true,
+  'disable-group': true,
+  'share-receive': true,
+  'share-restore': true,
+  'install-mod': true
+}
+const STATUSES: readonly unknown[] = ['in-progress', 'done', 'undone', 'needs-attention']
+const STEP_STATES: readonly unknown[] = ['pending', 'applied', 'reverted']
+
+/** The same path rule prune reads History by: absolute, on any drive, with no '.' or '..' part. */
+function isAbsolutePath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false
+  if (value.split(/[\\/]/).some((part) => part === '.' || part === '..')) return false
+  return isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value)
+}
+
+const isHash = (value: unknown): boolean => typeof value === 'string' && value.length > 0
+
+function isWholeStep(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const step = value as Record<string, unknown>
+  if (!STEP_STATES.includes(step['state'])) return false
+  switch (step['kind']) {
+    case 'move': {
+      const { from, to, bytes, sha256 } = step
+      return isAbsolutePath(from) && isAbsolutePath(to) && typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 && isHash(sha256)
+    }
+    case 'edit':
+      return isAbsolutePath(step['path']) && isAbsolutePath(step['savedCopy']) && isHash(step['beforeSha256']) && isHash(step['afterSha256'])
+    case 'remove-cache':
+      return isAbsolutePath(step['path'])
+    default:
+      return false
+  }
+}
+
+/** An entry with every field install and fix read: one that parses but lacks one could hide an install. */
+function isWholeEntry(entry: JournalEntry): boolean {
+  const raw = entry as unknown as Record<string, unknown>
+  const action = raw['action']
+  const backupId = raw['backupId']
+  return (
+    STATUSES.includes(raw['status']) &&
+    (raw['undo'] === 'can-undo' || raw['undo'] === 'cannot-undo') &&
+    typeof action === 'string' &&
+    Object.hasOwn(ACTIONS, action) &&
+    isAbsolutePath(raw['folderPath']) &&
+    isStrictIsoTime(raw['at']) &&
+    (backupId === null || (typeof backupId === 'string' && isSafeId(backupId))) &&
+    Array.isArray(raw['steps']) &&
+    raw['steps'].every(isWholeStep)
+  )
+}
+
 /**
  * Every History entry, newest first, or not ok when one file in the History folder cannot be trusted: a damaged
  * or half-written entry could hide an install of this mod that stopped part way. Reads only.
@@ -82,7 +142,7 @@ export async function readJournalStrict(journalDir: string): Promise<{ ok: true;
     const id = name.slice(0, -'.json'.length)
     if (!isSafeId(id)) return { ok: false }
     const found = await findEntry(journalDir, id)
-    if (found === 'unreadable' || found === 'missing') return { ok: false }
+    if (found === 'unreadable' || found === 'missing' || !isWholeEntry(found)) return { ok: false }
     entries.push(found)
   }
   // The order listEntries gives, which the first-match lookups here rely on.
@@ -142,12 +202,12 @@ export type MakerInstallOnDisk =
       active: ActiveMakerFile[]
       /** Places the app put a file of this mod that now hold something else: never moved, never "installed". */
       conflicts: string[]
-      activeVersion: number | null // the newest version whose whole file list is in one folder of Mods
+      activeVersion: number | null // the newest version whose whole file list is in one whole folder of Mods
       activeFolder: string | null // its folder
-      activeEntryId: string | null // the done install that put exactly the files of that folder there
-      /** Folders holding only some files of what was installed there: never taken for a version with more files. */
+      activeEntryId: string | null // the done install that put the files of that folder there
+      /** Folders missing a file that was put there: no version at all, never one with fewer files. */
       partialFolders: string[]
-      latestFolder: string | null // the folder holding every file of the newest built version, when one does
+      latestFolder: string | null // the whole folder holding exactly the files of the newest built version
       latestEntryId: string | null // the done install that put those files there, when the journal says
     }
   | { ok: false }
@@ -236,41 +296,40 @@ export async function reconcileProjectInstall(
 
   const folderOf = (rel: string): string => rel.split('/')[0]!
   const inFolder = (folder: string): typeof active => active.filter((file) => fold(folderOf(file.rel)) === fold(folder))
+  const manifestIn = (folder: string, files: readonly { rel: string; bytes: number; sha256: string }[]): ManifestFile[] =>
+    files
+      .filter((file) => fold(folderOf(file.rel)) === fold(folder))
+      .map((file) => ({ name: file.rel.split('/')[1]!, bytes: file.bytes, sha256: file.sha256 }))
   const storedHere = stored.installedSimsFolder === canonicalSims && stored.project.installedFolder !== null
 
-  /** The newest done install whose files in this folder are exactly the ones there now, else one that put them all there. */
-  const entryFor = (folder: string): string | null => {
-    const here = inFolder(folder).map((file) => ({ name: file.rel.split('/')[1]!, bytes: file.bytes, sha256: file.sha256 }))
-    const targetsOf = (files: readonly { rel: string; bytes: number; sha256: string }[]) =>
-      files.filter((file) => fold(folderOf(file.rel)) === fold(folder)).map((file) => ({ name: file.rel.split('/')[1]!, bytes: file.bytes, sha256: file.sha256 }))
-    const exact = entryTargets.find((entry) => sameManifest(targetsOf(entry.files), here))
-    if (exact !== undefined) return exact.id
-    if (storedHere && fold(stored.project.installedFolder!) === fold(folder) && sameManifest(stored.installedFileSpecs, here)) {
-      return stored.project.lastEntryId
+  /**
+   * What was put in this folder, and by which entry: the newest done install that put a file there, else the
+   * install the store recorded there. Null when neither says.
+   */
+  const putIn = (folder: string): { entryId: string | null; files: ManifestFile[] } | null => {
+    const put = entryTargets.find((entry) => entry.files.some((file) => fold(folderOf(file.rel)) === fold(folder)))
+    if (put !== undefined) return { entryId: put.id, files: manifestIn(folder, put.files) }
+    if (storedHere && fold(stored.project.installedFolder!) === fold(folder)) {
+      return { entryId: stored.project.lastEntryId, files: stored.installedFileSpecs }
     }
-    return entryTargets.find((entry) => coversAll(targetsOf(entry.files), here))?.id ?? null
+    return null
   }
 
-  // Each folder is the one built version whose whole file list it holds, byte for byte. A folder holding only some
-  // files of what went there is partial: it is the version the install that put them there was, never a newer one
-  // that merely contains them.
+  // A folder is a built version only when it holds every file that was put there, and nothing else of this mod.
+  // A folder missing one is partial: what is left is never taken for another version that has fewer files.
   const folders = [...new Set(active.map((file) => folderOf(file.rel)))]
   const partialFolders: string[] = []
+  const whole = new Map<string, ManifestFile[]>()
   for (const folder of folders) {
     const files = inFolder(folder)
-    const here = files.map((file) => ({ name: file.rel.split('/')[1]!, bytes: file.bytes, sha256: file.sha256 }))
-    let version = pickVersion(stored, versionsWith(stored, here), folder, storedHere)
-    if (version === null) {
+    const here = manifestIn(folder, files)
+    const put = putIn(folder)
+    let version: number | null = null
+    if (put === null || !sameManifest(put.files, here)) {
       partialFolders.push(folder)
-      const entryId = entryFor(folder)
-      const put = entryTargets.find((entry) => entry.id === entryId)
-      const installed = put?.files
-        .filter((file) => fold(folderOf(file.rel)) === fold(folder))
-        .map((file) => ({ name: file.rel.split('/')[1]!, bytes: file.bytes, sha256: file.sha256 }))
-      if (installed !== undefined && installed.length > 0) version = pickVersion(stored, versionsWith(stored, installed), folder, storedHere)
-      if (version === null && storedHere && fold(stored.project.installedFolder!) === fold(folder) && coversAll(stored.installedFileSpecs, here)) {
-        version = stored.installedVersion
-      }
+    } else {
+      whole.set(folder, here)
+      version = pickVersion(stored, versionsWith(stored, here), folder, storedHere)
     }
     for (const file of files) file.version = version
   }
@@ -285,12 +344,10 @@ export async function reconcileProjectInstall(
   }
   if (activeFolder === null && active.length > 0) activeFolder = folderOf(active[active.length - 1]!.rel)
 
+  // The newest built version is in a folder only when that folder is whole and holds exactly its files.
   let latestFolder: string | null = null
-  const latest = stored.project.files
-  for (const folder of folders) {
-    const placed = latest.map((spec) => active.find((file) => fold(file.rel) === fold(`${folder}/${spec.name}`) && file.sha256 === spec.sha256))
-    if (latest.length > 0 && placed.every((file) => file !== undefined)) latestFolder = folder
-  }
+  for (const [folder, here] of whole) if (sameManifest(here, stored.project.files)) latestFolder = folder
+  const entryFor = (folder: string): string | null => putIn(folder)?.entryId ?? null
   return {
     ok: true,
     canonicalSims,
@@ -319,12 +376,6 @@ function sameManifest(a: readonly ManifestFile[], b: readonly ManifestFile[]): b
   const left = manifestKeys(a)
   const right = manifestKeys(b)
   return left.every((key, i) => key === right[i])
-}
-
-/** Every file of `some` is in `all`. */
-function coversAll(all: readonly ManifestFile[], some: readonly ManifestFile[]): boolean {
-  const keys = new Set(manifestKeys(all))
-  return some.length > 0 && manifestKeys(some).every((key) => keys.has(key))
 }
 
 /** The built versions whose whole file list is exactly these files. */
@@ -361,14 +412,23 @@ async function cleanupHolding(ctx: AppContext, holdingEntryDir: string): Promise
   }
 }
 
-export function installMakerProject(ctx: AppContext, store: MakerStore, req: { projectId: string }): Promise<FixOutcome> {
-  return oneAtATime(ctx, async (): Promise<FixOutcome> => {
-    await ctx.startupRecovery()
-    const projectId = req && typeof req === 'object' && typeof req.projectId === 'string' ? req.projectId : ''
-    if (!MAKER_PROJECT_ID.test(projectId)) return NOTHING_TO_DO
-    // Never at the same time as a build or fix of this project.
-    return await withProjectLock(ctx.paths.stateDir, projectId, () => installLocked(ctx, store, projectId))
-  })
+export async function installMakerProject(ctx: AppContext, store: MakerStore, req: { projectId: string }): Promise<FixOutcome> {
+  const projectId = req && typeof req === 'object' && typeof req.projectId === 'string' ? req.projectId : ''
+  if (!MAKER_PROJECT_ID.test(projectId)) {
+    return await oneAtATime(ctx, async () => {
+      await ctx.startupRecovery()
+      return NOTHING_TO_DO
+    })
+  }
+  // Locks are always taken in this order, the project first and then the one safety action at a time, as fix
+  // takes them: never at the same time as a build or fix of this project, and an install waiting on one never
+  // holds up Undo or another fix of hers.
+  return await withProjectLock(ctx.paths.stateDir, projectId, () =>
+    oneAtATime(ctx, async () => {
+      await ctx.startupRecovery()
+      return await installLocked(ctx, store, projectId)
+    })
+  )
 }
 
 async function installLocked(ctx: AppContext, store: MakerStore, projectId: string): Promise<FixOutcome> {

@@ -652,6 +652,31 @@ describe('the projects store', () => {
     expect(await store(w).list()).toEqual({ ok: false, damaged: true })
   })
 
+  it('reports an unfinished draft whose key is not the key of its prompt as damaged', async () => {
+    const w = await makeWorld()
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:build']({ previewId: (await w.handlers['maker:preview']({ prompt: 'make homework faster' })).id })
+    const raw = JSON.parse(await readFile(projectsFile(w), 'utf8'))
+    expect(raw.projects[0].project.prompt).toBe('make homework faster')
+    expect(await store(w).list()).toMatchObject({ ok: true })
+    raw.projects[0].draftPromptKey = 'different prompt'
+    await writeFile(projectsFile(w), JSON.stringify(raw))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it('reads back the draft a failed build left for a long, mixed-case, oddly spaced prompt', async () => {
+    const w = await makeWorld()
+    const prompt = `  Make   HOMEWORK\n\tgo  Twice as FAST  ${'and Also Keep It Quiet   '.repeat(80)}`
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:build']({ previewId: (await w.handlers['maker:preview']({ prompt })).id })
+    const listed = await store(w).list()
+    expect(listed).toMatchObject({ ok: true })
+    if (listed.ok) expect(listed.projects).toHaveLength(1)
+    // A retry of the same idea in other spacing and letter case finds that draft.
+    const again = await w.handlers['maker:preview']({ prompt: prompt.toLowerCase().replace(/\s+/g, ' ') })
+    if (listed.ok) expect(again.projectId).toBe(listed.projects[0]!.project.id)
+  })
+
   it('an update whose change refuses reports rejected, never ok', async () => {
     const { w, id } = await builtWorld()
     expect(await store(w).update(id, () => null)).toEqual({ ok: false, why: 'rejected' })
