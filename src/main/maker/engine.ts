@@ -32,12 +32,15 @@ import {
   buildMakerFixUserPrompt,
   buildMakerSystemPrompt,
   buildMakerUserPrompt,
+  hasPrivacyLeak,
   parseMakerModelResponse,
+  redactLogLabel,
   redactMakerText,
   type MakerModPayload
 } from './prompt.ts'
+import { reconcileProjectInstall } from './install.ts'
 import { gatherGameFacts, resolveSimsFolder, userNamesOf } from './sims.ts'
-import { MAKER_PROJECT_ID, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
+import { MAKER_PROJECT_ID, withProjectLock, type MakerArtifact, type MakerStore, type StoredMakerProject } from './store.ts'
 
 export { MAKER_PROJECT_ID } from './store.ts'
 
@@ -46,6 +49,12 @@ export const MAKER_MAX_OUTPUT_TOKENS = 8_192
 const PREVIEWS_KEPT = 32
 const PROMPT_CHARS_KEPT = 3_000
 const DRAFT_TITLE_CHARS = 60
+const DRAFT_KEY_CHARS = 10_000
+const RAW_PROMPT_CHARS_AT_MOST = 20_000
+const MINTED_KEPT = 64
+const UNKNOWN_DRAFT = 'Unknown or completed mod draft'
+const CANNOT_READ = 'Sims Helper cannot read its list of made mods. Ask Tyler.'
+const CANNOT_SAVE = 'Sims Helper cannot save its list of made mods, so nothing was sent. Ask Tyler.'
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
 type KeyOrBudgetReason = Exclude<MakerAskTylerReason, 'needs-3d-or-cas'>
@@ -144,6 +153,16 @@ function askTyler(why: KeyOrBudgetReason): AskTyler {
 }
 
 /** The settle the budget gets for a reply: only a call that surely never reached Anthropic is free. */
+function draftTitleOf(redactedPrompt: string): string {
+  const firstLine = redactedPrompt.trim().split('\n')[0]!.trim()
+  return firstLine === '' ? 'New mod' : truncateCodePoints(firstLine, DRAFT_TITLE_CHARS)
+}
+
+/** One idea in any spacing or letter case is one key, so a retry of it finds the draft it left. */
+export function draftKeyOf(redactedPrompt: string): string {
+  return truncateCodePoints(redactedPrompt.trim().replace(/\s+/g, ' ').toLowerCase(), DRAFT_KEY_CHARS)
+}
+
 function settleOutcome(reply: MakerReply): { billed: false } | { billed: true; usage?: MakerReply['usage'] } {
   if (reply.status === 'failed' && (reply.why === 'no-key' || reply.why === 'key-rejected')) return { billed: false }
   return reply.usage === undefined ? { billed: true } : { billed: true, usage: reply.usage }
@@ -153,6 +172,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
   const budgetDeps: BudgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
   const buildPreviews = new Held<BuildPreviewHeld>()
   const fixPreviews = new Held<FixPreviewHeld>()
+  const minted = new Map<string, string>() // draft ids main gave a preview this session, not built yet: id -> draft key
 
   const now = (): string => ctx.clock.now().toISOString()
   const budgetNow = async (): Promise<MakerBudgetSummary> => (await readBudgetSummary(budgetDeps)).summary
@@ -184,12 +204,11 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
 
   function draftOf(projectId: string, redactedPrompt: string): StoredMakerProject {
     const at = now()
-    const firstLine = redactedPrompt.trim().split('\n')[0]!.trim()
     const project: MakerProject = {
       id: projectId,
       createdAt: at,
       updatedAt: at,
-      title: firstLine === '' ? 'New mod' : truncateCodePoints(firstLine, DRAFT_TITLE_CHARS),
+      title: draftTitleOf(redactedPrompt),
       prompt: truncateCodePoints(redactedPrompt, PROMPT_CHARS_KEPT),
       summary: '',
       kind: 'script',
@@ -204,7 +223,19 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       files: [],
       lastError: null
     }
-    return { project, slug: '', payload: null, artifactVersion: null, installedVersion: null, installedFiles: [] }
+    return {
+      project,
+      slug: '',
+      draftPromptKey: draftKeyOf(redactedPrompt),
+      payload: null,
+      versionPayloads: {},
+      versionFiles: {},
+      artifactVersion: null,
+      installedVersion: null,
+      installedSimsFolder: null,
+      installedFiles: [],
+      installedFileSpecs: []
+    }
   }
 
   /** Records a failure on the project without touching what it has built or installed. */
@@ -213,7 +244,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     await store.update(projectId, (current) => {
       const next = current ?? draft
       if (next === null) return null
-      if (current === null) next.project.status = 'failed'
+      if (next.payload === null) next.project.status = 'failed'
       next.project.lastError = detail
       next.project.updatedAt = now()
       if (spent !== null) {
@@ -298,6 +329,11 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         const ask = askTyler('no-key')
         return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: ask.why, message: ask.message, budget }, detail: null }
       }
+      if (reply.why === 'limit-reached') {
+        // The account itself is out of money this month: billed as a call, and the idea goes to Tyler.
+        const ask = askTyler('monthly-cap-reached')
+        return { kind: 'answer', result: { status: 'ask-tyler', projectId, why: ask.why, message: ask.message, budget }, detail: ask.message }
+      }
       const why: MakerBuildFailure = reply.why
       return { kind: 'answer', result: { status: 'failed', projectId, why, detail: FAILURE_DETAILS[why], budget }, detail: FAILURE_DETAILS[why] }
     }
@@ -311,19 +347,40 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
 
   return {
     async preview(req) {
-      const rawPrompt = field(req, 'prompt') ?? ''
+      const rawPrompt = truncateCodePoints(field(req, 'prompt') ?? '', RAW_PROMPT_CHARS_AT_MOST)
       const askedId = field(req, 'projectId')
       const userNames = userNamesOf(ctx)
       const redactedPrompt = redactMakerText(rawPrompt, ctx.redact, userNames)
+      const key = draftKeyOf(redactedPrompt)
 
-      // A retry of a build that never finished keeps its id, so it stays under the same per-mod cap. An id that
-      // already has a built mod is never reused: a new idea is a new project.
-      let projectId: string | null = null
-      if (askedId !== undefined && MAKER_PROJECT_ID.test(askedId)) {
-        const got = await store.get(askedId)
-        if (got.ok && (got.stored === null || got.stored.payload === null)) projectId = askedId
+      // A retry of a build that never finished keeps its id, so it stays under the same per-mod cap: the id she
+      // sends back, or the unfinished draft of the same idea. Only an id main made is kept: one that is unknown,
+      // or already has a built mod, is refused, so a made-up id can never start a fresh cap.
+      const listed = await store.list()
+      const storedOf = (id: string): StoredMakerProject | undefined =>
+        listed.ok ? listed.projects.find((one) => one.project.id === id) : undefined
+      const isOpenDraft = (id: string): boolean => {
+        const stored = storedOf(id)
+        return stored === undefined ? minted.has(id) : stored.payload === null
       }
-      projectId ??= newMakerProjectId(ctx.clock.now())
+      let projectId: string
+      if (askedId !== undefined) {
+        if (!MAKER_PROJECT_ID.test(askedId) || !isOpenDraft(askedId)) throw new Error(UNKNOWN_DRAFT)
+        projectId = askedId
+      } else {
+        const draft = listed.ok
+          ? listed.projects
+              .filter((one) => one.payload === null && one.draftPromptKey === key)
+              .sort((a, b) => (a.project.updatedAt < b.project.updatedAt ? 1 : a.project.updatedAt > b.project.updatedAt ? -1 : 0))[0]
+          : undefined
+        const mintedSame = [...minted].reverse().find(([id, mintedKey]) => mintedKey === key && isOpenDraft(id))?.[0]
+        projectId = draft?.project.id ?? mintedSame ?? newMakerProjectId(ctx.clock.now())
+      }
+      if (storedOf(projectId) === undefined) {
+        minted.delete(projectId)
+        minted.set(projectId, key)
+        while (minted.size > MINTED_KEPT) minted.delete(minted.keys().next().value!)
+      }
 
       const game = await gatherGameFacts(ctx)
       const system = buildMakerSystemPrompt()
@@ -351,58 +408,73 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         return { status: 'ask-tyler', projectId, why: 'needs-3d-or-cas', message: held.eligibility.message, budget: await budgetNow() }
       }
 
-      // Nothing is spent on a build that could not be saved.
-      const got = await store.get(projectId)
-      if (!got.ok) {
-        return { status: 'failed', projectId, why: 'error', detail: 'Sims Helper cannot read its list of made mods. Ask Tyler.', budget: await budgetNow() }
-      }
-      if (got.stored !== null && got.stored.payload !== null) {
-        return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
-      }
-      const draft = got.stored ?? draftOf(projectId, held.redactedPrompt)
-
-      const sent = await send(projectId, held.system, held.userText)
-      if (sent.kind === 'answer') {
-        if (sent.detail !== null) await recordFailure(projectId, draft, sent.detail)
-        return sent.result
-      }
-      const { payload, budget } = sent
-      const packed = packPayload(payload)
-      if (!packed.ok) {
-        await recordFailure(projectId, draft, packed.detail)
-        return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
-      }
-      const written = await store.writeArtifacts(projectId, 1, packed.artifacts)
-      if (!written.ok) {
-        await recordFailure(projectId, draft, written.detail)
-        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
-      }
-      const spent = await spentOn(projectId)
-      const saved = await store.update(projectId, (current) => {
-        const next = current ?? draft
-        next.project = {
-          ...next.project,
-          updatedAt: now(),
-          title: payload.title,
-          summary: payload.summary,
-          kind: payload.kind,
-          version: 1,
-          status: 'ready',
-          hasScript: payload.pythonFiles.length > 0,
-          spentCents: spent?.spentCents ?? next.project.spentCents,
-          perModCapReached: spent?.perModCapReached ?? next.project.perModCapReached,
-          files: packed.files,
-          lastError: null
+      // One build, fix or install of a project at a time: a second build of the same draft waits, then sees the
+      // mod the first one built and is refused before anything is reserved.
+      return await withProjectLock(ctx.paths.stateDir, projectId, async (): Promise<MakerBuildResult> => {
+        const got = await store.get(projectId)
+        if (!got.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }
+        if (got.stored !== null && got.stored.payload !== null) {
+          return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
         }
-        next.slug = payload.slug
-        next.payload = payload
-        next.artifactVersion = 1
-        return next
+        // The draft, with the words this build sends, is saved before a cent is reserved: after a crash, the same
+        // idea finds it again, and nothing is spent on a build that could not be saved.
+        const persisted = await store.update(projectId, (current) => {
+          if (current !== null && current.payload !== null) return null
+          const next = current ?? draftOf(projectId, held.redactedPrompt)
+          next.project.title = draftTitleOf(held.redactedPrompt)
+          next.project.prompt = truncateCodePoints(held.redactedPrompt, PROMPT_CHARS_KEPT)
+          next.project.updatedAt = now()
+          next.draftPromptKey = draftKeyOf(held.redactedPrompt)
+          return next
+        })
+        if (!persisted.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_SAVE, budget: await budgetNow() }
+        const draft = persisted.stored
+
+        const sent = await send(projectId, held.system, held.userText)
+        if (sent.kind === 'answer') {
+          if (sent.detail !== null) await recordFailure(projectId, draft, sent.detail)
+          return sent.result
+        }
+        const { payload, budget } = sent
+        const packed = packPayload(payload)
+        if (!packed.ok) {
+          await recordFailure(projectId, draft, packed.detail)
+          return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
+        }
+        const written = await store.writeArtifacts(projectId, 1, packed.artifacts)
+        if (!written.ok) {
+          await recordFailure(projectId, draft, written.detail)
+          return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+        }
+        const spent = await spentOn(projectId)
+        const saved = await store.update(projectId, (current) => {
+          if (current === null || current.payload !== null) return null
+          current.project = {
+            ...current.project,
+            updatedAt: now(),
+            title: payload.title,
+            summary: payload.summary,
+            kind: payload.kind,
+            version: 1,
+            status: 'ready',
+            hasScript: payload.pythonFiles.length > 0,
+            spentCents: spent?.spentCents ?? current.project.spentCents,
+            perModCapReached: spent?.perModCapReached ?? current.project.perModCapReached,
+            files: packed.files,
+            lastError: null
+          }
+          current.slug = payload.slug
+          current.draftPromptKey = null
+          current.payload = payload
+          current.versionPayloads = { '1': payload }
+          current.versionFiles = { '1': packed.files }
+          current.artifactVersion = 1
+          return current
+        })
+        if (!saved.ok) return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+        minted.delete(projectId)
+        return { status: 'ready', project: saved.stored.project, budget }
       })
-      if (!saved.ok || saved.stored === null) {
-        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
-      }
-      return { status: 'ready', project: saved.stored.project, budget }
     },
 
     async fixPreview(req) {
@@ -412,101 +484,112 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const got = await store.get(projectId)
       if (!got.ok || got.stored === null || got.stored.payload === null) return null
       const stored = got.stored
-      const payload = stored.payload!
       const simsFolderPath = await resolveSimsFolder(ctx)
       if (!simsFolderPath) return null
+
+      // The fix patches the version that is in Mods now, which after an Undo may be older than the newest built.
+      let journal
+      try {
+        journal = await ctx.safety.listJournal()
+      } catch {
+        return null
+      }
+      const install = await reconcileProjectInstall(simsFolderPath, journal, stored)
+      if (!install.ok) return null
+      const activePayload = (install.activeVersion === null ? undefined : stored.versionPayloads[String(install.activeVersion)]) ?? stored.payload!
+
       const userNames = userNamesOf(ctx)
       const match = await findRelevantExceptionLog({
         simsFolderPath,
         scanLogs: ctx.session.scan?.logs,
-        project: { slug: stored.slug, installedFolder: stored.project.installedFolder, files: stored.project.files },
+        project: { slug: stored.slug, installedFolder: install.activeFolder ?? stored.project.installedFolder, files: stored.project.files },
         ...(logFile === undefined ? {} : { requestedLogFile: logFile }),
         redact: ctx.redact,
         userNames
       })
       if (match === null) return null
 
+      const safeLogLabel = redactLogLabel(match.logFile, ctx.redact, userNames)
       const game = await gatherGameFacts(ctx)
       const system = buildMakerFixSystemPrompt()
       const userText = buildMakerFixUserPrompt({
-        payload,
+        payload: activePayload,
         redactedTraceback: match.redactedTraceback,
-        logFile: match.logFile,
+        logFile: safeLogLabel,
         gameVersion: game.version,
-        redactedPrompt: stored.project.prompt
+        redactedPrompt: stored.project.prompt,
+        redact: ctx.redact,
+        userNames
       })
+      // What she sees is exactly what is sent, and nothing private in it is ever kept or sent.
+      if (hasPrivacyLeak(userText, userNames)) return null
       const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
       const eligibility = await eligibilityFor(projectId, estimatedMaxCents)
 
       const id = ctx.newId()
       fixPreviews.put(id, { projectId, version: stored.project.version, system, userText })
-      const text = [
-        `Mod: ${stored.project.title} (version ${stored.project.version})`,
-        `Log file: ${match.logFile}`,
-        '',
-        'What the game logged:',
-        match.redactedTraceback
-      ].join('\n')
-      return { id, projectId, logFile: match.logFile, text, eligibility, estimatedMaxCents }
+      return { id, projectId, logFile: safeLogLabel, text: userText, eligibility, estimatedMaxCents }
     },
 
     async fix(req) {
       const held = fixPreviews.take(field(req, 'previewId'))
       if (held === null) return { status: 'failed', projectId: null, why: 'error', detail: EXPIRED, budget: await budgetNow() }
       const { projectId } = held
-      const got = await store.get(projectId)
-      if (!got.ok) {
-        return { status: 'failed', projectId, why: 'error', detail: 'Sims Helper cannot read its list of made mods. Ask Tyler.', budget: await budgetNow() }
-      }
-      // A preview of an older version is not sent: the mod in it is not the mod as it is now.
-      if (got.stored === null || got.stored.payload === null || got.stored.project.version !== held.version) {
-        return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
-      }
-
-      const sent = await send(projectId, held.system, held.userText)
-      if (sent.kind === 'answer') {
-        if (sent.detail !== null) await recordFailure(projectId, null, sent.detail)
-        return sent.result
-      }
-      const { payload, budget } = sent
-      const packed = packPayload(payload)
-      if (!packed.ok) {
-        await recordFailure(projectId, null, packed.detail)
-        return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
-      }
-      const version = held.version + 1
-      const written = await store.writeArtifacts(projectId, version, packed.artifacts)
-      if (!written.ok) {
-        await recordFailure(projectId, null, written.detail)
-        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
-      }
-      const spent = await spentOn(projectId)
-      const saved = await store.update(projectId, (current) => {
-        if (current === null || current.project.version !== held.version) return null
-        // What is installed stays recorded until the new version is installed over it.
-        current.project = {
-          ...current.project,
-          updatedAt: now(),
-          title: payload.title,
-          summary: payload.summary,
-          kind: payload.kind,
-          version,
-          status: 'ready',
-          hasScript: payload.pythonFiles.length > 0,
-          spentCents: spent?.spentCents ?? current.project.spentCents,
-          perModCapReached: spent?.perModCapReached ?? current.project.perModCapReached,
-          files: packed.files,
-          lastError: null
+      return await withProjectLock(ctx.paths.stateDir, projectId, async (): Promise<MakerBuildResult> => {
+        const got = await store.get(projectId)
+        if (!got.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }
+        // A preview of an older version is not sent: the mod in it is not the mod as it is now.
+        if (got.stored === null || got.stored.payload === null || got.stored.project.version !== held.version) {
+          return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
         }
-        current.slug = payload.slug
-        current.payload = payload
-        current.artifactVersion = version
-        return current
+
+        const sent = await send(projectId, held.system, held.userText)
+        if (sent.kind === 'answer') {
+          if (sent.detail !== null) await recordFailure(projectId, null, sent.detail)
+          return sent.result
+        }
+        const { payload, budget } = sent
+        const packed = packPayload(payload)
+        if (!packed.ok) {
+          await recordFailure(projectId, null, packed.detail)
+          return { status: 'failed', projectId, why: packed.why, detail: packed.detail, budget }
+        }
+        const version = held.version + 1
+        const written = await store.writeArtifacts(projectId, version, packed.artifacts)
+        if (!written.ok) {
+          await recordFailure(projectId, null, written.detail)
+          return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+        }
+        const spent = await spentOn(projectId)
+        const saved = await store.update(projectId, (current) => {
+          if (current === null || current.project.version !== held.version) return null
+          // What is installed stays recorded until the new version is installed over it.
+          current.project = {
+            ...current.project,
+            updatedAt: now(),
+            title: payload.title,
+            summary: payload.summary,
+            kind: payload.kind,
+            version,
+            status: 'ready',
+            hasScript: payload.pythonFiles.length > 0,
+            spentCents: spent?.spentCents ?? current.project.spentCents,
+            perModCapReached: spent?.perModCapReached ?? current.project.perModCapReached,
+            files: packed.files,
+            lastError: null
+          }
+          current.slug = payload.slug
+          current.payload = payload
+          current.versionPayloads[String(version)] = payload
+          current.versionFiles[String(version)] = packed.files
+          current.artifactVersion = version
+          return current
+        })
+        if (!saved.ok || saved.stored.project.version !== version) {
+          return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
+        }
+        return { status: 'ready', project: saved.stored.project, budget }
       })
-      if (!saved.ok || saved.stored === null || saved.stored.project.version !== version) {
-        return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
-      }
-      return { status: 'ready', project: saved.stored.project, budget }
     }
   }
 }

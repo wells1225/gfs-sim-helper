@@ -2,7 +2,7 @@
 // Every write goes through the gate as 'state'. A projects file that cannot be trusted is never written over:
 // the store answers 'damaged' and every change refuses, so a bad read can never wipe her mods list.
 import { createHash } from 'node:crypto'
-import { lstat } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { MakerFileKind, MakerModFileSpec, MakerProject, MakerProjectStatus } from '../../shared/model.ts'
 import { openForRead } from '../fs-read.ts'
@@ -22,21 +22,30 @@ const STATUSES: readonly MakerProjectStatus[] = ['draft', 'ready', 'installed', 
 const KINDS = ['script', 'tuning', 'mixed'] as const
 const TEXT_CHARS_AT_MOST = 10_000
 const INSTALLED_FILES_AT_MOST = 20
+const VERSIONS_AT_MOST = 64
+const VERSION_KEY = /^[1-9][0-9]{0,5}$/
 
 export interface StoredMakerProject {
   project: MakerProject
   slug: string
-  payload: MakerModPayload | null // kept so Fix this mod can send the mod as it is now
+  /** The normalized redacted prompt of a draft, so a retry of the same idea finds the same project and its cap. */
+  draftPromptKey: string | null
+  payload: MakerModPayload | null // the newest built version
+  /** Every built version's payload and packed files, by version ('1', '2', ...), so Fix patches the one in Mods. */
+  versionPayloads: Record<string, MakerModPayload>
+  versionFiles: Record<string, MakerModFileSpec[]>
   artifactVersion: number | null // the version whose packed files are under maker-artifacts/<id>/v<version>/
   installedVersion: number | null
+  installedSimsFolder: string | null // the real path of the Sims folder it went into
   installedFiles: string[] // relative to Mods/, forward slashes: '<folder>/<file>'
+  installedFileSpecs: MakerModFileSpec[] // the exact size and SHA-256 of each installed file, in the same order
 }
 
 export type StoreRead = { ok: true; projects: StoredMakerProject[] } | { ok: false; damaged: true }
 
 export type StoreChange =
-  | { ok: true; stored: StoredMakerProject | null }
-  | { ok: false; why: 'damaged' | 'write-failed' | 'invalid' }
+  | { ok: true; stored: StoredMakerProject }
+  | { ok: false; why: 'damaged' | 'write-failed' | 'invalid' | 'rejected' }
 
 export interface MakerArtifact {
   name: string
@@ -55,7 +64,7 @@ export interface MakerStoreDeps {
 export interface MakerStore {
   list(): Promise<StoreRead>
   get(projectId: string): Promise<{ ok: true; stored: StoredMakerProject | null } | { ok: false }>
-  /** Reads, changes and writes one project while no other store task runs. `change` returning null keeps the file as it is. */
+  /** Reads, changes and writes one project while no other store task runs. `change` returning null writes nothing and answers 'rejected'. */
   update(projectId: string, change: (current: StoredMakerProject | null) => StoredMakerProject | null): Promise<StoreChange>
   writeArtifacts(projectId: string, version: number, artifacts: readonly MakerArtifact[]): Promise<{ ok: true } | { ok: false; detail: string }>
   readArtifacts(projectId: string, version: number, expected: readonly MakerModFileSpec[]): Promise<ArtifactsRead>
@@ -152,22 +161,115 @@ function readPayload(value: unknown): MakerModPayload | null | undefined {
   return parsed.ok ? parsed.payload : undefined
 }
 
+function readSpecs(value: unknown, atMost: number): MakerModFileSpec[] | null {
+  if (!Array.isArray(value) || value.length > atMost) return null
+  const specs: MakerModFileSpec[] = []
+  for (const item of value as unknown[]) {
+    const spec = readFileSpec(item)
+    if (spec === null) return null
+    specs.push(spec)
+  }
+  return specs
+}
+
+function uniqueFolded(names: readonly string[]): boolean {
+  return new Set(names.map((name) => name.toLowerCase())).size === names.length
+}
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+/** Every built version's record, keyed '1' to the project's version. */
+function readByVersion<T>(value: unknown, version: number, read: (item: unknown) => T | null): Record<string, T> | null {
+  if (!isPlainObject(value)) return null
+  const keys = Object.keys(value)
+  if (keys.length > VERSIONS_AT_MOST) return null
+  const out: Record<string, T> = {}
+  for (const key of keys) {
+    if (!VERSION_KEY.test(key) || Number(key) > version) return null
+    const item = read(value[key])
+    if (item === null) return null
+    out[key] = item
+  }
+  return out
+}
+
+/** The fields one by one, then every rule that ties them together: a project that breaks one is damaged. */
 function readStored(value: unknown): StoredMakerProject | null {
   if (!isPlainObject(value)) return null
   const project = readProject(value['project'])
   if (project === null) return null
   const slug = value['slug']
   if (typeof slug !== 'string' || slug.length > 64) return null
+  const draftPromptKey = value['draftPromptKey']
+  if (!isTextOrNull(draftPromptKey)) return null
   const payload = readPayload(value['payload'])
   if (payload === undefined) return null
+  const versionPayloads = readByVersion(value['versionPayloads'], project.version, (item) => readPayload(item) ?? null)
+  const versionFiles = readByVersion(value['versionFiles'], project.version, (item) => {
+    const specs = readSpecs(item, 2)
+    return specs !== null && specs.length > 0 && uniqueFolded(specs.map((f) => f.name)) ? specs : null
+  })
+  if (versionPayloads === null || versionFiles === null) return null
+  if (!same(Object.keys(versionPayloads).sort(), Object.keys(versionFiles).sort())) return null
   const artifactVersion = value['artifactVersion']
   const installedVersion = value['installedVersion']
   if (artifactVersion !== null && !isVersion(artifactVersion)) return null
   if (installedVersion !== null && !isVersion(installedVersion)) return null
+  const installedSimsFolder = value['installedSimsFolder']
+  if (installedSimsFolder !== null && (!isText(installedSimsFolder) || installedSimsFolder === '')) return null
   const installedFiles = value['installedFiles']
   if (!Array.isArray(installedFiles) || installedFiles.length > INSTALLED_FILES_AT_MOST) return null
   if (!installedFiles.every(isInstalledRel)) return null
-  return { project, slug, payload, artifactVersion, installedVersion, installedFiles: [...installedFiles] }
+  const installedFileSpecs = readSpecs(value['installedFileSpecs'], INSTALLED_FILES_AT_MOST)
+  if (installedFileSpecs === null) return null
+
+  // Each list names a file once, in any letter case.
+  if (!uniqueFolded(project.files.map((f) => f.name))) return null
+  if (!uniqueFolded(installedFiles) || !uniqueFolded(installedFileSpecs.map((f) => f.name))) return null
+  if (project.hasScript !== project.files.some((f) => f.kind === 'ts4script')) return null
+
+  if (payload === null) {
+    // A draft: nothing built, nothing installed.
+    if (project.version !== 0 || artifactVersion !== null || project.files.length !== 0) return null
+    if (Object.keys(versionPayloads).length !== 0 || installedVersion !== null) return null
+    if (project.lastEntryId !== null || project.installedGroupId !== null) return null
+    if (project.status !== 'draft' && project.status !== 'failed') return null
+  } else {
+    const current = String(project.version)
+    if (project.version < 1 || artifactVersion !== project.version || project.files.length < 1) return null
+    if (slug !== payload.slug || project.kind !== payload.kind) return null
+    if (!same(versionPayloads[current], payload) || !same(versionFiles[current], project.files)) return null
+  }
+
+  if (installedVersion !== null) {
+    if (installedVersion > project.version || versionPayloads[String(installedVersion)] === undefined) return null
+    if (installedSimsFolder === null || project.installedFolder === null) return null
+    if (project.installedGroupId !== `maker:${project.id}` || project.lastEntryId === null) return null
+    if (installedFiles.length < 1 || installedFileSpecs.length !== installedFiles.length) return null
+    const folder = project.installedFolder
+    if (!installedFiles.every((rel, i) => rel === `${folder}/${installedFileSpecs[i]!.name}`)) return null
+  } else if (
+    installedFiles.length !== 0 ||
+    installedFileSpecs.length !== 0 ||
+    installedSimsFolder !== null ||
+    project.installedFolder !== null
+  ) {
+    return null
+  }
+
+  return {
+    project,
+    slug,
+    draftPromptKey,
+    payload,
+    versionPayloads,
+    versionFiles,
+    artifactVersion,
+    installedVersion,
+    installedSimsFolder,
+    installedFiles: [...installedFiles],
+    installedFileSpecs
+  }
 }
 
 function parseProjects(text: string): StoredMakerProject[] | null {
@@ -189,22 +291,31 @@ function parseProjects(text: string): StoredMakerProject[] | null {
   return out
 }
 
-// -- Reading one file through one handle
+// -- Reading one file through one handle, anchored in app data
 
 /**
- * The bytes of a plain file, read through one read-only handle that must be the file `lstat` saw, or null.
- * A link, another kind of entry, a file over the limit, a file system with no file numbers, or a file that
- * changed size while it was read are all null.
+ * The bytes of the plain file at `rel` below the real stateDir, read through one read-only handle, or null.
+ * Every folder on the way and the file itself is checked with lstat: a link anywhere (a junction on Windows),
+ * a second name for the file (a hard link), another kind of entry, a file over the limit, a file system with no
+ * file numbers, or a handle that is not the file lstat saw are all null, before a byte is read. A missing
+ * stateDir or file throws ENOENT, so the caller can tell "nothing saved yet" from "cannot be trusted".
  */
-async function readExact(file: string, limit: number): Promise<Uint8Array | null> {
-  const seen = await lstat(file, { bigint: true })
-  if (seen.isSymbolicLink() || !seen.isFile() || seen.size > BigInt(limit)) return null
-  const handle = await openForRead(file)
+async function readExactAnchored(stateDir: string, rel: readonly string[], limit: number): Promise<Uint8Array | null> {
+  if (rel.length === 0 || rel.some((part) => part === '' || part === '.' || part === '..' || /[\\/]/.test(part))) return null
+  const realStateDir = await realpath(stateDir)
+  for (let i = 0; i < rel.length - 1; i += 1) {
+    const dir = await lstat(join(realStateDir, ...rel.slice(0, i + 1)))
+    if (dir.isSymbolicLink() || !dir.isDirectory()) return null
+  }
+  const leaf = join(realStateDir, ...rel)
+  const seen = await lstat(leaf, { bigint: true })
+  if (seen.isSymbolicLink() || !seen.isFile() || seen.nlink !== 1n || seen.ino === 0n || seen.size > BigInt(limit)) return null
+  if ((await realpath(leaf)) !== leaf) return null
+  const handle = await openForRead(leaf)
   try {
     const { size, identity } = handle
     if (!Number.isSafeInteger(size) || size < 0 || size > limit) return null
-    if (identity === undefined || identity.isFile !== true) return null
-    if (seen.ino === 0n || identity.ino === 0n) return null
+    if (identity === undefined || identity.isFile !== true || identity.ino === 0n) return null
     if (identity.dev !== seen.dev || identity.ino !== seen.ino) return null
     const bytes = new Uint8Array(size + 1)
     const count = await handle.read(bytes, 0, size + 1)
@@ -226,8 +337,7 @@ function lineKey(dir: string): string {
   return resolve(dir).replace(/[\\/]+$/, '').toLowerCase()
 }
 
-function oneAtATime<T>(dir: string, task: () => Promise<T>): Promise<T> {
-  const key = lineKey(dir)
+function oneAtATime<T>(key: string, task: () => Promise<T>): Promise<T> {
   const before = queues.get(key) ?? Promise.resolve()
   const result = before.then(task)
   const after = result.then(
@@ -239,6 +349,14 @@ function oneAtATime<T>(dir: string, task: () => Promise<T>): Promise<T> {
     if (queues.get(key) === after) queues.delete(key)
   })
   return result
+}
+
+/**
+ * Runs build, fix and install of one project one after another, so a fix never races the install of the version
+ * before it and two builds of one draft never both pay. Separate from the store's own line, which it calls into.
+ */
+export function withProjectLock<T>(stateDir: string, projectId: string, task: () => Promise<T>): Promise<T> {
+  return oneAtATime(`${lineKey(stateDir)}\0project\0${projectId}`, task)
 }
 
 function artifactDir(stateDir: string, projectId: string, version: number): string {
@@ -291,13 +409,12 @@ export async function readProjectArtifacts(
 ): Promise<ArtifactsRead> {
   if (!MAKER_PROJECT_ID.test(projectId) || !isVersion(version)) return { ok: false, detail: 'bad project or version' }
   if (expected.length === 0) return { ok: false, detail: 'the project has no built files' }
-  const dir = artifactDir(stateDir, projectId, version)
   const files: { name: string; kind: MakerFileKind; bytes: number; sha256: string; data: Uint8Array }[] = []
   for (const spec of expected) {
     if (readFileSpec(spec) === null) return { ok: false, detail: 'bad file record' }
     let data: Uint8Array | null
     try {
-      data = await readExact(join(dir, spec.name), ARTIFACT_BYTES_AT_MOST)
+      data = await readExactAnchored(stateDir, [ARTIFACTS_DIR, projectId, `v${version}`, spec.name], ARTIFACT_BYTES_AT_MOST)
     } catch {
       data = null
     }
@@ -313,12 +430,13 @@ export async function readProjectArtifacts(
 export function createMakerStore(deps: MakerStoreDeps): MakerStore {
   const stateDir = deps.paths.stateDir
   const projectsFile = join(stateDir, PROJECTS_FILE)
+  const line = lineKey(stateDir)
 
   async function load(): Promise<StoreRead> {
     try {
       let bytes: Uint8Array | null
       try {
-        bytes = await readExact(projectsFile, PROJECTS_BYTES_AT_MOST)
+        bytes = await readExactAnchored(stateDir, [PROJECTS_FILE], PROJECTS_BYTES_AT_MOST)
       } catch (err) {
         if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { ok: true, projects: [] }
         return { ok: false, damaged: true }
@@ -350,24 +468,24 @@ export function createMakerStore(deps: MakerStoreDeps): MakerStore {
   }
 
   return {
-    list: () => oneAtATime(stateDir, load),
+    list: () => oneAtATime(line, load),
 
     get: (projectId) =>
-      oneAtATime(stateDir, async () => {
+      oneAtATime(line, async () => {
         const read = await load()
         if (!read.ok) return { ok: false as const }
         return { ok: true as const, stored: read.projects.find((one) => one.project.id === projectId) ?? null }
       }),
 
     update: (projectId, change) =>
-      oneAtATime(stateDir, async (): Promise<StoreChange> => {
+      oneAtATime(line, async (): Promise<StoreChange> => {
         if (!MAKER_PROJECT_ID.test(projectId)) return { ok: false, why: 'invalid' }
         const read = await load()
         if (!read.ok) return { ok: false, why: 'damaged' }
         const at = read.projects.findIndex((one) => one.project.id === projectId)
         const current = at === -1 ? null : read.projects[at]!
         const next = change(current === null ? null : structuredClone(current))
-        if (next === null) return { ok: true, stored: current }
+        if (next === null) return { ok: false, why: 'rejected' }
         // What goes in is read back the way the file is, so the store can never write a file it would call damaged.
         const checked = readStored(JSON.parse(JSON.stringify(next)))
         if (checked === null || checked.project.id !== projectId) return { ok: false, why: 'invalid' }

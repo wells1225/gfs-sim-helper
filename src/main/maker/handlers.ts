@@ -3,7 +3,8 @@ import type { JournalEntry, MakerProject, MakerStatus } from '../../shared/model
 import type { AppContext } from '../ports.ts'
 import { MAKER_PER_MOD_CAP_CENTS, readBudgetSummary } from './budget.ts'
 import { createMakerEngine } from './engine.ts'
-import { installMakerProject } from './install.ts'
+import { installMakerProject, reconcileProjectInstall } from './install.ts'
+import { resolveSimsFolder } from './sims.ts'
 import { createMakerStore } from './store.ts'
 
 export type MakerChannel =
@@ -34,8 +35,14 @@ export function makerHandlers(ctx: AppContext): Handlers<MakerChannel> {
       await ctx.startupRecovery()
       const read = await store.list()
       if (!read.ok) return []
-      const journal = await ctx.safety.listJournal().catch((): JournalEntry[] => [])
-      const byId = new Map(journal.map((entry) => [entry.id, entry]))
+      let journal: JournalEntry[] | null
+      try {
+        journal = await ctx.safety.listJournal()
+      } catch {
+        journal = null
+      }
+      const simsFolderPath = await resolveSimsFolder(ctx)
+      const byId = new Map((journal ?? []).map((entry) => [entry.id, entry]))
       const out: MakerProject[] = []
       for (const stored of read.projects) {
         const project = { ...stored.project, files: stored.project.files.map((file) => ({ ...file })) }
@@ -44,11 +51,24 @@ export function makerHandlers(ctx: AppContext): Handlers<MakerChannel> {
           project.spentCents = projectSpentCents
           project.perModCapReached = projectSpentCents >= MAKER_PER_MOD_CAP_CENTS
         }
-        // An install she undid in History leaves the mod built and ready to install again.
-        const last = project.lastEntryId === null ? undefined : byId.get(project.lastEntryId)
-        if (last?.status === 'undone') {
-          project.installedFolder = null
-          if (project.files.length > 0) project.status = 'ready'
+        // What is in Mods now, read from History and the files themselves: an Undo in History, an install the list
+        // could not record, or a version put back all show as they are on disk.
+        const onDisk =
+          simsFolderPath && journal !== null && stored.payload !== null
+            ? await reconcileProjectInstall(simsFolderPath, journal, stored)
+            : null
+        if (onDisk?.ok) {
+          const latestRels = new Set(project.files.map((file) => `${onDisk.latestFolder}/${file.name}`.toLowerCase()))
+          const onlyLatest = onDisk.latestFolder !== null && onDisk.active.every((file) => latestRels.has(file.rel.toLowerCase()))
+          project.installedFolder = onlyLatest ? onDisk.latestFolder : onDisk.activeFolder
+          project.status = onlyLatest ? 'installed' : 'ready'
+        } else {
+          // An install she undid in History leaves the mod built and ready to install again.
+          const last = project.lastEntryId === null ? undefined : byId.get(project.lastEntryId)
+          if (last?.status === 'undone') {
+            project.installedFolder = null
+            if (project.files.length > 0) project.status = 'ready'
+          }
         }
         out.push(project)
       }

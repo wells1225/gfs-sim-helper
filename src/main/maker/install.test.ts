@@ -1,9 +1,9 @@
 // @vitest-environment node
 // Real integration: the real gate, safety, fixes, inventory, rules, prune and recovery, against a temp Sims folder.
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FixOutcome, MakerProject } from '../../shared/model.ts'
 import { appPaths } from '../app-paths.ts'
@@ -20,7 +20,7 @@ const USER = 'LilaSecretUser'
 const INIT_PY = 'def tick():\n    return True\n'
 const FIXED_PY = 'def tick():\n    return False\n'
 const BUFF_XML = `<?xml version="1.0" encoding="utf-8"?>
-<I c="Buff" i="buff" m="buffs.buff" n="sims_helper_fast_homework_buff" s="12345678901234567890">
+<I c="Buff" i="buff" m="buffs.buff" n="sims_helper_fast_homework_buff" s="9614580197348505502">
   <T n="visible">True</T>
 </I>
 `
@@ -50,7 +50,8 @@ interface World {
   replies: MakerReply[]
   calls: MakerMessage[]
   processes: string[] | null // null: listing the processes fails
-  refuseInstall: boolean // ctx.safety.runAction refuses install-mod plans; set-asides still run for real
+  refuseInstall: boolean // ctx.safety.runAction refuses install-mod plans
+  journalFails: boolean // ctx.safety.listJournal rejects
 }
 
 const roots: string[] = []
@@ -85,7 +86,8 @@ async function makeWorld(): Promise<World> {
     replies: [],
     calls: [],
     processes: [],
-    refuseInstall: false
+    refuseInstall: false,
+    journalFails: false
   } as unknown as World
   const host: Host = {
     documentsDir,
@@ -117,6 +119,10 @@ async function makeWorld(): Promise<World> {
     ...base,
     safety: {
       ...base.safety,
+      listJournal: async () => {
+        if (world.journalFails) throw new Error('journal unreadable')
+        return await base.safety.listJournal()
+      },
       runAction: async (plan, onProgress) =>
         world.refuseInstall && plan.action === 'install-mod'
           ? { status: 'refused', refusal: { why: 'not-started' } }
@@ -262,7 +268,7 @@ describe('maker:install', () => {
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toHaveLength(2)
   })
 
-  it('sets the old version aside, installs v2 in its own folder, and Undo brings each back', async () => {
+  it('replaces v1 with v2 in one action: one Undo brings v1 back and takes v2 out', async () => {
     const w = await makeWorld()
     const before = await savesAndTray(w)
     const v1 = await buildMixed(w)
@@ -272,7 +278,7 @@ describe('maker:install', () => {
 
     const v2 = await fixToV2(w, v1.id)
     expect(v2.version).toBe(2)
-    expect((await w.handlers['maker:list']())[0]).toMatchObject({ installedFolder: 'Sims Helper - Fast Homework' })
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ installedFolder: 'Sims Helper - Fast Homework', status: 'ready' })
 
     const second = await w.handlers['maker:install']({ projectId: v1.id })
     expectDone(second)
@@ -280,32 +286,28 @@ describe('maker:install', () => {
       'Sims Helper - Fast Homework v2/sims_helper_fast_homework.package',
       'Sims Helper - Fast Homework v2/sims_helper_fast_homework.ts4script'
     ])
+    // One entry, and no separate set-aside.
     const journal = await w.ctx.safety.listJournal()
-    const aside = journal.find((e) => e.action === 'disable-group' && e.groupId === `maker:${v1.id}`)
-    expect(aside?.status).toBe('done')
-    // v1 is in holding, byte for byte, never overwritten.
-    const held = await filesUnder(join(w.holdingDir, aside!.id))
-    expect(held).toEqual(v1Files.map((f) => `Mods/${f}`))
+    expect(journal.filter((e) => e.groupId === `maker:${v1.id}`).map((e) => e.action)).toEqual(['install-mod', 'install-mod'])
+    // v1 is in this entry's holding folder, byte for byte, never overwritten.
+    const replaced = join(w.holdingDir, second.entry.id, 'replaced')
+    expect(await filesUnder(replaced)).toEqual(v1Files)
     for (const spec of v1.files) {
-      const bytes = await readFile(join(w.holdingDir, aside!.id, 'Mods', 'Sims Helper - Fast Homework', spec.name))
+      const bytes = await readFile(join(replaced, 'Sims Helper - Fast Homework', spec.name))
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(spec.sha256)
     }
     await expectCleanScan(w)
-    expect((await w.handlers['maker:list']())[0]).toMatchObject({
-      version: 2,
-      status: 'installed',
-      installedFolder: 'Sims Helper - Fast Homework v2'
-    })
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 2, status: 'installed', installedFolder: 'Sims Helper - Fast Homework v2' })
 
     await expectPruneRuns(w)
 
     expect((await w.ctx.safety.undo(second.entry.id)).status).toBe('done')
-    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
-    expect((await w.ctx.safety.undo(aside!.id)).status).toBe('done')
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(v1Files)
     expect(await savesAndTray(w)).toEqual(before)
+    // v1 is in Mods again, and v2 is ready to install.
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 2, status: 'ready', installedFolder: 'Sims Helper - Fast Homework' })
 
-    // With v1 back in Mods, installing v2 again sets v1 aside again: never two versions side by side.
+    // Installing v2 again replaces v1 again: never two versions side by side.
     expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([
       'Sims Helper - Fast Homework v2/sims_helper_fast_homework.package',
@@ -313,7 +315,7 @@ describe('maker:install', () => {
     ])
   })
 
-  it('puts the old version back when the new one could not be installed', async () => {
+  it('leaves v1 in Mods when the new version could not be installed', async () => {
     const w = await makeWorld()
     const v1 = await buildMixed(w)
     expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
@@ -324,37 +326,179 @@ describe('maker:install', () => {
     w.refuseInstall = true
     expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(v1Files)
-    // The staged copy is gone; only the undone set-aside's own folder may stay in holding.
-    const journal = await w.ctx.safety.listJournal()
-    const aside = journal.find((e) => e.action === 'disable-group')
-    expect(aside?.status).toBe('undone')
-    const added = (await readdir(w.holdingDir)).filter((name) => !holdingBefore.includes(name) && name !== aside!.id)
-    expect(added).toEqual([])
-    expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 2, installedFolder: 'Sims Helper - Fast Homework' })
+    expect((await readdir(w.holdingDir)).filter((name) => !holdingBefore.includes(name))).toEqual([])
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 2, status: 'ready', installedFolder: 'Sims Helper - Fast Homework' })
 
     w.refuseInstall = false
     expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
     expect((await filesUnder(join(w.simsFolder, 'Mods'))).every((f) => f.startsWith('Sims Helper - Fast Homework v2/'))).toBe(true)
   })
 
-  it('a second fix sets v2 aside and installs v3, and the set-aside versions stay listed', async () => {
+  it('a second fix replaces v2 with v3, and Undo of v3 brings v2 back', async () => {
     const w = await makeWorld()
     const v1 = await buildMixed(w)
     expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
     await fixToV2(w, v1.id)
     expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    const v2Files = await filesUnder(join(w.simsFolder, 'Mods'))
     const v3 = await fixToV2(w, v1.id, 'def tick():\n    return None\n')
     expect(v3.version).toBe(3)
-    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    const third = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(third)
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([
       'Sims Helper - Fast Homework v3/sims_helper_fast_homework.package',
       'Sims Helper - Fast Homework v3/sims_helper_fast_homework.ts4script'
     ])
-    const asides = (await w.ctx.safety.listJournal()).filter((e) => e.action === 'disable-group')
-    expect(asides.map((e) => e.status)).toEqual(['done', 'done'])
-    const disabled = await w.ctx.fixes.disabledGroups(w.simsFolder)
-    expect(disabled.some((g) => g.groupId === `maker:${v1.id}`)).toBe(true)
+    const entries = (await w.ctx.safety.listJournal()).filter((e) => e.groupId === `maker:${v1.id}`)
+    expect(entries.map((e) => [e.action, e.status])).toEqual([
+      ['install-mod', 'done'],
+      ['install-mod', 'done'],
+      ['install-mod', 'done']
+    ])
     await expectCleanScan(w)
+    expect((await w.ctx.safety.undo(third.entry.id)).status).toBe('done')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(v2Files)
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ version: 3, status: 'ready', installedFolder: 'Sims Helper - Fast Homework v2' })
+  })
+
+  it.each([
+    ['after v1 was moved out and before v2 went in', 2],
+    ['part way through moving v2 in', 1]
+  ])('recovery after a crash %s brings v1 back', async (_name, v2FilesNotYetIn) => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    const v1Files = await filesUnder(join(w.simsFolder, 'Mods'))
+    await fixToV2(w, v1.id)
+    const second = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(second)
+
+    // Put the disk back as the crash left it: v1 in replaced/, some v2 files still staged in holding.
+    const installMoves = second.entry.steps.filter((step) => step.kind === 'move' && step.from.startsWith(join(w.holdingDir, second.entry.id, 'Mods')))
+    expect(installMoves).toHaveLength(2)
+    for (const step of installMoves.slice(0, v2FilesNotYetIn)) if (step.kind === 'move') await rename(step.to, step.from)
+    const file = join(w.journalDir, `${second.entry.id}.json`)
+    const entry = JSON.parse(await readFile(file, 'utf8')) as { steps: { state: string }[] }
+    await writeFile(file, JSON.stringify({ ...entry, status: 'in-progress', steps: entry.steps.map((step) => ({ ...step, state: 'pending' })) }))
+
+    const touched = await w.ctx.safety.recover()
+    expect(touched.map((e) => [e.id, e.status])).toEqual([[second.entry.id, 'undone']])
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(v1Files)
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ status: 'ready', installedFolder: 'Sims Helper - Fast Homework' })
+  })
+
+  it('never moves a file she swapped in where this mod was, and never calls it installed', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    const swapped = join(w.simsFolder, 'Mods', 'Sims Helper - Fast Homework', 'sims_helper_fast_homework.package')
+    await writeFile(swapped, 'another mod of hers')
+    const entriesBefore = (await w.ctx.safety.listJournal()).length
+
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    await fixToV2(w, v1.id)
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(await readFile(swapped, 'utf8')).toBe('another mod of hers')
+    expect((await w.ctx.safety.listJournal()).length).toBe(entriesBefore)
+  })
+
+  it('never touches a file in another Sims folder that sits where this mod was in the first one', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+
+    const other = join(w.root, 'Other', 'The Sims 4')
+    const theirs = join(other, 'Mods', 'Sims Helper - Fast Homework', 'sims_helper_fast_homework.ts4script')
+    await mkdir(dirname(theirs), { recursive: true })
+    await mkdir(join(other, 'saves'), { recursive: true })
+    await writeFile(join(other, 'Options.ini'), '[options]\nmodsdisabled = 0\nscriptmodsenabled = 1\n')
+    await writeFile(theirs, 'unrelated')
+    await writeFile(join(w.stateDir, 'settings.json'), JSON.stringify({ folderPath: other }))
+
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    expect(await readFile(theirs, 'utf8')).toBe('unrelated')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toHaveLength(2) // the first folder's install is left as it is
+    expect((await filesUnder(join(other, 'Mods'))).filter((f) => f.startsWith(`Sims Helper - Fast Homework-${v1.id.slice(-4)}/`))).toHaveLength(2)
+  })
+
+  it('sets aside an older version found beside the newest one, and leaves the newest in place', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const first = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(first)
+    await fixToV2(w, v1.id)
+    const second = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(second)
+    // v1 comes back beside v2 (copied back by hand, say).
+    const replaced = join(w.holdingDir, second.entry.id, 'replaced', 'Sims Helper - Fast Homework')
+    await mkdir(join(w.simsFolder, 'Mods', 'Sims Helper - Fast Homework'), { recursive: true })
+    for (const spec of v1.files) await copyFile(join(replaced, spec.name), join(w.simsFolder, 'Mods', 'Sims Helper - Fast Homework', spec.name))
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ status: 'ready' })
+
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([
+      'Sims Helper - Fast Homework v2/sims_helper_fast_homework.package',
+      'Sims Helper - Fast Homework v2/sims_helper_fast_homework.ts4script'
+    ])
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ status: 'installed', installedFolder: 'Sims Helper - Fast Homework v2' })
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } })
+  })
+
+  it('finds an install the list could not save from History, and does not install it twice', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const outcome = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(outcome)
+    // As if the list could not be saved after the files went in.
+    const file = join(w.stateDir, 'maker-projects.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    Object.assign(raw.projects[0], { installedVersion: null, installedSimsFolder: null, installedFiles: [], installedFileSpecs: [] })
+    Object.assign(raw.projects[0].project, { status: 'ready', installedFolder: null, installedGroupId: null, lastEntryId: null })
+    await writeFile(file, JSON.stringify(raw))
+
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ status: 'installed', installedFolder: 'Sims Helper - Fast Homework' })
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } })
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toHaveLength(2)
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    expect(saved.projects[0]).toMatchObject({ installedVersion: 1, project: { lastEntryId: outcome.entry.id } })
+  })
+
+  it('moves nothing when History cannot be read', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    w.journalFails = true
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+  })
+
+  it('answers stopped-part-way while an older set-aside of the mod needs attention', async () => {
+    const w = await makeWorld()
+    const project = await buildMixed(w)
+    const outcome = await w.handlers['maker:install']({ projectId: project.id })
+    expectDone(outcome)
+    const entry = JSON.parse(await readFile(join(w.journalDir, `${outcome.entry.id}.json`), 'utf8')) as Record<string, unknown>
+    const asideId = '20261126-143000-9999'
+    await writeFile(
+      join(w.journalDir, `${asideId}.json`),
+      JSON.stringify({ ...entry, id: asideId, action: 'disable-group', status: 'needs-attention', steps: [] })
+    )
+    const again = await w.handlers['maker:install']({ projectId: project.id })
+    expect(again.status).toBe('stopped-part-way')
+    if (again.status === 'stopped-part-way') expect(again.entry.id).toBe(asideId)
+  })
+
+  it('Fix this mod sends the version that is in Mods, not a newer one she undid', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    await fixToV2(w, v1.id)
+    const second = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(second)
+    expect((await w.ctx.safety.undo(second.entry.id)).status).toBe('done')
+    const preview = await w.handlers['maker:fix-preview']({ projectId: v1.id })
+    expect(preview).not.toBeNull()
+    expect(preview!.text).toContain('return True')
+    expect(preview!.text).not.toContain('return False')
   })
 
   it('never puts a file over one already in Mods', async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -11,6 +11,7 @@ import { createContext } from '../services.ts'
 import { estimateMaxCostCents } from './budget.ts'
 import { MAKER_DEFAULT_MODEL, MAKER_MAX_OUTPUT_TOKENS, MAKER_PROJECT_ID } from './engine.ts'
 import { makerHandlers } from './handlers.ts'
+import { createMakerStore } from './store.ts'
 
 const USER = 'LilaSecretUser'
 
@@ -34,7 +35,7 @@ function usage(inputTokens: number, outputTokens: number): MakerUsage {
   return { inputTokens, outputTokens, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
 }
 
-type Reply = MakerReply | (() => never)
+type Reply = MakerReply | (() => MakerReply | Promise<MakerReply>)
 
 interface World {
   root: string
@@ -100,7 +101,7 @@ async function makeWorld(): Promise<World> {
         world.calls.push(structuredClone(message))
         const next = world.replies.shift()
         if (next === undefined) throw new Error('no reply queued')
-        if (typeof next === 'function') return next()
+        if (typeof next === 'function') return await next()
         return next
       }
     }
@@ -217,10 +218,77 @@ describe('maker:preview and maker:build', () => {
     expect(list).toHaveLength(1)
     expect(list[0]).toMatchObject({ id: first.projectId, status: 'failed', spentCents: 400, perModCapReached: true })
 
+    // The same idea without its id, even after the app opens again, finds the capped draft: no fresh $4.
+    const reopened = makerHandlers(w.ctx)
+    const same = await reopened['maker:preview']({ prompt: '  make   HOMEWORK faster ' })
+    expect(same.projectId).toBe(first.projectId)
+    expect(same.eligibility).toMatchObject({ kind: 'ask-tyler', why: 'per-mod-cap-reached' })
+    expect(await reopened['maker:build']({ previewId: same.id })).toMatchObject({ status: 'ask-tyler', why: 'per-mod-cap-reached' })
+    expect(w.calls).toHaveLength(1)
+
     // A new idea gets a new id and its own cap.
-    const fresh = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    const fresh = await reopened['maker:preview']({ prompt: 'Make the dishes wash themselves' })
     expect(fresh.projectId).not.toBe(first.projectId)
     expect(fresh.eligibility).toEqual({ kind: 'ok' })
+  })
+
+  it('refuses a made-up draft id, so a forged id never gets a fresh cap', async () => {
+    const w = await makeWorld()
+    await expect(w.handlers['maker:preview']({ prompt: 'Make homework faster', projectId: 'm-20990101-000000-fake' })).rejects.toThrow(
+      'Unknown or completed mod draft'
+    )
+    expect(w.calls).toHaveLength(0)
+  })
+
+  it('keeps the id main gave a preview for a retry before the first build', async () => {
+    const w = await makeWorld()
+    const first = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    const again = await w.handlers['maker:preview']({ prompt: 'Make homework a lot faster', projectId: first.projectId })
+    expect(again.projectId).toBe(first.projectId)
+    // Without the id, the same words as the latest preview find the same draft.
+    const omitted = await w.handlers['maker:preview']({ prompt: 'make homework A LOT faster' })
+    expect(omitted.projectId).toBe(first.projectId)
+  })
+
+  it('saves the draft before anything is sent, so a crash mid-call leaves the same draft to retry', async () => {
+    const w = await makeWorld()
+    const preview = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    let seen: { projects: { project: { id: string }; draftPromptKey: string | null }[] } | null = null
+    w.replies.push(async () => {
+      seen = JSON.parse(await readFile(join(w.stateDir, 'maker-projects.json'), 'utf8'))
+      return { status: 'failed', why: 'offline' }
+    })
+    await w.handlers['maker:build']({ previewId: preview.id })
+    expect(seen).not.toBeNull()
+    expect(seen!.projects.map((p) => [p.project.id, p.draftPromptKey])).toEqual([[preview.projectId, 'make homework faster']])
+  })
+
+  it('a retry with new words keeps those words as what she asked for', async () => {
+    const w = await makeWorld()
+    const first = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:build']({ previewId: first.id })
+    const edited = await w.handlers['maker:preview']({ prompt: 'Make homework three times faster', projectId: first.projectId })
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:build']({ previewId: edited.id })
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ id: first.projectId, prompt: 'Make homework three times faster' })
+
+    const last = await w.handlers['maker:preview']({ prompt: 'Make homework ten times faster', projectId: first.projectId })
+    w.replies.push({ status: 'text', text: modReply(), usage: usage(100, 100) })
+    const built = await w.handlers['maker:build']({ previewId: last.id })
+    expect(built).toMatchObject({ status: 'ready', project: { id: first.projectId, prompt: 'Make homework ten times faster' } })
+  })
+
+  it('two builds of one draft at once pay for one call', async () => {
+    const w = await makeWorld()
+    const a = await w.handlers['maker:preview']({ prompt: 'Make homework faster' })
+    const b = await w.handlers['maker:preview']({ prompt: 'Make homework faster', projectId: a.projectId })
+    expect(b.projectId).toBe(a.projectId)
+    w.replies.push({ status: 'text', text: modReply(), usage: usage(100, 100) })
+    w.replies.push({ status: 'text', text: modReply(), usage: usage(100, 100) })
+    const results = await Promise.all([w.handlers['maker:build']({ previewId: a.id }), w.handlers['maker:build']({ previewId: b.id })])
+    expect(results.map((r) => r.status).sort()).toEqual(['failed', 'ready'])
+    expect(w.calls).toHaveLength(1)
   })
 
   it('never reuses the id of a mod that is already built', async () => {
@@ -228,7 +296,8 @@ describe('maker:preview and maker:build', () => {
     const built = await buildWith(w, { status: 'text', text: modReply(), usage: usage(100, 100) })
     expect(built.status).toBe('ready')
     const id = built.status === 'ready' ? built.project.id : ''
-    const next = await w.handlers['maker:preview']({ prompt: 'Something else', projectId: id })
+    await expect(w.handlers['maker:preview']({ prompt: 'Something else', projectId: id })).rejects.toThrow('Unknown or completed mod draft')
+    const next = await w.handlers['maker:preview']({ prompt: 'Make homework go twice as fast' })
     expect(next.projectId).not.toBe(id)
   })
 
@@ -291,7 +360,6 @@ describe('settling the budget after a call', () => {
 
   it.each([
     ['offline', { status: 'failed', why: 'offline' } as MakerReply],
-    ['limit-reached', { status: 'failed', why: 'limit-reached' } as MakerReply],
     ['error without usage', { status: 'failed', why: 'error' } as MakerReply]
   ])('%s keeps the whole reservation billed', async (_name, reply) => {
     const w = await makeWorld()
@@ -300,6 +368,17 @@ describe('settling the budget after a call', () => {
     expect(result.status).toBe('failed')
     expect(await spent(w)).toBe(estimate)
     expect(await pendingCount(w)).toBe(0)
+  })
+
+  it('limit-reached keeps the whole reservation billed and sends her to Ask Tyler', async () => {
+    const w = await makeWorld()
+    const estimate = await estimateOf(w)
+    const result = await buildWith(w, { status: 'failed', why: 'limit-reached' })
+    expect(result).toMatchObject({ status: 'ask-tyler', why: 'monthly-cap-reached' })
+    expect(await spent(w)).toBe(estimate)
+    expect(await pendingCount(w)).toBe(0)
+    expect((await w.handlers['maker:list']())[0]).toMatchObject({ status: 'failed' })
+    expect((await w.handlers['maker:list']())[0]!.lastError).not.toBeNull()
   })
 
   it('a throw from generate still settles the reservation as billed, with none left pending', async () => {
@@ -386,6 +465,7 @@ describe('the whole build and Fix this mod flow', () => {
     expect(await spent(w)).toBe(9)
 
     const fixCall = w.calls[2]!
+    expect(fixCall.messages[0]!.content).toBe(second.text)
     expectClean(fixCall.messages[0]!.content)
     expect(fixCall.messages[0]!.content).toContain('AttributeError')
     expect(fixCall.messages[0]!.content).toContain(INIT_PY.trim().split('\n')[0]!)
@@ -393,6 +473,49 @@ describe('the whole build and Fix this mod flow', () => {
     // The used preview, and a preview of the version before, are never sent.
     expect(await w.handlers['maker:fix']({ previewId: second.id })).toMatchObject({ status: 'failed', projectId: null })
     expect(w.calls).toHaveLength(3)
+  })
+
+  it('names an MCCC log by a label with no user name in it, in the preview and what is sent', async () => {
+    const w = await makeWorld()
+    const built = await buildWith(w, { status: 'text', text: modReply(), usage: usage(100, 100) })
+    if (built.status !== 'ready') throw new Error('not built')
+    const dir = join(w.simsFolder, 'Mods', `MCCC_${USER}`)
+    await mkdir(dir, { recursive: true })
+    const body = `Traceback (most recent call last):\n  File "sims_helper_fast_homework/__init__.py", line 2, in tick\nAttributeError: boom`
+    await writeFile(join(dir, 'mc_lastexception.html'), `<html><body><pre>${body}</pre></body></html>`)
+    const preview = await w.handlers['maker:fix-preview']({ projectId: built.project.id })
+    expect(preview).not.toBeNull()
+    expectClean(preview!.logFile)
+    expectClean(preview!.text)
+    w.replies.push({ status: 'failed', why: 'offline' })
+    await w.handlers['maker:fix']({ previewId: preview!.id })
+    expect(w.calls[1]!.messages[0]!.content).toBe(preview!.text)
+  })
+
+  it('has no fix preview when what would be sent still holds something private', async () => {
+    const w = await makeWorld()
+    const built = await buildWith(w, { status: 'text', text: modReply(), usage: usage(100, 100) })
+    if (built.status !== 'ready') throw new Error('not built')
+    const file = join(w.stateDir, 'maker-projects.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.projects[0].project.prompt = 'Make homework faster, see C:\\Users\\Someone\\Desktop\\notes.txt'
+    await writeFile(file, JSON.stringify(raw))
+    await writeException(w)
+    expect(await w.handlers['maker:fix-preview']({ projectId: built.project.id })).toBeNull()
+  })
+
+  it('two fixes of one version at once pay for one call', async () => {
+    const w = await makeWorld()
+    const built = await buildWith(w, { status: 'text', text: modReply(), usage: usage(100, 100) })
+    if (built.status !== 'ready') throw new Error('not built')
+    await writeException(w)
+    const a = (await w.handlers['maker:fix-preview']({ projectId: built.project.id }))!
+    const b = (await w.handlers['maker:fix-preview']({ projectId: built.project.id }))!
+    const fixedReply = { status: 'text', text: modReply({ pythonFiles: [{ path: 'sims_helper_fast_homework/__init__.py', source: FIXED_PY }] }), usage: usage(100, 100) } as const
+    w.replies.push(fixedReply, fixedReply)
+    const results = await Promise.all([w.handlers['maker:fix']({ previewId: a.id }), w.handlers['maker:fix']({ previewId: b.id })])
+    expect(results.map((r) => r.status).sort()).toEqual(['failed', 'ready'])
+    expect(w.calls).toHaveLength(2)
   })
 
   it('a fix preview made before a newer version is refused', async () => {
@@ -429,5 +552,98 @@ describe('the whole build and Fix this mod flow', () => {
     expect(await w.handlers['maker:build']({ previewId: preview.id })).toMatchObject({ status: 'failed', why: 'error' })
     expect(w.calls).toHaveLength(0)
     expect(await readFile(join(w.stateDir, 'maker-projects.json'), 'utf8')).toBe('{"version":1,"projects":[{"bad":true}]}')
+  })
+})
+
+describe('the projects store', () => {
+  const store = (w: World) => createMakerStore({ gate: w.ctx.gate, paths: w.ctx.paths })
+  const projectsFile = (w: World) => join(w.stateDir, 'maker-projects.json')
+
+  async function builtWorld(): Promise<{ w: World; id: string; raw: { version: number; projects: Record<string, any>[] } }> {
+    const w = await makeWorld()
+    const built = await buildWith(w, { status: 'text', text: modReply(), usage: usage(100, 100) })
+    if (built.status !== 'ready') throw new Error('not built')
+    const raw = JSON.parse(await readFile(projectsFile(w), 'utf8'))
+    return { w, id: built.project.id, raw }
+  }
+
+  it.each([
+    ['hasScript disagrees with the files', (p: Record<string, any>) => void (p['project'].hasScript = false)],
+    [
+      'two files share a name in another letter case',
+      (p: Record<string, any>) =>
+        void (p['project'].files = [p['project'].files[0], { ...p['project'].files[0], name: 'SIMS_HELPER_FAST_HOMEWORK.ts4script' }])
+    ],
+    ['no payload but a built version', (p: Record<string, any>) => void (p['payload'] = null)],
+    ['packed files of another version', (p: Record<string, any>) => void (p['artifactVersion'] = 2)],
+    ['a slug the payload does not have', (p: Record<string, any>) => void (p['slug'] = 'other_mod')],
+    ['an installed version with nothing installed', (p: Record<string, any>) => void (p['installedVersion'] = 1)],
+    ['an installed folder with no installed version', (p: Record<string, any>) => void (p['project'].installedFolder = 'Sims Helper - X')],
+    [
+      'a version payload that is not the payload',
+      (p: Record<string, any>) => void (p['versionPayloads'] = { '1': { ...p['payload'], summary: 'Something else.' } })
+    ],
+    ['no version payloads at all', (p: Record<string, any>) => void delete p['versionPayloads']]
+  ])('reports a project file as damaged when %s', async (_name, spoil) => {
+    const { w, raw } = await builtWorld()
+    spoil(raw.projects[0]!)
+    await writeFile(projectsFile(w), JSON.stringify(raw))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it('reports a draft with built files or an install as damaged', async () => {
+    const w = await makeWorld()
+    w.replies.push({ status: 'failed', why: 'offline' })
+    const failed = await w.handlers['maker:build']({ previewId: (await w.handlers['maker:preview']({ prompt: 'Make homework faster' })).id })
+    if (failed.status !== 'failed') throw new Error('expected a failed build')
+    const raw = JSON.parse(await readFile(projectsFile(w), 'utf8'))
+    expect(await store(w).list()).toMatchObject({ ok: true })
+    raw.projects[0].project.version = 1
+    await writeFile(projectsFile(w), JSON.stringify(raw))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it('an update whose change refuses reports rejected, never ok', async () => {
+    const { w, id } = await builtWorld()
+    expect(await store(w).update(id, () => null)).toEqual({ ok: false, why: 'rejected' })
+  })
+
+  it('refuses a hard-linked projects file', async () => {
+    const { w } = await builtWorld()
+    await link(projectsFile(w), join(w.root, 'alias.json'))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it('refuses a linked projects file even when its bytes are good', async () => {
+    const { w } = await builtWorld()
+    const outside = join(w.root, 'outside.json')
+    await rename(projectsFile(w), outside)
+    await symlink(outside, projectsFile(w))
+    expect(await store(w).list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it.each([
+    ['the artifacts folder', (w: World, _id: string) => join(w.stateDir, 'maker-artifacts')],
+    ['the project folder', (w: World, id: string) => join(w.stateDir, 'maker-artifacts', id)],
+    ['the version folder', (w: World, id: string) => join(w.stateDir, 'maker-artifacts', id, 'v1')]
+  ])('refuses packed files reached through a link at %s, even with the right bytes', async (_name, at) => {
+    const { w, id } = await builtWorld()
+    const dir = at(w, id)
+    const outside = join(w.root, 'outside-dir')
+    await rename(dir, outside)
+    await symlink(outside, dir, process.platform === 'win32' ? 'junction' : 'dir')
+    const got = await store(w).get(id)
+    if (!got.ok || got.stored === null) throw new Error('no project')
+    const read = await store(w).readArtifacts(id, 1, got.stored.project.files)
+    expect(read.ok).toBe(false)
+  })
+
+  it('refuses a hard-linked packed file', async () => {
+    const { w, id } = await builtWorld()
+    const got = await store(w).get(id)
+    if (!got.ok || got.stored === null) throw new Error('no project')
+    const file = join(w.stateDir, 'maker-artifacts', id, 'v1', got.stored.project.files[0]!.name)
+    await link(file, join(w.root, 'alias.ts4script'))
+    expect((await store(w).readArtifacts(id, 1, got.stored.project.files)).ok).toBe(false)
   })
 })

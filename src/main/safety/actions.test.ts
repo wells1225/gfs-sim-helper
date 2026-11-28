@@ -210,6 +210,27 @@ describe('runAction', () => {
     expect(await journalFiles(ws2)).toEqual([])
   })
 
+  it('refuses file-changed when a move source no longer has the bytes the plan expects', async () => {
+    const ws = await backedUp()
+    const plan = disablePlan(ws)
+    const lampA = join(ws.mods, 'BuildBuy', 'lamp_a.package')
+    const expected = { bytes: (await readFile(lampA)).byteLength, sha256: await sha256File(lampA) }
+    const step = plan.steps[0]!
+    if (step.kind !== 'move') throw new Error('expected a move')
+    plan.steps[0] = { ...step, expect: expected }
+    // Changed after staging: same size, other bytes.
+    const original = await readFile(lampA)
+    const changed = Buffer.from(original)
+    changed[0] = changed[0]! ^ 0xff
+    await writeFile(lampA, changed)
+    expect(await runAction(ws.deps, plan)).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(ws.gate.count('fix')).toBe(0)
+    expect(await journalFiles(ws)).toEqual([])
+
+    await writeFile(lampA, original)
+    expect((await runAction(ws.deps, plan)).status).toBe('done')
+  })
+
   it('removes the journal entry and returns the refusal when the gate refuses', async () => {
     const ws = await backedUp()
     ws.gate.hooks.beforeRequest = (request) =>

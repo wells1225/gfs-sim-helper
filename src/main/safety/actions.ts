@@ -66,7 +66,9 @@ async function journalSteps(
       seenTo.add(toKey)
       const info = await lstat(planned.from).catch(() => null)
       if (!info?.isFile() || (await exists(planned.to))) return null
-      steps.push({ kind: 'move', from: planned.from, to: planned.to, bytes: info.size, sha256: await sha256File(planned.from), state: 'pending' })
+      const sha256 = await sha256File(planned.from)
+      if (planned.expect !== undefined && (info.size !== planned.expect.bytes || sha256 !== planned.expect.sha256)) return null
+      steps.push({ kind: 'move', from: planned.from, to: planned.to, bytes: info.size, sha256, state: 'pending' })
     } else if (planned.kind === 'edit') {
       const editKey = pathKey(planned.path)
       if (seenEdit.has(editKey)) return null
