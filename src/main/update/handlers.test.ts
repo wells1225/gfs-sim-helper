@@ -103,18 +103,37 @@ describe('update:check', () => {
     expect(updater.check).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the 24 hours across closing and reopening the app', async () => {
+  it('checks again every time the app is opened, even a second after a check saved to disk', async () => {
     const first = setup()
     await first.handlers['update:check']({ by: 'start' })
     expect(first.updater.check).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(await readFile(join(stateDir, LAST_CHECK_FILE), 'utf8'))).toEqual({
+      lastCheckAt: first.now().toISOString()
+    })
 
-    const reopened = setup({ start: new Date(first.now().getTime() + CHECK_ON_START_EVERY_MS - 1) })
-    expect(await reopened.handlers['update:check']({ by: 'start' })).toEqual(IDLE)
-    expect(reopened.updater.check).not.toHaveBeenCalled()
+    const reopened = setup({ start: new Date(first.now().getTime() + 1000) })
+    expect(await reopened.handlers['update:check']({ by: 'start' })).toEqual(AVAILABLE)
+    expect(reopened.updater.check).toHaveBeenCalledTimes(1)
 
-    const nextDay = setup({ start: new Date(first.now().getTime() + CHECK_ON_START_EVERY_MS) })
-    await nextDay.handlers['update:check']({ by: 'start' })
-    expect(nextDay.updater.check).toHaveBeenCalledTimes(1)
+    const reopenedAgain = setup({ start: new Date(first.now().getTime() + 2000) })
+    expect(await reopenedAgain.handlers['update:check']({ by: 'start' })).toEqual(AVAILABLE)
+    expect(reopenedAgain.updater.check).toHaveBeenCalledTimes(1)
+  })
+
+  it('a click resets the 24 hours while the app is open', async () => {
+    const { handlers, updater, later } = setup()
+    await handlers['update:check']({ by: 'start' })
+    later(23 * 60 * 60 * 1000)
+    await handlers['update:check']({ by: 'click' })
+    expect(updater.check).toHaveBeenCalledTimes(2)
+
+    later(23 * 60 * 60 * 1000)
+    expect(await handlers['update:check']({ by: 'start' })).toEqual(IDLE)
+    expect(updater.check).toHaveBeenCalledTimes(2)
+
+    later(60 * 60 * 1000)
+    expect(await handlers['update:check']({ by: 'start' })).toEqual(AVAILABLE)
+    expect(updater.check).toHaveBeenCalledTimes(3)
   })
 
   it('writes the check time to the app data folder through the gate', async () => {
@@ -140,17 +159,22 @@ describe('update:check', () => {
     })
   })
 
-  it('a click is never held back by a saved time, and its time is saved too', async () => {
+  it('a click after reopening checks, and its time is saved through the gate too', async () => {
     const first = setup()
     await first.handlers['update:check']({ by: 'click' })
-    const reopened = setup({ start: new Date(first.now().getTime() + 1000) })
+    const { gate, requests } = diskGate()
+    const reopened = setup({ gate, start: new Date(first.now().getTime() + 1000) })
     await reopened.handlers['update:check']({ by: 'click' })
     expect(reopened.updater.check).toHaveBeenCalledTimes(1)
+    expect(requests.map((request) => request.reason)).toEqual(['state'])
+    expect(JSON.parse(await readFile(join(stateDir, LAST_CHECK_FILE), 'utf8'))).toEqual({
+      lastCheckAt: reopened.now().toISOString()
+    })
     expect(await reopened.handlers['update:check']({ by: 'start' })).toEqual(IDLE)
     expect(reopened.updater.check).toHaveBeenCalledTimes(1)
   })
 
-  it('a missing, unreadable or future-dated saved time checks now, once', async () => {
+  it('whatever the saved file holds, a fresh open checks now, then holds back while open', async () => {
     const saved = [
       null,
       'not json',
@@ -158,7 +182,8 @@ describe('update:check', () => {
       JSON.stringify({ lastCheckAt: 'not a date' }),
       JSON.stringify({}),
       JSON.stringify(null),
-      JSON.stringify({ lastCheckAt: '2026-11-25T10:00:00.000Z' })
+      JSON.stringify({ lastCheckAt: '2026-11-25T10:00:00.000Z' }),
+      JSON.stringify({ lastCheckAt: '2026-11-24T09:59:59.000Z' })
     ]
     for (const text of saved) {
       await rm(stateDir, { recursive: true, force: true })
