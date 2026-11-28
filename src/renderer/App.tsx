@@ -16,6 +16,8 @@ import { ModsScreen } from './fixes/ModsScreen.tsx'
 import { useOptionalApi } from './fixes/optional-api.ts'
 import { RecoveryNotice } from './fixes/RecoveryNotice.tsx'
 import { NavProvider, useNav, type Route } from './nav.tsx'
+import { MAKER_READY } from './maker/feature.ts'
+import { ModMakerScreen } from './maker/ModMakerScreen.tsx'
 import { PatchGuardBanner } from './patchguard/PatchGuardBanner.tsx'
 import { PlayButton } from './patchguard/PlayButton.tsx'
 import { PatchDayScreen } from './patchday/PatchDayScreen.tsx'
@@ -89,6 +91,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <AskTylerScreen />
     case 'ask-tyler-setup':
       return <AskTylerSetupScreen />
+    case 'mod-maker':
+      return <ModMakerScreen />
   }
 }
 
@@ -188,6 +192,7 @@ function Shell() {
       : []),
     ...(SAVE_COPIES_READY ? [{ label: 'Save copies', screen: 'save-copies' as const }] : []),
     ...(SHARE_READY ? [{ label: 'Share saves', screen: 'share' as const }] : []),
+    ...(MAKER_READY ? [{ label: 'Make a mod', screen: 'mod-maker' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
     { label: 'About', screen: 'about' }
   ]

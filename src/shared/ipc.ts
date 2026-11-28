@@ -22,6 +22,11 @@ import type {
   LocalSave,
   LocateView,
   GameVersionWatch,
+  MakerBuildPreview,
+  MakerBuildResult,
+  MakerFixPreview,
+  MakerProject,
+  MakerStatus,
   ModFolderState,
   ModRequest,
   ModRequestSent,
@@ -115,6 +120,14 @@ export interface IpcInvoke {
   'requests:send': { req: { text: string }; res: ModRequestSent }
   'requests:list': { req: void; res: ModRequest[] }
   'requests:install': { req: { requestId: string }; res: FixOutcome }
+  // v0.4.0 Mod Maker block
+  'maker:status': { req: void; res: MakerStatus }
+  'maker:list': { req: void; res: MakerProject[] }
+  'maker:preview': { req: { prompt: string; projectId?: string }; res: MakerBuildPreview }
+  'maker:build': { req: { previewId: string }; res: MakerBuildResult }
+  'maker:install': { req: { projectId: string }; res: FixOutcome }
+  'maker:fix-preview': { req: { projectId: string; logFile?: string }; res: MakerFixPreview | null }
+  'maker:fix': { req: { previewId: string }; res: MakerBuildResult }
 }
 
 export interface IpcEvents {
@@ -180,7 +193,14 @@ export const INVOKE_CHANNELS = [
   'requests:pick-folder',
   'requests:send',
   'requests:list',
-  'requests:install'
+  'requests:install',
+  'maker:status',
+  'maker:list',
+  'maker:preview',
+  'maker:build',
+  'maker:install',
+  'maker:fix-preview',
+  'maker:fix'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

@@ -668,6 +668,9 @@ describe('read and write gate lint', () => {
       ['renderer/App.tsx', "import { ipcRenderer } from 'electron/renderer'"],
       ['main/assist/index.ts', "import Anthropic from '@anthropic-ai/sdk'"],
       ['main/assist/index.ts', "import { Messages } from '@anthropic-ai/sdk/resources'"],
+      ['main/maker/handlers.ts', "import Anthropic from '@anthropic-ai/sdk'"],
+      ['main/maker/budget.ts', "import { writeFile } from 'node:fs/promises'"],
+      ['main/maker/safety-validator.ts', "import { execFile } from 'node:child_process'"],
       // a relative import may not leave src/, reach a test file, or point at nothing
       ['main/inventory/index.ts', "import { generateFixture } from '../../../scripts/fixtures/make-fixture.ts'"],
       ['main/inventory/index.ts', "import { helper } from './index.test.ts'"],

@@ -2,6 +2,7 @@ import type { IpcInvoke, SimsHelperApi } from '../../shared/ipc.ts'
 import type {
   BackupSummary,
   GameVersionWatch,
+  MakerStatus,
   Progress,
   ShareView,
   StartupRecovery,
@@ -49,6 +50,20 @@ const SHARE_NOT_SET_UP: ShareView = {
 // No game update since last time, so no patch day banner (PR 16).
 const NO_GAME_UPDATE: GameVersionWatch = { current: null, lastSeen: null, changed: false, seenAt: null }
 
+const MAKER_NOT_READY: MakerStatus = {
+  keyStatus: 'not-set',
+  budget: {
+    monthKey: '2026-11',
+    monthlyCapCents: 10_000,
+    monthlySpentCents: 0,
+    monthlyRemainingCents: 10_000,
+    perModCapCents: 400,
+    monthlyCapReached: false,
+    damaged: false
+  },
+  canBuild: false
+}
+
 /**
  * Every test gets these unless it passes its own: no update banner, and the About row shows the version and a note
  * saying why updates are off; a start-up recovery that touched nothing; no safety copies yet; Share saves not set up,
@@ -66,7 +81,9 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'patchguard:watch': NO_GAME_UPDATE,
   'patchguard:waiting': [],
   'requests:folder': { kind: 'not-set' },
-  'requests:list': []
+  'requests:list': [],
+  'maker:status': MAKER_NOT_READY,
+  'maker:list': []
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

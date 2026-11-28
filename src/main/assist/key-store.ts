@@ -4,7 +4,17 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { KeySetResult, KeyStatus } from '../../shared/model.ts'
 import { openForRead } from '../fs-read.ts'
-import type { AssistMessage, AssistReply, KeyStoreDeps } from '../ports.ts'
+import { isMakerAllowedModel } from '../maker/budget.ts'
+import type {
+  AssistMessage,
+  AssistReply,
+  KeyStoreDeps,
+  MakerFailReason,
+  MakerMessage,
+  MakerReply,
+  MakerTurn,
+  MakerUsage
+} from '../ports.ts'
 
 type FailReason = Extract<AssistReply, { status: 'failed' }>['why']
 
@@ -23,6 +33,16 @@ const ANSWER_TOKENS_AT_MOST = 4096
 const THINKING_TOKENS = 2048
 
 const FAIL_REASONS: readonly FailReason[] = ['no-key', 'key-rejected', 'declined', 'offline', 'limit-reached', 'error']
+
+// The Mod Maker (docs/plan/v0.4.0-mod-maker.md). Its token limit is sent as it is, with nothing added:
+// budget.ts reserves the cost of exactly this many output tokens before the call.
+const MAKER_TIMEOUT_MS = 180_000
+// Never raised: budget.ts reserves the cost of one request, and a retry would send a second paid one on it.
+const MAKER_RETRIES = 0
+const MAKER_TOKENS_AT_MOST = 16_384
+const MAKER_TURNS_AT_MOST = 10
+const MAKER_EFFORTS: readonly NonNullable<MakerMessage['effort']>[] = ['low', 'medium', 'high']
+const MAKER_FAIL_REASONS: readonly MakerFailReason[] = [...FAIL_REASONS, 'cut-off']
 
 function failed(why: FailReason): AssistReply {
   return { status: 'failed', why }
@@ -260,5 +280,168 @@ async function anthropicTransport(apiKey: string, message: AssistMessage): Promi
     return text === '' ? failed('error') : { status: 'text', text }
   } catch (error) {
     return failed(reasonFor(error))
+  }
+}
+
+function makerFailed(why: MakerFailReason, usage?: MakerUsage): MakerReply {
+  return usage === undefined ? { status: 'failed', why } : { status: 'failed', why, usage }
+}
+
+/** The message again, holding only the fields the contract names, or null when any of them is not as it must be. */
+function sendableMakerMessage(message: MakerMessage): MakerMessage | null {
+  if (typeof message !== 'object' || message === null) return null
+  const { model, system, messages, maxTokens, effort } = message
+  if (!isMakerAllowedModel(model) || typeof system !== 'string') return null
+  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > MAKER_TOKENS_AT_MOST) return null
+  if (effort !== undefined && !MAKER_EFFORTS.includes(effort)) return null
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAKER_TURNS_AT_MOST) return null
+  const turns: MakerTurn[] = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const turn: unknown = messages[i]
+    if (typeof turn !== 'object' || turn === null) return null
+    const { role, content } = turn as Partial<MakerTurn>
+    // The first turn is hers, and they take turns after it. The last is hers again, checked below.
+    if (role !== (i % 2 === 0 ? 'user' : 'assistant')) return null
+    if (typeof content !== 'string' || content === '') return null
+    turns.push({ role, content })
+  }
+  if (turns[turns.length - 1]!.role !== 'user') return null
+  return { model, system, messages: turns, maxTokens, effort: effort ?? 'medium' }
+}
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * The token counts as whole numbers, or undefined when a count cannot be trusted. A missing cache count
+ * is 0. A bad count is never turned into 0: with no usage the caller charges all it reserved.
+ */
+function makerUsage(
+  input: unknown,
+  output: unknown,
+  cacheCreation: unknown,
+  cacheRead: unknown
+): MakerUsage | undefined {
+  const usage = {
+    inputTokens: input,
+    outputTokens: output,
+    cacheCreationInputTokens: cacheCreation ?? 0,
+    cacheReadInputTokens: cacheRead ?? 0
+  }
+  return Object.values(usage).every(isTokenCount) ? (usage as MakerUsage) : undefined
+}
+
+function knownMakerUsage(usage: unknown): MakerUsage | undefined {
+  if (typeof usage !== 'object' || usage === null) return undefined
+  const u = usage as Record<string, unknown>
+  // Each count must be there: only what the API sends may be left out, and makerUsage has read that already.
+  if (u['cacheCreationInputTokens'] === undefined || u['cacheReadInputTokens'] === undefined) return undefined
+  return makerUsage(u['inputTokens'], u['outputTokens'], u['cacheCreationInputTokens'], u['cacheReadInputTokens'])
+}
+
+/** A reply built again from the fields the contract names, so nothing else a transport returns gets out. */
+function knownMakerReply(reply: MakerReply, key: string): MakerReply {
+  if (typeof reply !== 'object' || reply === null) return makerFailed('error')
+  const usage = knownMakerUsage(reply.usage)
+  if (reply.status === 'text') {
+    const usable = typeof reply.text === 'string' && reply.text !== '' && !reply.text.includes(key)
+    // Text with no usage it can trust is not handed on: there would be nothing to charge it by.
+    return usable && usage !== undefined ? { status: 'text', text: reply.text, usage } : makerFailed('error', usage)
+  }
+  const known = reply.status === 'failed' && MAKER_FAIL_REASONS.includes(reply.why)
+  return makerFailed(known ? reply.why : 'error', usage)
+}
+
+export async function generateWithKey(deps: KeyStoreDeps, message: MakerMessage): Promise<MakerReply> {
+  try {
+    const sendable = sendableMakerMessage(message)
+    if (sendable === null) return makerFailed('error')
+    // Decrypted for this one call and kept nowhere else.
+    const key = canEncrypt(deps) ? await readStoredKey(deps) : null
+    if (key === null) return makerFailed('no-key')
+    const transport = deps.makerTransport ?? anthropicMakerTransport
+    return knownMakerReply(await transport(key, sendable), key)
+  } catch {
+    return makerFailed('error')
+  }
+}
+
+/**
+ * The same reading of an error as reasonFor, but a request that timed out is 'error', not 'offline':
+ * it was sent, so it may have been billed, and 'offline' is kept for a request that got no answer at all.
+ */
+function makerReasonFor(error: unknown): MakerFailReason {
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return 'error'
+  return reasonFor(error)
+}
+
+/**
+ * The text of a finished reply, or null when its content is not a list of blocks, a block is not a
+ * plain object with a type that is a word, or a text block holds no text. Nothing is guessed: with
+ * one part that cannot be read, no part of the reply is an answer.
+ */
+function makerText(content: unknown): string | null {
+  if (!Array.isArray(content)) return null
+  let text = ''
+  for (let i = 0; i < content.length; i += 1) {
+    const block: unknown = content[i]
+    if (block === null || typeof block !== 'object' || Array.isArray(block)) return null
+    const { type, text: part } = block as { type?: unknown; text?: unknown }
+    if (typeof type !== 'string' || type === '') return null
+    if (type !== 'text') continue // thinking and the like are left out
+    if (typeof part !== 'string') return null
+    text += part
+  }
+  return text
+}
+
+/**
+ * The Mod Maker's default transport: one Messages request, never streamed and never sent again, with
+ * the turns it was given. Once the token counts are read they are reported whatever happens after.
+ */
+async function anthropicMakerTransport(apiKey: string, message: MakerMessage): Promise<MakerReply> {
+  let answered = false
+  let usage: MakerUsage | undefined
+  try {
+    const client = new Anthropic({
+      apiKey,
+      baseURL: API_URL,
+      fetch: guardedFetch(apiKey),
+      timeout: MAKER_TIMEOUT_MS,
+      maxRetries: MAKER_RETRIES,
+      logLevel: 'off',
+      openTelemetry: false
+    })
+    const reply = await client.messages.create({
+      model: message.model,
+      max_tokens: Math.min(message.maxTokens, MAKER_TOKENS_AT_MOST), // nothing added: see MAKER_TOKENS_AT_MOST
+      output_config: { effort: message.effort ?? 'medium' },
+      system: message.system,
+      messages: message.messages.map(({ role, content }) => ({ role, content }))
+    })
+    answered = true
+    const counts = reply.usage
+    usage = makerUsage(
+      counts?.input_tokens,
+      counts?.output_tokens,
+      counts?.cache_creation_input_tokens,
+      counts?.cache_read_input_tokens
+    )
+    // Code that stops part way is never handed on as an answer. The tokens it used are still reported.
+    if (reply.stop_reason === 'max_tokens' || reply.stop_reason === 'model_context_window_exceeded') {
+      return makerFailed('cut-off', usage)
+    }
+    if (reply.stop_reason === 'refusal') return makerFailed('declined', usage)
+    // Only an answer the model itself ended is whole. Any other stop is not one this request can have.
+    if (reply.stop_reason !== 'end_turn') return makerFailed('error', usage)
+    const whole = makerText(reply.content)
+    if (whole === null) return makerFailed('error', usage)
+    const text = whole.trim()
+    if (text === '' || text.includes(apiKey) || usage === undefined) return makerFailed('error', usage)
+    return { status: 'text', text, usage }
+  } catch (error) {
+    // An answer came back, so the request was billed: what went wrong after that is a plain error.
+    return answered ? makerFailed('error', usage) : makerFailed(makerReasonFor(error))
   }
 }

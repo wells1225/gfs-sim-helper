@@ -632,3 +632,97 @@ export type ModFolderState =
 export type ModRequestSent =
   | { kind: 'sent'; request: ModRequest }
   | { kind: 'refused'; why: 'no-folder' | 'too-long' | 'empty' | 'error' }
+
+// ── In-App AI Mod Maker (v0.4.0, docs/plan/v0.4.0-mod-maker.md)
+export type MakerModKind = 'script' | 'tuning' | 'mixed'
+
+export type MakerFileKind = 'ts4script' | 'package'
+
+export type MakerProjectStatus = 'draft' | 'ready' | 'installed' | 'needs-fix' | 'failed'
+
+export interface MakerBudgetSummary {
+  monthKey: string // UTC YYYY-MM
+  monthlyCapCents: number // 10_000 ($100.00)
+  monthlySpentCents: number // conservative integer cents, rounded up
+  monthlyRemainingCents: number
+  perModCapCents: number // 400 ($4.00)
+  monthlyCapReached: boolean
+  damaged: boolean // fail-closed: unreadable/corrupt budget file blocks spend
+}
+
+export interface MakerModFileSpec {
+  name: string // filename inside Mods/<single-folder>/
+  kind: MakerFileKind
+  bytes: number
+  sha256: Sha256
+}
+
+export interface MakerProject {
+  id: string // m-yyyymmdd-hhmmss-xxxx
+  createdAt: IsoTime
+  updatedAt: IsoTime
+  title: string
+  prompt: string // redacted plain-English description
+  summary: string // plain-English explanation of what the mod does
+  kind: MakerModKind
+  version: number // 1 for initial build, incremented per Fix this mod patch
+  status: MakerProjectStatus
+  hasScript: boolean
+  spentCents: number
+  perModCapReached: boolean
+  installedFolder: string | null // single folder name inside Mods/ (depth 1)
+  installedGroupId: string | null // maker:<projectId>
+  lastEntryId: string | null // journal entry id for History / Undo
+  files: MakerModFileSpec[]
+  lastError: string | null
+}
+
+export type MakerAskTylerReason =
+  | 'needs-3d-or-cas'
+  | 'monthly-cap-reached'
+  | 'per-mod-cap-reached'
+  | 'no-key'
+  | 'encryption-unavailable'
+
+export type MakerEligibility =
+  | { kind: 'ok' }
+  | { kind: 'ask-tyler'; why: MakerAskTylerReason; message: string }
+
+export interface MakerStatus {
+  keyStatus: KeyStatus
+  budget: MakerBudgetSummary
+  canBuild: boolean
+}
+
+export interface MakerBuildPreview {
+  id: string
+  projectId: string // stable draft id so retrying a failed initial build stays under the same per-mod cap
+  text: string // redacted preview of what will be sent
+  eligibility: MakerEligibility
+  estimatedMaxCents: number
+}
+
+export type MakerBuildFailure =
+  | 'safety-blocked'
+  | 'invalid-output'
+  | 'cut-off'
+  | 'key-rejected'
+  | 'declined'
+  | 'offline'
+  | 'limit-reached'
+  | 'budget-damaged'
+  | 'error'
+
+export type MakerBuildResult =
+  | { status: 'ready'; project: MakerProject; budget: MakerBudgetSummary }
+  | { status: 'ask-tyler'; projectId: string | null; why: MakerAskTylerReason; message: string; budget: MakerBudgetSummary }
+  | { status: 'failed'; projectId: string | null; why: MakerBuildFailure; detail: string; budget: MakerBudgetSummary }
+
+export interface MakerFixPreview {
+  id: string
+  projectId: string
+  logFile: string
+  text: string // redacted traceback + mod context that will be sent
+  eligibility: MakerEligibility
+  estimatedMaxCents: number
+}

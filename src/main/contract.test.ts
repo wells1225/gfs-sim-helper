@@ -24,6 +24,12 @@ import type {
   GateRefusal,
   JournalOrigin,
   KeySetResult,
+  MakerBudgetSummary,
+  MakerBuildPreview,
+  MakerBuildResult,
+  MakerFixPreview,
+  MakerProject,
+  MakerStatus,
   ModFolderState,
   ModRequest,
   ModRequestSent,
@@ -47,7 +53,8 @@ import { fixHandlers } from './fixes/handlers.ts'
 import type { IpcMainInvokeEvent } from 'electron'
 import { CHANGING_CHANNELS, collectHandlers, registerIpc, sanitizeIpcError } from './ipc.ts'
 import type { Host } from './locate/host.ts'
-import type { ActionPlan, AssistReply, KeyStore, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
+import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
+import { makerHandlers } from './maker/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
 import { modFolderRoot } from './requests/mod-folder.ts'
@@ -132,7 +139,8 @@ describe('contract', () => {
       shareHandlers(ctx),
       saveCopiesHandlers(ctx),
       patchGuardHandlers(ctx),
-      requestsHandlers(ctx)
+      requestsHandlers(ctx),
+      makerHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -540,7 +548,10 @@ describe('auto-update contract (PR 13)', () => {
         'patchguard:clear-holding',
         'requests:pick-folder',
         'requests:send',
-        'requests:install'
+        'requests:install',
+        'maker:build',
+        'maker:install',
+        'maker:fix'
       ])
     })
 
@@ -1970,5 +1981,130 @@ describe('backup summary and prune contract (PR 23)', () => {
     expect(ctx.busy()).toBe(true)
     await pruneCall.catch(() => {})
     expect(ctx.busy()).toBe(false)
+  })
+})
+
+describe('v0.4.0 contract: In-App AI Mod Maker', () => {
+  it('registers every maker:* channel in INVOKE_CHANNELS order and marks changing channels', () => {
+    const channels: (keyof IpcInvoke)[] = [
+      'maker:status',
+      'maker:list',
+      'maker:preview',
+      'maker:build',
+      'maker:install',
+      'maker:fix-preview',
+      'maker:fix'
+    ]
+    const ctx = createContext({
+      host: makeFakeHost(),
+      paths: appPaths({
+        localAppData: '/fake/LocalAppData',
+        appData: '/fake/Roaming',
+        desktopDir: '/fake/Desktop',
+        env: {}
+      }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (text) => Buffer.from(text, 'utf8'),
+        decryptString: (data) => Buffer.from(data).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+
+    expect(Object.keys(makerHandlers(ctx)).sort()).toEqual([...channels].sort())
+    expect(INVOKE_CHANNELS.filter((c) => c.startsWith('maker:'))).toEqual(channels)
+    expect([
+      CHANGING_CHANNELS['maker:status'],
+      CHANGING_CHANNELS['maker:list'],
+      CHANGING_CHANNELS['maker:preview'],
+      CHANGING_CHANNELS['maker:build'],
+      CHANGING_CHANNELS['maker:install'],
+      CHANGING_CHANNELS['maker:fix-preview'],
+      CHANGING_CHANNELS['maker:fix']
+    ]).toEqual([false, false, false, true, true, false, true])
+  })
+
+  it('types every v0.4.0 Mod Maker contract shape and wires KeyStore.generate', async () => {
+    const budget: MakerBudgetSummary = {
+      monthKey: '2026-11',
+      monthlyCapCents: 10_000,
+      monthlySpentCents: 150,
+      monthlyRemainingCents: 9_850,
+      perModCapCents: 400,
+      monthlyCapReached: false,
+      damaged: false
+    }
+    const status: MakerStatus = { keyStatus: 'set', budget, canBuild: true }
+    const preview: MakerBuildPreview = {
+      id: 'p1',
+      projectId: 'm-20261128-120000-ab12',
+      text: 'Make homework faster',
+      eligibility: { kind: 'ok' },
+      estimatedMaxCents: 45
+    }
+    const project: MakerProject = {
+      id: 'm-20261128-120000-ab12',
+      createdAt: '2026-11-28T12:00:00.000Z',
+      updatedAt: '2026-11-28T12:00:00.000Z',
+      title: 'Faster Homework',
+      prompt: 'Make homework twice as fast',
+      summary: 'Speeds up child and teen homework.',
+      kind: 'tuning',
+      version: 1,
+      status: 'ready',
+      hasScript: false,
+      spentCents: 12,
+      perModCapReached: false,
+      installedFolder: null,
+      installedGroupId: null,
+      lastEntryId: null,
+      files: [{ name: 'faster_homework.package', kind: 'package', bytes: 512, sha256: 'a'.repeat(64) }],
+      lastError: null
+    }
+    const results: MakerBuildResult[] = [
+      { status: 'ready', project, budget },
+      { status: 'ask-tyler', projectId: project.id, why: 'monthly-cap-reached', message: 'Monthly limit reached.', budget },
+      { status: 'failed', projectId: project.id, why: 'safety-blocked', detail: 'Blocked unsafe Python import.', budget }
+    ]
+    const fixPreview: MakerFixPreview = {
+      id: 'fp1',
+      projectId: project.id,
+      logFile: 'lastException.txt',
+      text: 'Traceback...',
+      eligibility: { kind: 'ok' },
+      estimatedMaxCents: 35
+    }
+    const msg: MakerMessage = {
+      model: 'claude-sonnet-5-5',
+      system: 'Build a safe Sims 4 mod.',
+      messages: [{ role: 'user', content: 'Faster homework' }],
+      maxTokens: 4096
+    }
+
+    const ctx = createContext({
+      host: makeFakeHost(),
+      paths: appPaths({
+        localAppData: '/fake/LocalAppData',
+        appData: '/fake/Roaming',
+        desktopDir: '/fake/Desktop',
+        env: {}
+      }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (text) => Buffer.from(text, 'utf8'),
+        decryptString: (data) => Buffer.from(data).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+    const reply: MakerReply = await ctx.keyStore.generate(msg)
+    expect(reply).toEqual({ status: 'failed', why: 'no-key' })
+    expect([status.canBuild, preview.estimatedMaxCents, results.length, fixPreview.projectId]).toEqual([
+      true,
+      45,
+      3,
+      project.id
+    ])
   })
 })

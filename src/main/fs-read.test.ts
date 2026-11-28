@@ -17,7 +17,8 @@ describe('fs-read', () => {
       const reader = await openForRead(file)
       try {
         expect(reader.size).toBe(content.byteLength)
-        expect(Object.keys(reader).sort()).toEqual(['close', 'read', 'size'])
+        expect(Object.keys(reader).sort()).toEqual(['close', 'identity', 'read', 'size'])
+        expect(reader.identity?.isFile).toBe(true)
         expect('write' in reader).toBe(false)
         expect('truncate' in reader).toBe(false)
 

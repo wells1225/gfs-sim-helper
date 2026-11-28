@@ -21,6 +21,7 @@ export type Route =
   | { screen: 'save-copies' }
   | { screen: 'ask-tyler' }
   | { screen: 'ask-tyler-setup' }
+  | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
 
 export interface NavContextValue {
   route: Route
