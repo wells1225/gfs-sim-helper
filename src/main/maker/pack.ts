@@ -504,7 +504,11 @@ function resolveTuningType(spec: TuningResourceSpec, root: ParsedTuningRoot): { 
   return { ok: false, detail: `Tuning file ${spec.path} is missing a resourceType or root i attribute` }
 }
 
-function resolveTuningInstance(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; instance: bigint } | { ok: false; detail: string } {
+function resolveTuningInstance(
+  spec: TuningResourceSpec,
+  root: ParsedTuningRoot,
+  typeId: number
+): { ok: true; instance: bigint } | { ok: false; detail: string } {
   if (spec.instance !== undefined) {
     if (!isUint64(spec.instance)) {
       return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
@@ -521,7 +525,8 @@ function resolveTuningInstance(spec: TuningResourceSpec, root: ParsedTuningRoot)
   }
 
   const hashSource = root.n !== undefined && root.n.trim() !== '' ? root.n.trim() : spec.path
-  return { ok: true, instance: fnv64HighBit(hashSource) }
+  const instance = typeId === TUNING_TYPE_IDS.trait ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
+  return { ok: true, instance }
 }
 
 /** Validates tuning XML files and packs tuning + optional STBL resources into a DBPF 2.1 .package binary. */
@@ -580,7 +585,7 @@ export function packTuningPackage(input: {
         return { ok: false, why: 'pack-error', detail: typeResult.detail }
       }
 
-      const instanceResult = resolveTuningInstance(spec, root)
+      const instanceResult = resolveTuningInstance(spec, root, typeResult.type)
       if (!instanceResult.ok) {
         return { ok: false, why: 'pack-error', detail: instanceResult.detail }
       }

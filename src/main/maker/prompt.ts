@@ -6,6 +6,7 @@
 
 import type { MakerModKind } from '../../shared/model.ts'
 import { cleanFreeText, framePath, insideMods, safeSlice, wellFormed } from '../assist/index.ts'
+import { TUNING_TYPE_IDS } from './pack.ts'
 import { validateArchiveEntryPath, type PythonFileInput } from './safety-validator.ts'
 
 // ── Redaction
@@ -228,7 +229,7 @@ const XML_RULES = [
   '- The root element is <I>, <M> or <C>, as Sims 4 tuning uses them, with the usual n, s, i, m and c attributes.',
   '- No <!DOCTYPE, no <!ENTITY or other declarations, no CDATA sections, no xmlns attributes, no colons in tag or attribute names, no XInclude, no SYSTEM or PUBLIC references.',
   '- Only the entities &amp; &lt; &gt; &quot; &apos; and numeric ones. No control characters and no no-break spaces inside tags.',
-  '- Give every tuning a unique n name that starts with sims_helper_<slug>. The helper app works out the ids from those names. Strings shown in game go in stblStrings, and their keyName starts with sims_helper_<slug>_.'
+  `- Give every tuning a unique n name that starts with sims_helper_<slug>. The helper app works out the ids from those names. Valid resourceType / i values: ${Object.keys(TUNING_TYPE_IDS).join(', ')}. Strings shown in game go in stblStrings, and their keyName starts with sims_helper_<slug>_.`
 ]
 
 const SCOPE_RULES = [

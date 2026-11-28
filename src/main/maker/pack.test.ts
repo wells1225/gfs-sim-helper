@@ -353,10 +353,14 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
     }
   })
 
-  it('stores raw (0x0000) when compress=false and auto-hashes missing s attribute via fnv64HighBit', () => {
-    const xmlNoS = '<I c="Trait" i="trait" n="SimsHelper_BookwormPlus" />'
+  it('stores raw (0x0000) when compress=false and auto-hashes missing s attribute (32-bit for trait, 64-bit for other tunings)', () => {
+    const traitNoS = '<I c="Trait" i="trait" n="SimsHelper_BookwormPlus" />'
+    const buffNoS = '<I c="Buff" i="buff" n="SimsHelper_CozyBuff" />'
     const packed = packTuningPackage({
-      tuningFiles: [{ path: 'bookworm.xml', xml: xmlNoS }],
+      tuningFiles: [
+        { path: 'bookworm.xml', xml: traitNoS },
+        { path: 'cozy_buff.xml', xml: buffNoS }
+      ],
       compress: false
     })
     expect(packed.ok).toBe(true)
@@ -364,12 +368,18 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
 
     const view = new DataView(packed.bytes.buffer, packed.bytes.byteOffset, packed.bytes.byteLength)
     const indexOffset = Number(view.getBigUint64(64, true))
-    const entryPos = indexOffset + 4
-    expect(view.getUint32(entryPos, true)).toBe(TUNING_TYPE_IDS.trait)
-    const instHigh = BigInt(view.getUint32(entryPos + 8, true))
-    const instLow = BigInt(view.getUint32(entryPos + 12, true))
-    expect((instHigh << 32n) | instLow).toBe(fnv64HighBit('SimsHelper_BookwormPlus'))
-    expect(view.getUint16(entryPos + 28, true)).toBe(0x0000)
+
+    const traitEntry = indexOffset + 4
+    expect(view.getUint32(traitEntry, true)).toBe(TUNING_TYPE_IDS.trait)
+    const traitInst = (BigInt(view.getUint32(traitEntry + 8, true)) << 32n) | BigInt(view.getUint32(traitEntry + 12, true))
+    expect(traitInst).toBe(BigInt(fnv32HighBit('SimsHelper_BookwormPlus')))
+    expect(view.getUint16(traitEntry + 28, true)).toBe(0x0000)
+
+    const buffEntry = traitEntry + 32
+    expect(view.getUint32(buffEntry, true)).toBe(TUNING_TYPE_IDS.buff)
+    const buffInst = (BigInt(view.getUint32(buffEntry + 8, true)) << 32n) | BigInt(view.getUint32(buffEntry + 12, true))
+    expect(buffInst).toBe(fnv64HighBit('SimsHelper_CozyBuff'))
+    expect(view.getUint16(buffEntry + 28, true)).toBe(0x0000)
   })
 
   it('passes buildInventory() and runRules() with zero broken-package, wrong-game-package, or script-too-deep findings', async () => {
