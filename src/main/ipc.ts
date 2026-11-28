@@ -3,6 +3,7 @@ import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts
 import { assistHandlers } from './assist/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
+import { makerHandlers } from './maker/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import type { AppContext } from './ports.ts'
 import { requestsHandlers } from './requests/handlers.ts'
@@ -24,7 +25,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     shareHandlers(ctx),
     saveCopiesHandlers(ctx),
     patchGuardHandlers(ctx),
-    requestsHandlers(ctx)
+    requestsHandlers(ctx),
+    makerHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -121,7 +123,14 @@ export const CHANGING_CHANNELS = {
   'requests:pick-folder': true,
   'requests:send': true,
   'requests:list': false,
-  'requests:install': true
+  'requests:install': true,
+  'maker:status': false,
+  'maker:list': false,
+  'maker:preview': false,
+  'maker:build': true,
+  'maker:install': true,
+  'maker:fix-preview': false,
+  'maker:fix': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

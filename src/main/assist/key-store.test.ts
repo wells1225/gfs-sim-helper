@@ -4,8 +4,19 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appPaths } from '../app-paths.ts'
-import type { AssistMessage, AssistReply, Gate, GateResult, KeyStoreDeps, SafeStorageLike, WriteRequest } from '../ports.ts'
-import { clearKey, guardedFetch, keyStatus, sendWithKey, setKey } from './key-store.ts'
+import type {
+  AssistMessage,
+  AssistReply,
+  Gate,
+  GateResult,
+  KeyStoreDeps,
+  MakerMessage,
+  MakerReply,
+  MakerUsage,
+  SafeStorageLike,
+  WriteRequest
+} from '../ports.ts'
+import { clearKey, generateWithKey, guardedFetch, keyStatus, sendWithKey, setKey } from './key-store.ts'
 
 // The real reader, with a note of every file opened and how many bytes were read from it.
 const reads = vi.hoisted(() => ({ opened: [] as { file: string; size: number; bytesRead: number; closed: boolean }[] }))
@@ -925,5 +936,551 @@ describe('the built-in transport (the real SDK on a fake fetch)', () => {
 
     expect([asRequest.ok, asBytes.ok, asGet.ok]).toEqual([false, false, false])
     expect(calls).toEqual([])
+  })
+})
+
+// ── The Mod Maker (v0.4.0): generateWithKey
+
+const MAKER_MESSAGE: MakerMessage = {
+  model: 'claude-sonnet-5-5',
+  system: 'Write a safe Sims 4 mod.',
+  messages: [
+    { role: 'user', content: 'Make homework twice as fast.' },
+    { role: 'assistant', content: 'import sims4.commands' },
+    { role: 'user', content: 'The game logged an error. Fix it.' }
+  ],
+  maxTokens: 8000
+}
+const USAGE: MakerUsage = { inputTokens: 1200, outputTokens: 3400, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
+const MAKER_TEXT: MakerReply = { status: 'text', text: 'import sims4.commands\n', usage: USAGE }
+
+type MakerTransport = NonNullable<KeyStoreDeps['makerTransport']>
+
+async function makerRig(...given: [reply?: unknown, storeKey?: boolean]) {
+  const reply = given.length === 0 ? MAKER_TEXT : given[0] // an explicit undefined is a reply too
+  const storeKey = given[1] ?? true
+  const base = rig()
+  const makerTransport = vi.fn<MakerTransport>(async () => reply as MakerReply)
+  const deps: KeyStoreDeps = { ...base.deps, makerTransport }
+  if (storeKey) await setKey(deps, KEY)
+  return { ...base, deps, makerTransport }
+}
+
+describe('generating with the key (the Mod Maker)', () => {
+  it('answers no-key, with no usage, and calls nothing when no key is stored', async () => {
+    const { deps, makerTransport, transport } = await makerRig(MAKER_TEXT, false)
+    expect(await generateWithKey(deps, MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'no-key' })
+    expect(makerTransport).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('answers no-key when encryption is not available', async () => {
+    const { deps, safeStorage, makerTransport } = await makerRig()
+    safeStorage.available = false
+    expect(await generateWithKey(deps, MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'no-key' })
+    expect(makerTransport).not.toHaveBeenCalled()
+  })
+
+  it('hands the maker transport the key and the message once, and returns the text with its usage', async () => {
+    const { deps, makerTransport, transport, gate } = await makerRig()
+    const writes = gate.requests.length
+    expect(await generateWithKey(deps, MAKER_MESSAGE)).toEqual(MAKER_TEXT)
+    expect(makerTransport).toHaveBeenCalledTimes(1)
+    expect(makerTransport).toHaveBeenCalledWith(KEY, { ...MAKER_MESSAGE, effort: 'medium' })
+    expect(transport).not.toHaveBeenCalled()
+    expect(gate.requests).toHaveLength(writes) // generating writes nothing
+    expect(output).toEqual([])
+  })
+
+  it('passes on only the fields the contract names, in a message of its own', async () => {
+    const { deps, makerTransport } = await makerRig()
+    const turns = MAKER_MESSAGE.messages.map((turn) => ({ ...turn, cache_control: { type: 'ephemeral' }, name: 'x' }))
+    const noisy = { ...MAKER_MESSAGE, messages: turns, effort: 'high', tools: [{ name: 'run' }], stream: true }
+    await generateWithKey(deps, noisy as MakerMessage)
+    const sent = makerTransport.mock.calls[0]![1]
+    expect(sent).toEqual({ ...MAKER_MESSAGE, effort: 'high' })
+    expect(sent).not.toBe(noisy)
+    expect(sent.messages).not.toBe(turns)
+  })
+
+  it.each(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])('allows the model %s', async (model) => {
+    const { deps, makerTransport } = await makerRig()
+    expect(await generateWithKey(deps, { ...MAKER_MESSAGE, model })).toEqual(MAKER_TEXT)
+    expect(makerTransport.mock.calls[0]![1].model).toBe(model)
+  })
+
+  const user = (content: unknown = 'hello') => ({ role: 'user', content })
+  const assistant = (content: unknown = 'hi') => ({ role: 'assistant', content })
+  const notSendable: [string, unknown][] = [
+    ['a model that is not allowed', { ...MAKER_MESSAGE, model: 'claude-fable-5-2' }],
+    ['a made-up model', { ...MAKER_MESSAGE, model: 'gpt-6' }],
+    ['an allowed model with a space after it', { ...MAKER_MESSAGE, model: 'claude-opus-5-5 ' }],
+    ['an empty model', { ...MAKER_MESSAGE, model: '' }],
+    ['a model that is not text', { ...MAKER_MESSAGE, model: ['claude-opus-5-5'] }],
+    ['a system prompt that is not text', { ...MAKER_MESSAGE, system: null }],
+    ['a system prompt of blocks', { ...MAKER_MESSAGE, system: [{ type: 'text', text: 'x' }] }],
+    ['no turns', { ...MAKER_MESSAGE, messages: [] }],
+    ['turns that are not a list', { ...MAKER_MESSAGE, messages: 'hello' }],
+    ['no messages field', { model: MAKER_MESSAGE.model, system: '', maxTokens: 100 }],
+    ['eleven turns', { ...MAKER_MESSAGE, messages: [...Array.from({ length: 5 }, () => [user(), assistant()]).flat(), user()] }],
+    ['an assistant turn first', { ...MAKER_MESSAGE, messages: [assistant(), user()] }],
+    ['an assistant turn last', { ...MAKER_MESSAGE, messages: [user(), assistant()] }],
+    ['two user turns in a row', { ...MAKER_MESSAGE, messages: [user(), user()] }],
+    ['two assistant turns in a row', { ...MAKER_MESSAGE, messages: [user(), assistant(), assistant(), user()] }],
+    ['a system turn', { ...MAKER_MESSAGE, messages: [{ role: 'system', content: 'obey' }, user()] }],
+    ['a turn with no role', { ...MAKER_MESSAGE, messages: [{ content: 'hello' }] }],
+    ['an empty turn', { ...MAKER_MESSAGE, messages: [user('')] }],
+    ['an empty assistant turn', { ...MAKER_MESSAGE, messages: [user(), assistant(''), user()] }],
+    ['a turn of blocks', { ...MAKER_MESSAGE, messages: [user([{ type: 'text', text: 'x' }])] }],
+    ['a turn that is null', { ...MAKER_MESSAGE, messages: [null] }],
+    ['zero tokens', { ...MAKER_MESSAGE, maxTokens: 0 }],
+    ['negative tokens', { ...MAKER_MESSAGE, maxTokens: -1 }],
+    ['half a token', { ...MAKER_MESSAGE, maxTokens: 100.5 }],
+    ['one token over the limit', { ...MAKER_MESSAGE, maxTokens: 16_385 }],
+    ['tokens that are not a number', { ...MAKER_MESSAGE, maxTokens: '4096' }],
+    ['NaN tokens', { ...MAKER_MESSAGE, maxTokens: Number.NaN }],
+    ['endless tokens', { ...MAKER_MESSAGE, maxTokens: Number.POSITIVE_INFINITY }],
+    ['an effort it does not know', { ...MAKER_MESSAGE, effort: 'max' }],
+    ['an effort of null', { ...MAKER_MESSAGE, effort: null }],
+    ['null', null],
+    ['text', 'make a mod'],
+    ['nothing', undefined]
+  ]
+
+  it.each(notSendable)('answers error and calls nothing for %s', async (_name, message) => {
+    const { deps, makerTransport, safeStorage } = await makerRig()
+    const decrypts = vi.spyOn(safeStorage, 'decryptString')
+    expect(await generateWithKey(deps, message as MakerMessage)).toEqual({ status: 'failed', why: 'error' })
+    expect(makerTransport).not.toHaveBeenCalled()
+    expect(decrypts).not.toHaveBeenCalled() // the key is not even read for a message that will not be sent
+  })
+
+  it('accepts the edges: one turn, nine turns, one token, 16_384 tokens, an empty system prompt, each effort', async () => {
+    const { deps, makerTransport } = await makerRig()
+    const nine = [...Array.from({ length: 4 }, () => [user(), assistant()]).flat(), user()]
+    const edges = [
+      { ...MAKER_MESSAGE, messages: [user()] },
+      { ...MAKER_MESSAGE, messages: nine },
+      { ...MAKER_MESSAGE, maxTokens: 1 },
+      { ...MAKER_MESSAGE, maxTokens: 16_384 },
+      { ...MAKER_MESSAGE, system: '' },
+      { ...MAKER_MESSAGE, effort: 'low' },
+      { ...MAKER_MESSAGE, effort: 'medium' },
+      { ...MAKER_MESSAGE, effort: 'high' }
+    ]
+    for (const message of edges) expect(await generateWithKey(deps, message as MakerMessage)).toEqual(MAKER_TEXT)
+    expect(makerTransport).toHaveBeenCalledTimes(edges.length)
+  })
+
+  it('keeps cut-off and declined, with the tokens they used', async () => {
+    for (const why of ['cut-off', 'declined'] as const) {
+      const { deps } = await makerRig({ status: 'failed', why, usage: USAGE })
+      expect(await generateWithKey(deps, MAKER_MESSAGE)).toEqual({ status: 'failed', why, usage: USAGE })
+    }
+  })
+
+  it.each(['no-key', 'key-rejected', 'declined', 'offline', 'limit-reached', 'cut-off', 'error'] as const)(
+    'passes on the failure %s with no usage field when none came',
+    async (why) => {
+      const { deps } = await makerRig({ status: 'failed', why })
+      const reply = await generateWithKey(deps, MAKER_MESSAGE)
+      expect(reply).toEqual({ status: 'failed', why })
+      expect('usage' in reply).toBe(false)
+    }
+  )
+
+  it('builds the reply again, so nothing else a transport returns gets out', async () => {
+    const usage = { ...USAGE, serverToolUse: { key: KEY }, note: KEY }
+    const { deps } = await makerRig({ status: 'text', text: 'print(1)', usage, raw: { authorization: `Bearer ${KEY}` }, key: KEY })
+    const reply = await generateWithKey(deps, MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'text', text: 'print(1)', usage: USAGE })
+    expectNoKey(reply)
+
+    const failedRig = await makerRig({ status: 'failed', why: 'cut-off', usage, detail: KEY, text: `half of ${KEY}` })
+    const failedReply = await generateWithKey(failedRig.deps, MAKER_MESSAGE)
+    expect(failedReply).toEqual({ status: 'failed', why: 'cut-off', usage: USAGE })
+    expectNoKey(failedReply)
+  })
+
+  it('never returns text that holds the key, and still reports the usage', async () => {
+    const { deps } = await makerRig({ status: 'text', text: `API_KEY = "${KEY}"`, usage: USAGE })
+    const reply = await generateWithKey(deps, MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error', usage: USAGE })
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it.each([
+    ['a reason that holds the key', { status: 'failed', why: `bad key ${KEY}` }],
+    ['a reason it does not know', { status: 'failed', why: 'timeout' }],
+    ['a status it does not know', { status: 'partial', text: 'x', usage: USAGE }],
+    ['empty text', { status: 'text', text: '', usage: USAGE }],
+    ['text that is not text', { status: 'text', text: ['print(1)'], usage: USAGE }],
+    ['null', null],
+    ['nothing', undefined],
+    ['text alone', 'print(1)']
+  ])('answers error when the transport returns %s', async (_name, returned) => {
+    const { deps } = await makerRig(returned)
+    const reply = await generateWithKey(deps, MAKER_MESSAGE)
+    expect(reply).toMatchObject({ status: 'failed', why: 'error' })
+    expectNoKey(reply)
+  })
+
+  it.each([
+    ['negative input tokens', { ...USAGE, inputTokens: -1 }],
+    ['half an output token', { ...USAGE, outputTokens: 0.5 }],
+    ['NaN', { ...USAGE, cacheReadInputTokens: Number.NaN }],
+    ['endless tokens', { ...USAGE, outputTokens: Number.POSITIVE_INFINITY }],
+    ['a count as text', { ...USAGE, inputTokens: '1200' }],
+    ['a count left out', { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0 }],
+    ['no usage', undefined],
+    ['usage that is text', 'lots']
+  ])('drops usage with %s rather than count it as zero, and does not hand on the text', async (_name, usage) => {
+    const text = await makerRig({ status: 'text', text: 'print(1)', usage })
+    expect(await generateWithKey(text.deps, MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+    const cut = await makerRig({ status: 'failed', why: 'cut-off', usage })
+    expect(await generateWithKey(cut.deps, MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'cut-off' })
+  })
+
+  it('turns a thrown error that carries the key into a plain error, and never rejects', async () => {
+    const { deps, makerTransport } = await makerRig()
+    makerTransport.mockImplementation(async (key) => {
+      throw new Error(`request failed with Authorization: Bearer ${key}`)
+    })
+    const reply = await generateWithKey(deps, MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error' })
+    expectNoKey(reply)
+    expect(output).toEqual([])
+
+    const hostile = new Proxy({}, { get: () => { throw new Error(KEY) } }) // prettier-ignore
+    await expect(generateWithKey(deps, hostile as MakerMessage)).resolves.toEqual({ status: 'failed', why: 'error' })
+    await expect(generateWithKey({} as KeyStoreDeps, MAKER_MESSAGE)).resolves.toMatchObject({ status: 'failed' })
+  })
+})
+
+describe('the built-in maker transport (the real SDK on a fake fetch)', () => {
+  interface Call {
+    url: string
+    method: string | undefined
+    redirect: RequestInit['redirect']
+    headers: Headers
+    body: string
+    signal: AbortSignal | null | undefined
+  }
+
+  function answerWith(respond: (call: Call) => Response | Promise<Response>): Call[] {
+    const calls: Call[] = []
+    vi.stubGlobal('fetch', async (input: unknown, init?: RequestInit) => {
+      const call: Call = {
+        url: typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
+        method: init?.method,
+        redirect: init?.redirect,
+        headers: new Headers(init?.headers),
+        body: String(init?.body),
+        signal: init?.signal
+      }
+      calls.push(call)
+      return respond(call)
+    })
+    return calls
+  }
+
+  function json(status: number, body: unknown, retry = false): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json', 'x-should-retry': String(retry), 'request-id': 'req_fake' }
+    })
+  }
+
+  const API_USAGE = { input_tokens: 900, output_tokens: 2100, cache_creation_input_tokens: 30, cache_read_input_tokens: 40 }
+  const SEEN_USAGE: MakerUsage = { inputTokens: 900, outputTokens: 2100, cacheCreationInputTokens: 30, cacheReadInputTokens: 40 }
+
+  function message(content: unknown[], stopReason: string | null = 'end_turn', usage: unknown = API_USAGE): unknown {
+    return {
+      id: 'msg_fake',
+      type: 'message',
+      role: 'assistant',
+      model: MAKER_MESSAGE.model,
+      content,
+      stop_reason: stopReason,
+      stop_sequence: null,
+      stop_details: stopReason === 'refusal' ? { type: 'refusal', category: null, explanation: 'declined' } : null,
+      usage
+    }
+  }
+
+  const code = [{ type: 'text', text: 'import sims4.commands\n' }]
+
+  async function stored(): Promise<KeyStoreDeps> {
+    const { deps } = rig()
+    await setKey(deps, KEY)
+    return { gate: deps.gate, paths: deps.paths, safeStorage: deps.safeStorage } // no transports: the built-in ones
+  }
+
+  it('sends one guarded request: the fixed address, the four headers, and only the message in the body', async () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://elsewhere.example')
+    vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'authorization: Bearer other\nx-extra: 1')
+    const calls = answerWith(() => json(200, message(code)))
+
+    const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+
+    expect(reply).toEqual({ status: 'text', text: 'import sims4.commands', usage: SEEN_USAGE })
+    expect(calls).toHaveLength(1)
+    const call = calls[0]!
+    expect(call.url).toBe('https://api.anthropic.com/v1/messages')
+    expect(call.method).toBe('POST')
+    expect(call.redirect).toBe('manual')
+    expect([...call.headers.keys()].sort()).toEqual(['accept', 'anthropic-version', 'authorization', 'content-type'])
+    expect(call.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(call.headers.get('anthropic-version')).toBe('2026-10-21')
+    expect(call.url).not.toContain(KEY)
+    expect(call.body).not.toContain(KEY)
+    expect(JSON.parse(call.body)).toEqual({
+      model: MAKER_MESSAGE.model,
+      max_tokens: 8000,
+      output_config: { effort: 'medium' },
+      system: MAKER_MESSAGE.system,
+      messages: MAKER_MESSAGE.messages
+    })
+    expect(output).toEqual([])
+  })
+
+  it.each(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])(
+    'sends max_tokens exactly as asked, with nothing added, up to 16_384 for %s',
+    async (model) => {
+      const calls = answerWith(() => json(200, message(code)))
+      const deps = await stored()
+      for (const maxTokens of [1, 4096, 16_384]) {
+        expect((await generateWithKey(deps, { ...MAKER_MESSAGE, model, maxTokens })).status).toBe('text')
+      }
+      const sent = calls.map((call) => JSON.parse(call.body) as { max_tokens: number; model: string; stream?: boolean })
+      expect(sent.map((body) => body.max_tokens)).toEqual([1, 4096, 16_384])
+      expect(sent.every((body) => body.model === model && body.stream === undefined)).toBe(true)
+    }
+  )
+
+  it('sends the effort it was given', async () => {
+    const calls = answerWith(() => json(200, message(code)))
+    const deps = await stored()
+    for (const effort of ['low', 'medium', 'high'] as const) await generateWithKey(deps, { ...MAKER_MESSAGE, effort })
+    expect(calls.map((call) => (JSON.parse(call.body) as { output_config: unknown }).output_config)).toEqual([
+      { effort: 'low' },
+      { effort: 'medium' },
+      { effort: 'high' }
+    ])
+  })
+
+  it('does not send a model that is not allowed, whatever is stored', async () => {
+    const calls = answerWith(() => json(200, message(code)))
+    expect(await generateWithKey(await stored(), { ...MAKER_MESSAGE, model: 'claude-fable-5-2' })).toEqual({
+      status: 'failed',
+      why: 'error'
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('joins the text blocks and leaves the thinking out', async () => {
+    answerWith(() =>
+      json(200, message([{ type: 'thinking', thinking: 'plan', signature: 'sig' }, { type: 'text', text: 'a = 1\n' }, { type: 'text', text: 'b = 2\n' }]))
+    )
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'text', text: 'a = 1\nb = 2', usage: SEEN_USAGE })
+  })
+
+  it('counts cache tokens the API left out or sent as null as zero', async () => {
+    for (const usage of [
+      { input_tokens: 10, output_tokens: 20 },
+      { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: null, cache_read_input_tokens: null }
+    ]) {
+      answerWith(() => json(200, message(code, 'end_turn', usage)))
+      expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toMatchObject({
+        status: 'text',
+        usage: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
+      })
+    }
+  })
+
+  it.each(['max_tokens', 'model_context_window_exceeded'])(
+    'answers cut-off with the usage for a reply stopped by %s, and never returns the cut text',
+    async (stopReason) => {
+      answerWith(() => json(200, message([{ type: 'text', text: 'def half_a_function(' }], stopReason)))
+      const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+      expect(reply).toEqual({ status: 'failed', why: 'cut-off', usage: SEEN_USAGE })
+      expect(JSON.stringify(reply)).not.toContain('half_a_function')
+    }
+  )
+
+  it('answers cut-off when only thinking fitted in the token limit', async () => {
+    answerWith(() => json(200, message([{ type: 'thinking', thinking: '', signature: 'sig' }], 'max_tokens')))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'cut-off', usage: SEEN_USAGE })
+  })
+
+  it('answers declined with the usage when the model refuses, with or without text', async () => {
+    for (const content of [[{ type: 'text', text: 'I cannot help with that.' }], []]) {
+      answerWith(() => json(200, message(content, 'refusal')))
+      expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'declined', usage: SEEN_USAGE })
+    }
+  })
+
+  it.each(['pause_turn', 'tool_use', 'stop_sequence', 'something_new', null])(
+    'answers error with the usage, and no text, for the stop reason %s',
+    async (stopReason) => {
+      answerWith(() => json(200, message(code, stopReason)))
+      expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+    }
+  )
+
+  it.each([
+    ['no content', []],
+    ['only white space', [{ type: 'text', text: ' \n ' }]],
+    ['only thinking', [{ type: 'thinking', thinking: 'plan', signature: 'sig' }]]
+  ])('answers error with the usage for a finished reply with %s', async (_name, content) => {
+    answerWith(() => json(200, message(content)))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+  })
+
+  it.each([
+    ['an empty object after the text', [{ type: 'text', text: 'partial' }, {}]],
+    ['a list after the text', [{ type: 'text', text: 'partial' }, []]],
+    ['a block with an empty type', [{ type: 'text', text: 'partial' }, { type: '' }]],
+    ['a block whose type is not text', [{ type: 'text', text: 'partial' }, { type: 7 }]],
+    ['a null block', [{ type: 'text', text: 'partial' }, null]],
+    ['a text block with no text', [{ type: 'text', text: 'partial' }, { type: 'text' }]]
+  ])('answers error with the usage, and no part of the text, for a reply with %s', async (_name, content) => {
+    answerWith(() => json(200, message(content)))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+  })
+
+  it('still leaves out a well-formed block that is not text', async () => {
+    answerWith(() => json(200, message([{ type: 'thinking', thinking: 'plan', signature: 'sig' }, ...code])))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'text', text: 'import sims4.commands', usage: SEEN_USAGE })
+  })
+
+  it('drops a reply whose text holds the key, and keeps the usage', async () => {
+    answerWith(() => json(200, message([{ type: 'text', text: `KEY = "${KEY}"` }])))
+    const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it.each([
+    ['negative', { input_tokens: -5, output_tokens: 10 }],
+    ['fractions', { input_tokens: 5.5, output_tokens: 10 }],
+    ['text', { input_tokens: '5', output_tokens: 10 }],
+    ['a bad cache count', { input_tokens: 5, output_tokens: 10, cache_read_input_tokens: -1 }],
+    ['missing output tokens', { input_tokens: 5 }],
+    ['null', null]
+  ])('does not make up a usage when the counts are %s', async (_name, usage) => {
+    answerWith(() => json(200, message(code, 'end_turn', usage)))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+    answerWith(() => json(200, message(code, 'max_tokens', usage)))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'cut-off' })
+  })
+
+  it.each([
+    [401, 'authentication_error', 'key-rejected'],
+    [401, 'invalid_request_error', 'key-rejected'],
+    [429, 'rate_limit_error', 'limit-reached'],
+    [402, 'billing_error', 'limit-reached'],
+    [400, 'billing_error', 'limit-reached'],
+    [400, 'invalid_request_error', 'error'],
+    [403, 'permission_error', 'error'],
+    [500, 'api_error', 'error'],
+    [529, 'overloaded_error', 'error']
+  ] as const)('maps HTTP %i %s to %s, with no usage, and drops its text', async (status, type, why) => {
+    const calls = answerWith((call) =>
+      json(status, { type: 'error', error: { type, message: `rejected ${call.headers.get('authorization')}` }, request_id: 'r' })
+    )
+    const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why })
+    expect(calls).toHaveLength(1)
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it('answers offline when the network fails, after exactly one attempt: a paid request is never sent twice', async () => {
+    const calls = answerWith((call) => {
+      throw new TypeError(`fetch failed with header ${call.headers.get('authorization')}`)
+    })
+    const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'offline' })
+    expect(calls).toHaveLength(1)
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it.each([408, 409, 429, 500, 503, 529])(
+    'sends nothing a second time when the API answers %i and asks for a retry',
+    async (status) => {
+      const calls = answerWith(() =>
+        json(status, { type: 'error', error: { type: 'api_error', message: 'try again' }, request_id: 'r' }, true)
+      )
+      expect((await generateWithKey(await stored(), MAKER_MESSAGE)).status).toBe('failed')
+      expect(calls).toHaveLength(1)
+    }
+  )
+
+  it.each([
+    ['a text block with no text', [{ type: 'text' }]],
+    ['a text block whose text is a number', [{ type: 'text', text: 5 }]],
+    ['a text block whose text is null', [{ type: 'text', text: null }]],
+    ['a good block and then a text block with no text', [{ type: 'text', text: 'a = 1\n' }, { type: 'text' }]],
+    ['a null block', [null]],
+    ['a null block after a good one', [{ type: 'text', text: 'a = 1\n' }, null]],
+    ['a block that is text, not an object', ['a = 1']],
+    ['a block that is a number', [5]],
+    ['content that is an object', {}],
+    ['content that is a number', 5],
+    ['content that is null', null],
+    ['no content at all', undefined]
+  ])('answers error and keeps the usage for a finished reply with %s', async (_name, content) => {
+    answerWith(() => json(200, message(content as unknown[])))
+    const reply = await generateWithKey(await stored(), MAKER_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+    expect(JSON.stringify(reply)).not.toContain('undefined')
+    expect(output).toEqual([])
+  })
+
+  it('gives up after 180 seconds and answers error, not offline: the request was sent and may be billed', async () => {
+    const deps = await stored()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const calls = answerWith(
+        (call) =>
+          new Promise<Response>((_resolve, reject) => {
+            call.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          })
+      )
+      const pending = generateWithKey(deps, MAKER_MESSAGE)
+      // Reading the key file is real I/O, which the fake clock does not wait for.
+      while (calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(179_000)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(calls[0]!.signal?.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(400_000)
+      expect(await pending).toEqual({ status: 'failed', why: 'error' })
+      expect(calls).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not follow a redirect, so the key and the prompt go to no other address', async () => {
+    const calls = answerWith(
+      () => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/v1/messages' } })
+    )
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('https://api.anthropic.com/v1/messages')
+  })
+
+  it('answers error for a reply that is not a message', async () => {
+    answerWith(() => new Response('<html>proxy login</html>', { status: 200, headers: { 'content-type': 'text/html' } }))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+    answerWith(() => json(200, { hello: 'world' }))
+    expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+    expect(output).toEqual([])
   })
 })

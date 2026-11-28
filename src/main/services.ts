@@ -10,7 +10,7 @@ import type {
   StartupRecovery,
   UpdateState
 } from '../shared/model.ts'
-import { clearKey, keyStatus, sendWithKey, setKey } from './assist/key-store.ts'
+import { clearKey, generateWithKey, keyStatus, sendWithKey, setKey } from './assist/key-store.ts'
 import { applyFix, clearCaches, disabledGroups, putBack, setAside } from './fixes/index.ts'
 import { buildInventory } from './inventory/index.ts'
 import type { Host } from './locate/host.ts'
@@ -344,7 +344,8 @@ export function createContext(input: CreateContextInput): AppContext {
     clear: () => clearKey(keyStoreDeps),
     send: (message) => sendWithKey(keyStoreDeps, message),
     // PR 14, unit D: becomes findWithKey(keyStoreDeps, message) from ./assist/key-store.ts
-    find: async () => ({ status: 'failed', why: 'no-key' })
+    find: async () => ({ status: 'failed', why: 'no-key' }),
+    generate: (message) => generateWithKey(keyStoreDeps, message)
   }
 
   const pickFolder = input.pickFolder ?? (async () => null)

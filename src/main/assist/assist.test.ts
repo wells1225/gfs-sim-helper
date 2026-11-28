@@ -64,6 +64,9 @@ function fakeKeyStore(reply: AssistReply = { status: 'text', text: 'My guess: Wi
     },
     async find() {
       throw new Error('find is not used in these tests')
+    },
+    async generate() {
+      throw new Error('generate is not used in these tests')
     }
   }
   return { store, sent }

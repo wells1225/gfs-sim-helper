@@ -207,6 +207,39 @@ export interface AssistFind {
 
 export type AssistFound = { status: 'text'; text: string; pages: string[] } | Extract<AssistReply, { status: 'failed' }>
 
+export interface MakerTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface MakerMessage {
+  model: string
+  system: string
+  messages: MakerTurn[]
+  maxTokens: number
+  effort?: 'low' | 'medium' | 'high'
+}
+
+export interface MakerUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheCreationInputTokens: number
+  cacheReadInputTokens: number
+}
+
+export type MakerFailReason =
+  | 'no-key'
+  | 'key-rejected'
+  | 'declined'
+  | 'offline'
+  | 'limit-reached'
+  | 'cut-off'
+  | 'error'
+
+export type MakerReply =
+  | { status: 'text'; text: string; usage: MakerUsage }
+  | { status: 'failed'; why: MakerFailReason; usage?: MakerUsage }
+
 export interface KeyStore {
   // PR 12, section 8
   status(): Promise<KeyStatus>
@@ -214,6 +247,7 @@ export interface KeyStore {
   clear(): Promise<KeyStatus>
   send(message: AssistMessage): Promise<AssistReply>
   find(message: AssistFind): Promise<AssistFound> // PR 14: one request with the web search tool; pages: the addresses the search returned
+  generate(message: MakerMessage): Promise<MakerReply> // v0.4.0: Mod Maker code generation with token usage and cut-off detection
 }
 
 export interface SafeStorageLike {
@@ -228,6 +262,7 @@ export interface KeyStoreDeps {
   safeStorage: SafeStorageLike
   transport?: (apiKey: string, message: AssistMessage) => Promise<AssistReply> // tests only; the default is in key-store.ts
   findTransport?: (apiKey: string, message: AssistFind) => Promise<AssistFound> // tests only, the same way
+  makerTransport?: (apiKey: string, message: MakerMessage) => Promise<MakerReply> // tests only, the same way
 }
 
 export interface ScanDeps {

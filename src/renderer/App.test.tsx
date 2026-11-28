@@ -6,6 +6,7 @@ import { sampleJournalEntry } from '../shared/testing/sample.ts'
 import { ApiProvider } from './api.tsx'
 import { App } from './App.tsx'
 import { FIXES_READY } from './fixes/feature.ts'
+import { MAKER_READY } from './maker/feature.ts'
 import { REQUESTS_READY } from './requests/feature.ts'
 import { SAVE_COPIES_READY } from './savecopies/feature.ts'
 import { SHARE_READY } from './share/feature.ts'
@@ -67,6 +68,7 @@ describe('App shell', () => {
     expect(screen.queryAllByRole('button', { name: 'History' })).toHaveLength(FIXES_READY ? 1 : 0)
     expect(screen.queryAllByRole('button', { name: 'Share saves' })).toHaveLength(SHARE_READY ? 1 : 0)
     expect(screen.queryAllByRole('button', { name: 'Save copies' })).toHaveLength(SAVE_COPIES_READY ? 1 : 0)
+    expect(screen.queryAllByRole('button', { name: 'Make a mod' })).toHaveLength(MAKER_READY ? 1 : 0)
     expect(screen.queryAllByRole('button', { name: 'Ask Tyler for a mod' })).toHaveLength(REQUESTS_READY ? 1 : 0)
   })
 
