@@ -53,10 +53,14 @@ const ALLOWED_PACKAGES: Record<string, 'any' | readonly string[]> = {
   fflate: 'any',
   '@anthropic-ai/sdk': ['main/assist/key-store.ts'],
   'electron-updater': ['main/update/updater.ts'],
-  electron: ['main/index.ts', 'main/app-host.ts', 'main/ipc.ts', 'preload/index.ts', 'main/locate/host.ts']
+  electron: ['main/index.ts', 'main/app-host.ts', 'main/ipc.ts', 'preload/index.ts', 'main/locate/host.ts'],
+  // v0.6.0: the 3D preview. Main parses the model; only these two files draw it.
+  three: ['renderer/studio3d/viewer/scene.ts', 'renderer/studio3d/viewer/Viewer.tsx']
 }
+// v0.6.0: the one file that starts the sandbox launcher. What it may do with child_process is in launchProblems.
+const LAUNCH = 'main/studio3d/run/launch.ts'
 const BUILTINS_FOR_ONE_FILE: Record<string, readonly string[]> = {
-  child_process: ['main/locate/host.ts']
+  child_process: ['main/locate/host.ts', LAUNCH]
 }
 
 // Text that reaches a built-in module, or runs made-up code, without an import the check can read.
@@ -311,6 +315,129 @@ export function fsReadProblems(source: string): string[] {
   return problems
 }
 
+interface NamedImport {
+  name: string
+  renamed: boolean
+  typeOnly: boolean
+}
+
+/** The names in an import's `{ ... }` clause, or null when the clause is anything else. */
+function namedImports(clause: string | undefined): NamedImport[] | null {
+  const named = clause?.match(/^(type\s+)?\{([^}]*)\}$/)
+  if (!named) return null
+  const items: NamedImport[] = []
+  for (const part of named[2]!.split(',')) {
+    const trimmed = part.trim()
+    if (trimmed === '') continue
+    const parsed = trimmed.match(/^(type\s+)?([A-Za-z_$][\w$]*)(\s+as\s+[A-Za-z_$][\w$]*)?$/)
+    if (!parsed) return null
+    items.push({
+      name: parsed[2]!,
+      renamed: parsed[3] !== undefined,
+      typeOnly: named[1] !== undefined || parsed[1] !== undefined
+    })
+  }
+  return items
+}
+
+/** True when the text is one bracketed literal: its first bracket closes at its last character. */
+function isOneLiteral(text: string, open: '[' | '{'): boolean {
+  if (text[0] !== open) return false
+  let depth = 0
+  let quote: string | null = null
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!
+    if (quote !== null) {
+      if (ch === '\\') i += 1
+      else if (ch === quote) quote = null
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+    } else if (ch === '(' || ch === '[' || ch === '{') {
+      depth += 1
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      depth -= 1
+      if (depth === 0) return i === text.length - 1
+    }
+  }
+  return false
+}
+
+/** An options object written out in place: plain names only, so no spread, computed or quoted name can bring in `shell`. */
+function isPlainOptions(text: string): boolean {
+  if (!isOneLiteral(text, '{')) return false
+  const parts = callArgs(`(${text.slice(1, -1)})`, 0)
+  return parts !== null && parts.every((part) => part === '' || /^[A-Za-z_$][\w$]*\s*(:[\s\S]*)?$/.test(part))
+}
+
+const LAUNCHER_DECLARED =
+  /^(?:export )?const LAUNCHER_PATH = join\(\s*process\.resourcesPath\s*(?:,\s*'(?!\.{1,2}')[\w.-]+'\s*)*,\s*'sandbox-run\.exe'\s*\);?$/
+
+/**
+ * launch.ts may load child_process only to start the sandbox launcher (v0.6.0-3d-creator.md, section 2.2):
+ * - it imports only `spawn` and `execFile` from child_process, under their own names (types aside);
+ * - `spawn` and `execFile` appear only as calls whose first argument is `LAUNCHER_PATH`, whose second is a list
+ *   written out in place (Node reads anything else there as the options) and whose third is an options object
+ *   written out in place with plain names;
+ * - the word `shell` appears nowhere outside a comment;
+ * - `LAUNCHER_PATH` is declared once, at the top level, as `join(process.resourcesPath, ..., 'sandbox-run.exe')`
+ *   with node:path's own `join`, and is used for nothing but those calls.
+ */
+export function launchProblems(source: string): string[] {
+  const clean = stripComments(source)
+  const problems = new Set<string>()
+  const uses = findModuleUses(clean)
+  let joinIsPaths = false
+  for (const use of uses) {
+    const builtin = use.specifier.replace(/^node:/, '')
+    const items = namedImports(use.clause)
+    if (builtin === 'child_process') {
+      const ok = items?.every((item) => item.typeOnly || (!item.renamed && (item.name === 'spawn' || item.name === 'execFile')))
+      if (!ok) problems.add(`${LAUNCH} may load only spawn and execFile from child_process, under their own names`)
+    }
+    if (builtin === 'path' && items?.some((item) => item.name === 'join' && !item.renamed && !item.typeOnly)) joinIsPaths = true
+  }
+  if (!joinIsPaths) problems.add(`${LAUNCH} must import join from node:path, under its own name`)
+  if (/\bshell\b/.test(clean)) problems.add(`${LAUNCH} says shell: nothing it starts may go through one`)
+
+  const rest = clean.replace(/\bimport\b\s*(?:type\s+)?\{[^}]*\}\s*from\s*(['"])[^'"`]*\1/g, (m) => ' '.repeat(m.length))
+  for (const match of rest.matchAll(/\b(spawn|execFile)\b/g)) {
+    const fn = match[1]!
+    const afterName = match.index + fn.length
+    const args = callArgs(rest, afterName + rest.slice(afterName).match(/^\s*/)![0]!.length)
+    if (args?.at(-1) === '') args.pop()
+    if (args === null || args[0] !== 'LAUNCHER_PATH') {
+      problems.add(`${LAUNCH} must use ${fn} only as a call with LAUNCHER_PATH as its first argument`)
+      continue
+    }
+    if (args.length > (fn === 'spawn' ? 3 : 4)) problems.add(`${LAUNCH} calls ${fn} with more arguments than it takes`)
+    if (args[1] !== undefined && !isOneLiteral(args[1], '[')) {
+      problems.add(`${LAUNCH} must give ${fn} its arguments as a list written out in place`)
+    }
+    if (args[2] !== undefined && !isPlainOptions(args[2])) {
+      problems.add(`${LAUNCH} must give ${fn} its options written out in place, with plain names and no spread`)
+    }
+  }
+
+  let declared = 0
+  const body = rest
+    .split('\n')
+    .map((line) => {
+      if (!LAUNCHER_DECLARED.test(line.trimEnd())) return line
+      declared += 1
+      return ''
+    })
+    .join('\n')
+  if (declared !== 1 || (clean.match(/\bresourcesPath\b/g) ?? []).length !== 1) {
+    problems.add(`${LAUNCH} must declare LAUNCHER_PATH once, as join(process.resourcesPath, ..., 'sandbox-run.exe')`)
+  }
+  for (const match of body.matchAll(/\bLAUNCHER_PATH\b/g)) {
+    if (!/\b(spawn|execFile)\s*\(\s*$/.test(body.slice(0, match.index))) {
+      problems.add(`${LAUNCH} may use LAUNCHER_PATH only as the first argument of spawn or execFile`)
+    }
+  }
+  return [...problems]
+}
+
 /** Every reason a shipped file breaks the read and write rule. `files` is every file under src/. */
 export function sourceProblems(relFile: string, source: string, files: ReadonlySet<string>): string[] {
   const file = relFile.replaceAll('\\', '/')
@@ -329,6 +456,7 @@ export function sourceProblems(relFile: string, source: string, files: ReadonlyS
     if (!importedAt.has(match.index)) problems.push(`${file} names the module ${match[0]} outside an import`)
   }
   if (file === 'main/fs-read.ts') problems.push(...fsReadProblems(clean))
+  if (file === LAUNCH) problems.push(...launchProblems(source))
   return problems
 }
 
@@ -365,6 +493,53 @@ export function putBackReasonProblems(texts: ReadonlyMap<string, string>): strin
     const file = rel.replaceAll('\\', '/')
     const count = text.split(PUT_BACK_REASON).length - 1
     if (count > (PUT_BACK_NAMED_IN[file] ?? 0)) problems.push(`${file} names ${PUT_BACK_REASON}`)
+  }
+  return problems
+}
+
+// The network (v0.6.0-3d-creator.md, section 2.2): only these files may name `fetch`, as a whole word, anywhere in
+// their text. key-store.ts talks to the AI service and download.ts gets the add-on's files; nothing else under
+// src/ calls out. A comment or a test that says the word counts too: say "get" or "download" there.
+const FETCH_NAMED_IN: ReadonlySet<string> = new Set([
+  'main/assist/key-store.ts',
+  'main/assist/key-store.test.ts',
+  'main/studio3d/addon/download.ts',
+  'main/studio3d/addon/download.test.ts',
+  'main/safety/gate-lint.test.ts'
+])
+
+/** Every file under src/ that names fetch where it may not. */
+export function fetchProblems(texts: ReadonlyMap<string, string>): string[] {
+  const problems: string[] = []
+  for (const [rel, text] of texts) {
+    const file = rel.replaceAll('\\', '/')
+    if (/\bfetch\b/.test(text) && !FETCH_NAMED_IN.has(file)) problems.push(`${file} names fetch`)
+  }
+  return problems
+}
+
+// The add-on folder's reason (gate zone addon): only the gate and the four files that write the add-on folder may
+// name it, in any quotes, anywhere in their text. Test files may: no shipped file can load one. ports.ts and
+// app-paths.ts keep exactly what the contract commit left in them: ports.ts declares the reason once and names it
+// once more in the comment on the append op, and app-paths.ts names it in one comment.
+const ADDON_REASON = /(['"`])addon\1/g
+const ADDON_REASON_NAMED_IN: Readonly<Record<string, number>> = {
+  'main/safety/gate.ts': Infinity,
+  'main/studio3d/addon/download.ts': Infinity,
+  'main/studio3d/addon/unpack.ts': Infinity,
+  'main/studio3d/addon/state.ts': Infinity,
+  'main/studio3d/run/outbox.ts': Infinity,
+  'main/ports.ts': 2,
+  'main/app-paths.ts': 1
+}
+
+/** Every file under src/ that names the addon reason where it may not, or more often than it may. */
+export function addonReasonProblems(texts: ReadonlyMap<string, string>): string[] {
+  const problems: string[] = []
+  for (const [rel, text] of texts) {
+    const file = rel.replaceAll('\\', '/')
+    const allowed = isTestFile(file) ? Infinity : (ADDON_REASON_NAMED_IN[file] ?? 0)
+    if ((text.match(ADDON_REASON) ?? []).length > allowed) problems.push(`${file} names the 'addon' reason`)
   }
   return problems
 }
@@ -416,6 +591,11 @@ const SAMPLE_FILES: ReadonlySet<string> = new Set([
   'main/assist/key-store.ts',
   'main/locate/host.ts',
   'main/safety/gate.ts',
+  'main/studio3d/run/launch.ts',
+  'main/studio3d/run/jobs.ts',
+  'renderer/studio3d/viewer/scene.ts',
+  'renderer/studio3d/viewer/Viewer.tsx',
+  'renderer/studio3d/CreatorScreen.tsx',
   'shared/model.ts',
   'renderer/App.tsx',
   'renderer/About.tsx',
@@ -436,6 +616,10 @@ describe('read and write gate lint', () => {
       'main/inventory/index.test.ts': "import { writeFile } from 'node:fs/promises'\n",
       'main/inventory/deep/down/save.ts': "import { writeFile } from 'node:fs/promises'\n",
       'main/locate/extra/run.ts': "import { execFile } from 'node:child_process'\n",
+      'main/studio3d/run/launch.ts':
+        "import { spawn } from 'node:child_process'\nimport { join } from 'node:path'\nconst LAUNCHER_PATH = join(process.resourcesPath, 'sandbox-run.exe')\nexport const start = () => spawn(LAUNCHER_PATH, [], { shell: true })\n",
+      'main/studio3d/run/other.ts': "import { spawn } from 'node:child_process'\n",
+      'renderer/studio3d/Screen.tsx': "import { Scene } from 'three'\n",
       'shared/testing/helper.ts': "import { rm } from 'node:fs/promises'\n",
       'renderer/testing/helper.ts': "import { helper } from '../../main/inventory/index.test.ts'\n",
       'renderer/test-setup.ts': "import { rm } from 'node:fs/promises'\n",
@@ -460,11 +644,14 @@ describe('read and write gate lint', () => {
         'main/addon.node',
         'main/inventory/deep/down/save.ts',
         'main/locate/extra/run.ts',
+        'main/studio3d/run/launch.ts',
+        'main/studio3d/run/other.ts',
         'main/tool.cts',
         'main/tool.js',
         'main/tool.mjs',
         'main/tool.mts',
         'preload/run.cjs',
+        'renderer/studio3d/Screen.tsx',
         'renderer/testing/helper.ts',
         'shared/testing/helper.ts'
       ])
@@ -500,6 +687,210 @@ describe('read and write gate lint', () => {
     )
     expect(putBackReasonProblems(new Map([['main/ports.ts', `'${reason}' | '${reason}'`]]))).toEqual([
       `main/ports.ts names ${reason}`
+    ])
+  })
+
+  it('three loads in the two viewer files and nowhere else', () => {
+    const lines = [
+      "import { Scene, WebGLRenderer } from 'three'",
+      "import * as THREE from 'three'",
+      "import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'",
+      "const three = await import('three')"
+    ]
+    for (const line of lines) {
+      for (const file of ['renderer/studio3d/viewer/scene.ts', 'renderer/studio3d/viewer/Viewer.tsx']) {
+        expect(sourceProblems(file, line, SAMPLE_FILES), `${file}: ${line}`).toEqual([])
+      }
+      for (const file of [
+        'renderer/studio3d/CreatorScreen.tsx',
+        'renderer/App.tsx',
+        'main/studio3d/run/launch.ts',
+        'main/index.ts',
+        'main/safety/gate.ts',
+        'preload/index.ts'
+      ]) {
+        expect(sourceProblems(file, line, SAMPLE_FILES), `${file}: ${line}`).not.toEqual([])
+      }
+    }
+    // A package whose name only starts the same is not three.
+    expect(sourceProblems('renderer/studio3d/viewer/scene.ts', "import { x } from 'three-stdlib'", SAMPLE_FILES)).not.toEqual([])
+  })
+
+  it('launch.ts starts only the launcher, by its constant path, with its arguments and options written out, and never through a shell', () => {
+    const file = 'main/studio3d/run/launch.ts'
+    const top = "import { spawn } from 'node:child_process'\nimport { join } from 'node:path'\n"
+    const path = "export const LAUNCHER_PATH = join(process.resourcesPath, 'sandbox-run.exe')\n"
+    const good = [
+      `${top}${path}export const start = (args: readonly string[], cwd: string) =>\n  spawn(LAUNCHER_PATH, [...args], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...safeEnv } })\n`,
+      `${top}${path}const child = spawn(LAUNCHER_PATH, ['--job', jobFile], { cwd })\n`,
+      `${top}${path}const child = spawn(LAUNCHER_PATH, ['--version'])\n`,
+      `${top}${path}const child = spawn(LAUNCHER_PATH)\n`,
+      `${top}${path}// never spawn a shell here\nconst child = spawn(LAUNCHER_PATH, [], {})\n`,
+      `import { execFile, spawn } from 'node:child_process'\nimport type { ChildProcess } from 'node:child_process'\nimport { dirname, join } from 'node:path'\nconst LAUNCHER_PATH = join(process.resourcesPath, 'bin', 'sandbox-run.exe');\nexecFile(LAUNCHER_PATH, ['--version'], { timeout: 5000, windowsHide: true }, (err, stdout) => done(err, stdout))\n`,
+      `import { spawn, type ChildProcess } from 'child_process'\nimport { join } from 'path'\n${path}spawn(\n  LAUNCHER_PATH,\n  [\n    '--job',\n    jobFile\n  ],\n  {\n    cwd,\n    windowsHide: true\n  }\n)\n`
+    ]
+    for (const source of good) {
+      expect(launchProblems(source), source).toEqual([])
+      expect(sourceProblems(file, source, SAMPLE_FILES), source).toEqual([])
+    }
+    const call = (text: string): string => `${top}${path}${text}\n`
+    const bad = [
+      // a shell, however it is asked for
+      call('spawn(LAUNCHER_PATH, [], { shell: true })'),
+      call('spawn(LAUNCHER_PATH, [], { shell: false })'),
+      call("spawn(LAUNCHER_PATH, [], { 'shell': true })"),
+      call("spawn(LAUNCHER_PATH, [], { ['sh' + 'ell']: true })"),
+      call('spawn(LAUNCHER_PATH, [], { ...options })'),
+      call('spawn(LAUNCHER_PATH, [], { cwd, ...options })'),
+      call('spawn(LAUNCHER_PATH, [], options)'),
+      call('spawn(LAUNCHER_PATH, [], makeOptions())'),
+      call('spawn(LAUNCHER_PATH, [], { cwd } as SpawnOptions)'),
+      call('spawn(LAUNCHER_PATH, [], {}[key])'),
+      call('spawn(LAUNCHER_PATH, [], { get cwd() { return x } })'),
+      // Node takes a second argument that is not a list as the options
+      call('spawn(LAUNCHER_PATH, options)'),
+      call('spawn(LAUNCHER_PATH, options, {})'),
+      call('spawn(LAUNCHER_PATH, { shell: true })'),
+      call('spawn(LAUNCHER_PATH, args, { cwd })'),
+      call('spawn(LAUNCHER_PATH, [options][0], {})'),
+      call('spawn(LAUNCHER_PATH, [] as string[], {})'),
+      call('spawn(LAUNCHER_PATH, [], {}, extra)'),
+      call('const shell = true'),
+      call("const how = 'shell'"),
+      // anything but the launcher
+      call("spawn('cmd.exe', ['/c', 'dir'], {})"),
+      call('spawn(toolPath, [], {})'),
+      call('spawn(LAUNCHER_PATH + suffix, [], {})'),
+      call('spawn(`${LAUNCHER_PATH}`, [], {})'),
+      call('spawn(...args)'),
+      call('spawn()'),
+      call('const start = spawn'),
+      call('const start = spawn.bind(null)'),
+      call('export { spawn }'),
+      call('promisify(execFile)'),
+      call('spawn (other, [], {})'),
+      // the constant is declared once, in the one form, and used for nothing else
+      `${top}const LAUNCHER_PATH = 'C:\\\\Windows\\\\System32\\\\cmd.exe'\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}const LAUNCHER_PATH = join(process.resourcesPath, 'cmd.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}const LAUNCHER_PATH = join(process.resourcesPath, '..', 'sandbox-run.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}const LAUNCHER_PATH = join(process.resourcesPath, folder, 'sandbox-run.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}const LAUNCHER_PATH = join(resources, 'sandbox-run.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}const LAUNCHER_PATH = join(process.cwd(), 'sandbox-run.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}let LAUNCHER_PATH = join(process.resourcesPath, 'sandbox-run.exe')\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}spawn(LAUNCHER_PATH, [], {})\n`,
+      `${top}${path}${path}spawn(LAUNCHER_PATH, [], {})\n`,
+      call('function start(LAUNCHER_PATH: string) {\n  return spawn(LAUNCHER_PATH, [], {})\n}'),
+      call("{\n  const LAUNCHER_PATH = join(process.resourcesPath, 'sandbox-run.exe')\n  spawn(LAUNCHER_PATH, [], {})\n}"),
+      call("process.resourcesPath = 'C:\\\\Windows'\nspawn(LAUNCHER_PATH, [], {})"),
+      // join must be node:path's own, and child_process gives spawn and execFile only, under their own names
+      `import { spawn } from 'node:child_process'\n${path}const join = () => 'cmd.exe'\nspawn(LAUNCHER_PATH, [], {})\n`,
+      `import { spawn } from 'node:child_process'\nimport { resolve as join } from 'node:path'\n${path}spawn(LAUNCHER_PATH, [], {})\n`,
+      `import { spawn } from 'node:child_process'\nimport { join } from './my-path.ts'\n${path}spawn(LAUNCHER_PATH, [], {})\n`,
+      `import { exec } from 'node:child_process'\nimport { join } from 'node:path'\n${path}exec('dir')\n`,
+      `import { execSync } from 'node:child_process'\nimport { join } from 'node:path'\n${path}execSync('dir')\n`,
+      `import { spawnSync } from 'node:child_process'\nimport { join } from 'node:path'\n${path}spawnSync(LAUNCHER_PATH, [], {})\n`,
+      `import { execFileSync } from 'node:child_process'\nimport { join } from 'node:path'\n${path}execFileSync(LAUNCHER_PATH)\n`,
+      `import { fork } from 'node:child_process'\nimport { join } from 'node:path'\n${path}fork(LAUNCHER_PATH)\n`,
+      `import { spawn as start } from 'node:child_process'\nimport { join } from 'node:path'\n${path}start('cmd.exe')\n`,
+      `import { exec as spawn } from 'node:child_process'\nimport { join } from 'node:path'\n${path}spawn(LAUNCHER_PATH, [], {})\n`,
+      `import * as cp from 'node:child_process'\nimport { join } from 'node:path'\n${path}cp.exec('dir')\n`,
+      `import cp from 'node:child_process'\nimport { join } from 'node:path'\n${path}cp.exec('dir')\n`,
+      `import cp, { spawn } from 'node:child_process'\nimport { join } from 'node:path'\n${path}spawn(LAUNCHER_PATH, [], {})\n`
+    ]
+    for (const source of bad) {
+      expect(launchProblems(source), source).not.toEqual([])
+      expect(sourceProblems(file, source, SAMPLE_FILES), source).not.toEqual([])
+    }
+    // The rule is launch.ts's alone: no other file under studio3d may load child_process at all.
+    for (const other of ['main/studio3d/run/jobs.ts', 'main/index.ts', 'renderer/studio3d/viewer/scene.ts']) {
+      expect(sourceProblems(other, good[1]!, SAMPLE_FILES), other).not.toEqual([])
+    }
+    // And locate/host.ts keeps its own import, with nothing added to it.
+    expect(sourceProblems('main/locate/host.ts', "import { execFile } from 'node:child_process'", SAMPLE_FILES)).toEqual([])
+  })
+
+  it('names fetch only in key-store.ts, download.ts and their tests', async () => {
+    expect(fetchProblems(await readTree(SRC_ROOT))).toEqual([])
+    const planted = new Map<string, string>([
+      ['main/assist/key-store.ts', 'const response = await globalThis.fetch(url, request)'],
+      ['main/assist/key-store.test.ts', "vi.stubGlobal('fetch', fake)"],
+      ['main/studio3d/addon/download.ts', 'await fetch(url, { redirect: "manual" })'],
+      ['main/studio3d/addon/download.test.ts', "vi.stubGlobal('fetch', fake)"],
+      ['main/safety/gate-lint.test.ts', 'fetch'],
+      ['main/studio3d/addon/unpack.ts', 'await fetch(url)'],
+      ['main/studio3d/addon/verify.ts', "const get = globalThis['fetch']"],
+      ['main/studio3d/local/trellis.ts', 'await fetch("http://127.0.0.1:8080/health")'],
+      ['main/studio3d/addon/unpack.test.ts', "vi.stubGlobal('fetch', fake)"],
+      ['main/update/updater.ts', 'const { fetch: get } = globalThis'],
+      ['renderer/studio3d/setup/Setup.tsx', 'void window.fetch(url)'],
+      ['renderer/App.tsx', '// fetch the list'],
+      ['main/studio3d/notes.md', 'fetch'],
+      // Other words that only contain it are other names.
+      ['main/assist/index.ts', 'import { guardedFetch } from "./key-store.ts"\nconst prefetched = fetchKind(refetch)']
+    ])
+    expect(fetchProblems(planted).sort()).toEqual(
+      [
+        'main/studio3d/addon/unpack.test.ts',
+        'main/studio3d/addon/unpack.ts',
+        'main/studio3d/addon/verify.ts',
+        'main/studio3d/local/trellis.ts',
+        'main/studio3d/notes.md',
+        'main/update/updater.ts',
+        'renderer/App.tsx',
+        'renderer/studio3d/setup/Setup.tsx'
+      ].map((file) => `${file} names fetch`)
+    )
+    expect(fetchProblems(new Map([['main\\studio3d\\addon\\download.ts', 'fetch'], ['main\\ipc.ts', 'fetch']]))).toEqual([
+      'main/ipc.ts names fetch'
+    ])
+  })
+
+  it("names the 'addon' reason only in the gate, the four add-on writers, test files, and where the contract already had it", async () => {
+    expect(addonReasonProblems(await readTree(SRC_ROOT))).toEqual([])
+    const planted = new Map<string, string>([
+      ['main/safety/gate.ts', "const ADDON = 'addon'\nconst again = 'addon'"],
+      ['main/studio3d/addon/download.ts', "reason: 'addon'"],
+      ['main/studio3d/addon/unpack.ts', "reason: 'addon'"],
+      ['main/studio3d/addon/state.ts', 'reason: "addon"'],
+      ['main/studio3d/run/outbox.ts', "reason: 'addon', again: 'addon'"],
+      ['main/ports.ts', "// 'addon'\n| 'addon'"],
+      ['main/app-paths.ts', "// written only by the gate with reason 'addon'"],
+      ['main/safety/gate.test.ts', "'addon' 'addon'"],
+      ['main/studio3d/addon/handlers.test.ts', "expect(gate.count('addon')).toBe(1)"],
+      ['main/contract.test.ts', "reason: 'addon'"],
+      // not the reason: the word outside quotes, and other strings that contain it
+      ['main/studio3d/addon/handlers.ts', "'studio3d:addon-status' // the addon reason\nconst addon = status.addon"],
+      ['main/studio3d/addon/manifest.ts', "const kind = 'addons'"],
+      // everywhere else, in any quotes
+      ['main/studio3d/addon/verify.ts', "reason: 'addon'"],
+      ['main/studio3d/addon/handlers.tsx', 'reason: "addon"'],
+      ['main/studio3d/run/launch.ts', 'reason: `addon`'],
+      ['main/studio3d/creator-handlers.ts', "const why: WriteRequest['reason'] = 'addon'"],
+      ['main/safety/actions.ts', "reason: 'addon'"],
+      ['main/safety/testing/test-gate.ts', "if (request.reason === 'addon') return"],
+      ['renderer/testing/fake-api.ts', "'addon'"],
+      ['renderer/studio3d/setup/Setup.tsx', "// 'addon'"],
+      ['main/studio3d/notes.md', "'addon'"]
+    ])
+    expect(addonReasonProblems(planted).sort()).toEqual(
+      [
+        'main/safety/actions.ts',
+        'main/safety/testing/test-gate.ts',
+        'main/studio3d/addon/handlers.tsx',
+        'main/studio3d/addon/verify.ts',
+        'main/studio3d/creator-handlers.ts',
+        'main/studio3d/notes.md',
+        'main/studio3d/run/launch.ts',
+        'renderer/studio3d/setup/Setup.tsx',
+        'renderer/testing/fake-api.ts'
+      ].map((file) => `${file} names the 'addon' reason`)
+    )
+    // ports.ts and app-paths.ts hold exactly what the contract commit left there, and not one more.
+    expect(addonReasonProblems(new Map([['main/ports.ts', "'addon' 'addon' 'addon'"]]))).toEqual([
+      "main/ports.ts names the 'addon' reason"
+    ])
+    expect(addonReasonProblems(new Map([['main/app-paths.ts', "'addon' 'addon'"]]))).toEqual([
+      "main/app-paths.ts names the 'addon' reason"
     ])
   })
 
@@ -540,6 +931,8 @@ describe('read and write gate lint', () => {
       ['main/safety/gate.ts', "import { sha256File } from '../fs-read.ts'"],
       ['main/index.ts', "import { app, BrowserWindow } from 'electron'"],
       ['main/locate/host.ts', "import { execFile } from 'node:child_process'"],
+      ['renderer/studio3d/viewer/scene.ts', "import { BufferGeometry, DataTexture } from 'three'"],
+      ['renderer/studio3d/viewer/Viewer.tsx', "import { WebGLRenderer } from 'three'"],
       ['main/locate/host.ts', "const { app } = await import('electron')"],
       ['main/assist/key-store.ts', "import Anthropic from '@anthropic-ai/sdk'"],
       ['main/ports.ts', "buildInventory: typeof import('./inventory/index.ts').buildInventory"],
@@ -671,6 +1064,11 @@ describe('read and write gate lint', () => {
       ['main/maker/handlers.ts', "import Anthropic from '@anthropic-ai/sdk'"],
       ['main/maker/budget.ts', "import { writeFile } from 'node:fs/promises'"],
       ['main/maker/safety-validator.ts', "import { execFile } from 'node:child_process'"],
+      ['main/studio3d/run/jobs.ts', "import { spawn } from 'node:child_process'"],
+      ['main/studio3d/run/launch.ts', "import { spawn } from 'node:child_process'\nspawn('cmd.exe', ['/c', 'dir'], { shell: true })"],
+      ['main/studio3d/run/launch.ts', "import { exec } from 'node:child_process'"],
+      ['renderer/studio3d/CreatorScreen.tsx', "import { Scene } from 'three'"],
+      ['main/studio3d/run/launch.ts', "import { Scene } from 'three'"],
       // a relative import may not leave src/, reach a test file, or point at nothing
       ['main/inventory/index.ts', "import { generateFixture } from '../../../scripts/fixtures/make-fixture.ts'"],
       ['main/inventory/index.ts', "import { helper } from './index.test.ts'"],
