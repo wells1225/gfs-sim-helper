@@ -362,11 +362,23 @@ function isOneLiteral(text: string, open: '[' | '{'): boolean {
   return false
 }
 
-/** An options object written out in place: plain names only, so no spread, computed or quoted name can bring in `shell`. */
+/** Names that reach an object's prototype: `{ __proto__: other }` makes the options inherit everything `other` has. */
+const INHERITING_NAME = /^(?:__proto__|constructor|prototype)$/
+const INHERITING_WORD = /\b(?:__proto__|prototype|setPrototypeOf)\b/
+
+/**
+ * An options object written out in place: plain names only, so no spread, computed or quoted name can bring in
+ * `shell`, and none of the names that would make it inherit from another object.
+ */
 function isPlainOptions(text: string): boolean {
   if (!isOneLiteral(text, '{')) return false
   const parts = callArgs(`(${text.slice(1, -1)})`, 0)
-  return parts !== null && parts.every((part) => part === '' || /^[A-Za-z_$][\w$]*\s*(:[\s\S]*)?$/.test(part))
+  if (parts === null) return false
+  return parts.every((part) => {
+    if (part === '') return true
+    const name = part.match(/^([A-Za-z_$][\w$]*)\s*(?::[\s\S]*)?$/)?.[1]
+    return name !== undefined && !INHERITING_NAME.test(name)
+  })
 }
 
 const LAUNCHER_DECLARED =
@@ -377,8 +389,9 @@ const LAUNCHER_DECLARED =
  * - it imports only `spawn` and `execFile` from child_process, under their own names (types aside);
  * - `spawn` and `execFile` appear only as calls whose first argument is `LAUNCHER_PATH`, whose second is a list
  *   written out in place (Node reads anything else there as the options) and whose third is an options object
- *   written out in place with plain names;
- * - the word `shell` appears nowhere outside a comment;
+ *   written out in place with plain names, none of them `__proto__`, `constructor` or `prototype`;
+ * - the word `shell` appears nowhere outside a comment, and neither do `__proto__`, `prototype` or `setPrototypeOf`:
+ *   options that inherit from another object, or from a changed Object.prototype, could take `shell` from it;
  * - `LAUNCHER_PATH` is declared once, at the top level, as `join(process.resourcesPath, ..., 'sandbox-run.exe')`
  *   with node:path's own `join`, and is used for nothing but those calls.
  */
@@ -398,6 +411,9 @@ export function launchProblems(source: string): string[] {
   }
   if (!joinIsPaths) problems.add(`${LAUNCH} must import join from node:path, under its own name`)
   if (/\bshell\b/.test(clean)) problems.add(`${LAUNCH} says shell: nothing it starts may go through one`)
+  if (INHERITING_WORD.test(clean)) {
+    problems.add(`${LAUNCH} names __proto__, prototype or setPrototypeOf: its options may not inherit from anything`)
+  }
 
   const rest = clean.replace(/\bimport\b\s*(?:type\s+)?\{[^}]*\}\s*from\s*(['"])[^'"`]*\1/g, (m) => ' '.repeat(m.length))
   for (const match of rest.matchAll(/\b(spawn|execFile)\b/g)) {
@@ -414,7 +430,7 @@ export function launchProblems(source: string): string[] {
       problems.add(`${LAUNCH} must give ${fn} its arguments as a list written out in place`)
     }
     if (args[2] !== undefined && !isPlainOptions(args[2])) {
-      problems.add(`${LAUNCH} must give ${fn} its options written out in place, with plain names and no spread`)
+      problems.add(`${LAUNCH} must give ${fn} its options written out in place, with plain names, no spread and no __proto__`)
     }
   }
 
@@ -747,6 +763,22 @@ describe('read and write gate lint', () => {
       call('spawn(LAUNCHER_PATH, [], { cwd } as SpawnOptions)'),
       call('spawn(LAUNCHER_PATH, [], {}[key])'),
       call('spawn(LAUNCHER_PATH, [], { get cwd() { return x } })'),
+      // options that inherit from another object, which could carry the shell setting
+      call('spawn(LAUNCHER_PATH, [], { __proto__: opts })'),
+      call('spawn(LAUNCHER_PATH, [], { cwd, __proto__: opts })'),
+      call('spawn(LAUNCHER_PATH, [], { __proto__ })'),
+      call('spawn(LAUNCHER_PATH, [], { __proto__: null })'),
+      call('spawn(LAUNCHER_PATH, [], { cwd, env: { __proto__: other } })'),
+      call('spawn(LAUNCHER_PATH, [], { constructor: Options })'),
+      call('spawn(LAUNCHER_PATH, [], { prototype: opts })'),
+      call('execFile(LAUNCHER_PATH, [], { __proto__: opts }, done)'),
+      call('const base = { __proto__: opts }\nspawn(LAUNCHER_PATH, [], { cwd })'),
+      call('Object.prototype[name] = true\nspawn(LAUNCHER_PATH, [], { cwd })'),
+      call('Object.setPrototypeOf(Object.prototype, opts)\nspawn(LAUNCHER_PATH, [], { cwd })'),
+      call('spawn(LAUNCHER_PATH, [], { sh\\u0065ll: true })'),
+      call('spawn(LAUNCHER_PATH, [], { cwd() { return x } })'),
+      call('spawn(LAUNCHER_PATH, [], { async cwd() { return x } })'),
+      call('spawn(LAUNCHER_PATH, [], { 0: opts })'),
       // Node takes a second argument that is not a list as the options
       call('spawn(LAUNCHER_PATH, options)'),
       call('spawn(LAUNCHER_PATH, options, {})'),
