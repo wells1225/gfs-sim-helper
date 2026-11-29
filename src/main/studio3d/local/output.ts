@@ -25,6 +25,10 @@ const COMP_UNSIGNED_SHORT = 5123
 const COMP_UNSIGNED_INT = 5125
 const COMP_FLOAT = 5126
 const MAX_GLB_NODES = 4096
+/** Required extensions a raw AI GLB may carry. trellis-cli v0.8.1 stores its base colour as WebP. */
+const ALLOWED_REQUIRED_EXTENSIONS: ReadonlySet<string> = new Set(['EXT_texture_webp'])
+const MAX_TEXTURE_SIDE = 4096
+const MAX_WEBP_BYTES = 32 * 1024 * 1024
 
 /**
  * Reads a plain, unlinked output file from a job's work directory with a strict size cap.
@@ -149,10 +153,13 @@ function inspectRawAiGlb(container: ParsedGlbContainer): {
   triangles: number
   hasVertexColors: boolean
   hasEmbeddedTexture: boolean
+  hasWebpTexture: boolean
 } {
   const { doc, bin } = container
-  if (Array.isArray(doc.extensionsRequired) && doc.extensionsRequired.length > 0) {
-    throw new Error(`Unsupported required glTF extensions: ${doc.extensionsRequired.join(', ')}`)
+  if (doc.extensionsRequired !== undefined) {
+    if (!Array.isArray(doc.extensionsRequired)) throw new Error('GLB extensionsRequired is not a list')
+    const unsupported = doc.extensionsRequired.filter((name) => !ALLOWED_REQUIRED_EXTENSIONS.has(name))
+    if (unsupported.length > 0) throw new Error(`Unsupported required glTF extensions: ${unsupported.join(', ')}`)
   }
   const nodes = doc.nodes ?? []
   if (nodes.length > MAX_GLB_NODES) {
@@ -290,9 +297,11 @@ function inspectRawAiGlb(container: ParsedGlbContainer): {
   }
 
   let hasEmbeddedTexture = false
+  let hasWebpTexture = false
   for (const img of doc.images ?? []) {
     if (img.bufferView === undefined) continue
-    if (img.mimeType !== undefined && img.mimeType !== 'image/png') {
+    const isWebp = img.mimeType === 'image/webp'
+    if (img.mimeType !== undefined && img.mimeType !== 'image/png' && !isWebp) {
       throw new Error(`Unsupported GLB embedded image mimeType: ${img.mimeType}`)
     }
     const bv = doc.bufferViews?.[img.bufferView]
@@ -302,11 +311,53 @@ function inspectRawAiGlb(container: ParsedGlbContainer): {
     const start = bv.byteOffset ?? 0
     const end = start + bv.byteLength
     if (start < 0 || end > bin.length) throw new Error('GLB embedded image exceeds BIN buffer bounds')
-    decodePng(bin.subarray(start, end), { maxWidth: 4096, maxHeight: 4096 })
+    if (isWebp) {
+      checkWebp(bin.subarray(start, end))
+      hasWebpTexture = true
+    } else {
+      decodePng(bin.subarray(start, end), { maxWidth: MAX_TEXTURE_SIDE, maxHeight: MAX_TEXTURE_SIDE })
+    }
     hasEmbeddedTexture = true
   }
 
-  return { vertices: totalVertices, triangles: totalTriangles, hasVertexColors, hasEmbeddedTexture }
+  return { vertices: totalVertices, triangles: totalTriangles, hasVertexColors, hasEmbeddedTexture, hasWebpTexture }
+}
+
+const fourCC = (bytes: Uint8Array, at: number): string => String.fromCharCode(...bytes.subarray(at, at + 4))
+
+/**
+ * Structural check of an embedded WebP (RIFF container, first chunk VP8 / VP8L / VP8X, canvas <= 4096 per side).
+ * The app never decodes WebP itself: such a GLB always goes through sandboxed Blender, which re-exports PNG.
+ */
+function checkWebp(bytes: Uint8Array): void {
+  // 25 bytes is the shortest container that holds a VP8L size; VP8 and VP8X need 30.
+  if (bytes.length < 25 || bytes.length > MAX_WEBP_BYTES) throw new Error(`GLB WebP image size ${bytes.length} is out of range`)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (fourCC(bytes, 0) !== 'RIFF' || fourCC(bytes, 8) !== 'WEBP') throw new Error('GLB image/webp is not a WebP file')
+  const riffSize = view.getUint32(4, true)
+  if (riffSize + 8 > bytes.length || riffSize < 17) throw new Error('GLB WebP RIFF size does not fit its bufferView')
+  const chunk = fourCC(bytes, 12)
+  if (chunk !== 'VP8L' && bytes.length < 30) throw new Error('GLB WebP image is truncated')
+  let width: number
+  let height: number
+  if (chunk === 'VP8L') {
+    if (bytes[20] !== 0x2f) throw new Error('GLB WebP VP8L signature is invalid')
+    const bits = view.getUint32(21, true)
+    width = (bits & 0x3fff) + 1
+    height = ((bits >>> 14) & 0x3fff) + 1
+  } else if (chunk === 'VP8X') {
+    width = (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)) + 1
+    height = (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) + 1
+  } else if (chunk === 'VP8 ') {
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) throw new Error('GLB WebP VP8 start code is invalid')
+    width = view.getUint16(26, true) & 0x3fff
+    height = view.getUint16(28, true) & 0x3fff
+  } else {
+    throw new Error(`GLB WebP first chunk ${JSON.stringify(chunk)} is not VP8, VP8L or VP8X`)
+  }
+  if (width < 1 || height < 1 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE) {
+    throw new Error(`GLB WebP canvas ${width}x${height} exceeds ${MAX_TEXTURE_SIDE}x${MAX_TEXTURE_SIDE}`)
+  }
 }
 
 /**
@@ -316,6 +367,8 @@ function inspectRawAiGlb(container: ParsedGlbContainer): {
  * - When raw AI geometry exceeds LOD0 caps (up to `128 MB` / `1,000,000` vertices before Blender 3D-7 decimates it),
  *   runs full structural GLB validation (magic, chunks, accessors, indices, finite bounds, embedded PNG) and returns
  *   `needsDecimation: true` with `mesh: null` so the raw `glbBytes` can proceed safely to Blender cleanup.
+ * - A GLB with an `EXT_texture_webp` image (trellis-cli v0.8.1) takes the same Blender path at any size, because
+ *   `parseGlb` reads PNG only; Blender's cleanup bakes the texture and re-exports PNG.
  */
 export function validateLocalOutputGlb(bytes: Uint8Array): GlbValidationResult {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -337,7 +390,8 @@ export function validateLocalOutputGlb(bytes: Uint8Array): GlbValidationResult {
   const fitsCompilerCaps =
     bytes.byteLength <= COMPILER_CAPS.maxGlbBytes && rawInfo.vertices <= COMPILER_CAPS.maxVerticesPerLod
 
-  if (!fitsCompilerCaps) {
+  // parseGlb reads PNG only, so a WebP texture always takes the Blender path, which bakes and re-exports PNG.
+  if (!fitsCompilerCaps || rawInfo.hasWebpTexture) {
     return {
       ok: true,
       mesh: null,
