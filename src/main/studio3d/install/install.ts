@@ -189,6 +189,34 @@ export async function installStudio3dProject(ctx: AppContext, deps: InstallDeps,
   )
 }
 
+/**
+ * Deletes Sims Helper's own copy of a creation, never anything in Mods. Refused while any of it may still be in her
+ * game: a copy found on disk, an install History shows stopped part way, or, when her Sims folder can't be found,
+ * any install History still shows as done. Answers nothing-to-do once deleted, since nothing in her game changed.
+ */
+export async function deleteStudio3dProject(ctx: AppContext, store: Studio3dStore, projectId: string): Promise<FixOutcome> {
+  if (!STUDIO3D_PROJECT_ID.test(projectId)) return NOT_STARTED
+  return await oneAtATime(projectLock(projectId), () =>
+    oneAtATime(ctx, async () => {
+      await ctx.startupRecovery()
+      const got = await store.get(projectId)
+      if (!got.ok) return NOT_STARTED
+      if (got.stored === null) return NOTHING_TO_DO
+      const groupId = studio3dGroupId(projectId)
+      const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
+      if (journal === null || findUnsettled(journal, groupId) !== null) return NOT_STARTED
+      if (sims === null) {
+        const shownInstalled = journal.some((entry) => entry.action === 'install-mod' && entry.groupId === groupId && entry.status === 'done')
+        if (got.stored.installed !== null || shownInstalled) return NOT_STARTED
+      } else {
+        const onDisk = await reconcileInstall(sims, journal, got.stored)
+        if (!onDisk.ok || onDisk.active.length > 0 || onDisk.conflicts.length > 0) return NOT_STARTED
+      }
+      return (await store.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
+    })
+  )
+}
+
 async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: string): Promise<FixOutcome> {
   const groupId = studio3dGroupId(projectId)
   const got = await deps.store.get(projectId)

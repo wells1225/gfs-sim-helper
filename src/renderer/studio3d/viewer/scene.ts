@@ -42,6 +42,12 @@ function uint8(values: ArrayLike<number>): Uint8Array {
   return values instanceof Uint8Array ? values : Uint8Array.from(values)
 }
 
+/** Frees the GPU memory and gives the drawing context back now, rather than whenever the page tidies up. */
+function letGo(renderer: WebGLRenderer): void {
+  renderer.dispose()
+  renderer.forceContextLoss()
+}
+
 /** Draws `mesh` into `canvas`, or answers null when this PC cannot draw 3D here. Renders only when the view changes. */
 export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPreviewMesh, options: { dark: boolean }): PreviewScene | null {
   let renderer: WebGLRenderer
@@ -50,68 +56,74 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
   } catch {
     return null
   }
-  renderer.setPixelRatio(Math.min(2, globalThis.devicePixelRatio || 1))
-  renderer.outputColorSpace = SRGBColorSpace
+  try {
+    renderer.setPixelRatio(Math.min(2, globalThis.devicePixelRatio || 1))
+    renderer.outputColorSpace = SRGBColorSpace
 
-  const scene = new Scene()
-  scene.background = new Color(options.dark ? 0x1f2430 : 0xf4f1ea)
-  scene.add(new AmbientLight(0xffffff, 1.2))
-  const sun = new DirectionalLight(0xffffff, 1.6)
-  sun.position.set(1.5, 3, 2.5)
-  scene.add(sun)
+    const scene = new Scene()
+    scene.background = new Color(options.dark ? 0x1f2430 : 0xf4f1ea)
+    scene.add(new AmbientLight(0xffffff, 1.2))
+    const sun = new DirectionalLight(0xffffff, 1.6)
+    sun.position.set(1.5, 3, 2.5)
+    scene.add(sun)
 
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
-  geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
-  geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
-  geometry.setIndex(new BufferAttribute(uint32(mesh.indices), 1))
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
+    geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
+    geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
+    geometry.setIndex(new BufferAttribute(uint32(mesh.indices), 1))
 
-  let texture: DataTexture | null = null
-  if (mesh.texture !== null) {
-    // Row 0 is the top of her picture and UV (0, 0) is its top-left corner, so the rows go in as they are.
-    texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
-    texture.colorSpace = SRGBColorSpace
-    texture.flipY = false
-    texture.needsUpdate = true
-  }
-  const material = new MeshStandardMaterial({ color: texture === null ? 0xcccccc : 0xffffff, map: texture, roughness: 0.85, metalness: 0 })
-  scene.add(new Mesh(geometry, material))
-
-  const camera = new PerspectiveCamera(40, 1, 0.01, 100)
-  const view = framing(mesh.bounds)
-  const controls = new OrbitControls(camera, canvas)
-  controls.enablePan = false
-  controls.enableDamping = false
-
-  const render = (): void => renderer.render(scene, camera)
-  const resetView = (): void => {
-    camera.position.set(...view.position)
-    controls.target.copy(new Vector3(...view.target))
-    controls.update()
-    render()
-  }
-  controls.addEventListener('change', render)
-
-  const resize = (width: number, height: number): void => {
-    if (width <= 0 || height <= 0) return
-    renderer.setSize(width, height, false)
-    camera.aspect = width / height
-    camera.updateProjectionMatrix()
-    render()
-  }
-  resize(canvas.clientWidth || 480, canvas.clientHeight || 320)
-  resetView()
-
-  return {
-    resetView,
-    resize,
-    dispose() {
-      controls.removeEventListener('change', render)
-      controls.dispose()
-      geometry.dispose()
-      material.dispose()
-      texture?.dispose()
-      renderer.dispose()
+    let texture: DataTexture | null = null
+    if (mesh.texture !== null) {
+      // Row 0 is the top of her picture and UV (0, 0) is its top-left corner, so the rows go in as they are.
+      texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
+      texture.colorSpace = SRGBColorSpace
+      texture.flipY = false
+      texture.needsUpdate = true
     }
+    const material = new MeshStandardMaterial({ color: texture === null ? 0xcccccc : 0xffffff, map: texture, roughness: 0.85, metalness: 0 })
+    scene.add(new Mesh(geometry, material))
+
+    const camera = new PerspectiveCamera(40, 1, 0.01, 100)
+    const view = framing(mesh.bounds)
+    const controls = new OrbitControls(camera, canvas)
+    controls.enablePan = false
+    controls.enableDamping = false
+
+    const render = (): void => renderer.render(scene, camera)
+    const resetView = (): void => {
+      camera.position.set(...view.position)
+      controls.target.copy(new Vector3(...view.target))
+      controls.update()
+      render()
+    }
+    controls.addEventListener('change', render)
+
+    const resize = (width: number, height: number): void => {
+      if (width <= 0 || height <= 0) return
+      renderer.setSize(width, height, false)
+      camera.aspect = width / height
+      camera.updateProjectionMatrix()
+      render()
+    }
+    resize(canvas.clientWidth || 480, canvas.clientHeight || 320)
+    resetView()
+
+    return {
+      resetView,
+      resize,
+      dispose() {
+        controls.removeEventListener('change', render)
+        controls.dispose()
+        geometry.dispose()
+        material.dispose()
+        texture?.dispose()
+        letGo(renderer)
+      }
+    }
+  } catch {
+    // A model this PC can't draw: let go of the context and show the plain note instead.
+    letGo(renderer)
+    return null
   }
 }

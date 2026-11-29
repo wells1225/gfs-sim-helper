@@ -16,7 +16,7 @@ import { resolveSimsFolder } from '../maker/sims.ts'
 import type { AppContext } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
+import { deleteStudio3dProject, installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
 import { decodePng, encodePng } from './package/index.ts'
 import { createStudio3dStore, sha256Hex, STUDIO3D_PROJECT_ID, type StoredStudio3dProject } from './projects/store.ts'
 import {
@@ -57,8 +57,8 @@ const DEFAULT_TITLE: Record<PictureArchetype, string> = { 'wall-painting': 'My p
 
 /** What she reads on a creation whose kind cannot go into the game yet (its donor object is not measured). */
 export const NOT_INSTALLABLE_YET: Record<PictureArchetype, string> = {
-  'wall-painting': 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then this button will work.',
-  rug: 'Rugs can’t go into your game just yet. Tyler is checking them first, and then this button will work.'
+  'wall-painting': 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.',
+  rug: 'Rugs can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
 }
 
 const UNREADABLE_PICTURE = 'Sims Helper could not read that picture. Try another one, like a photo or a PNG.'
@@ -285,26 +285,11 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       return await installStudio3dProject(ctx, { store, donorFor }, req)
     },
 
-    // Deletes Sims Helper's own copy of a creation. One that is in her game stays until she undoes its install in
-    // History: delete never touches Mods. Answers nothing-to-do once deleted, since nothing in her game changed.
+    // Deletes Sims Helper's own copy only; refused while any of it may still be in her game (install.ts).
     async 'studio3d:delete-project'(req) {
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
-      if (!STUDIO3D_PROJECT_ID.test(projectId)) return NOT_STARTED
-      return await oneAtATime(projectLock(projectId), async () => {
-        const got = await store.get(projectId)
-        if (!got.ok) return NOT_STARTED
-        if (got.stored === null) return NOTHING_TO_DO
-        const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
-        if (sims === null) {
-          if (got.stored.installed !== null) return NOT_STARTED // it may still be in a Sims folder she can't see now
-        } else {
-          if (journal === null) return NOT_STARTED
-          const onDisk = await reconcileInstall(sims, journal, got.stored)
-          if (!onDisk.ok || onDisk.active.length > 0 || onDisk.conflicts.length > 0) return NOT_STARTED
-        }
-        return (await store.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
-      })
+      return await deleteStudio3dProject(ctx, store, projectId)
     }
   }
 }

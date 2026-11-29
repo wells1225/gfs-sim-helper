@@ -33,6 +33,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -101,6 +103,7 @@ jobs:
           $exe = Join-Path $env:GITHUB_WORKSPACE 'reader/src-tauri/target/debug/sims-package2glb.exe'
           $packages = Get-ChildItem $dir -Filter '*.package' | ForEach-Object { $_.FullName }
           & $exe @packages
+          if ($LASTEXITCODE -ne 0) { throw "sims-package2glb failed: $LASTEXITCODE" }
           Get-ChildItem $dir -Recurse -Filter '*.glb' | Format-Table FullName, Length
 
       - name: Compare the reader's shapes with Sims Helper's

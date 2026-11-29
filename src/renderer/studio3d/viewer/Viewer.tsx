@@ -13,8 +13,24 @@ function prefersDark(): boolean {
   }
 }
 
+const meshKeys = new WeakMap<Studio3dPreviewMesh, number>()
+let nextMeshKey = 0
+function keyOf(mesh: Studio3dPreviewMesh): number {
+  let key = meshKeys.get(mesh)
+  if (key === undefined) {
+    key = ++nextMeshKey
+    meshKeys.set(mesh, key)
+  }
+  return key
+}
+
 /** Her creation in 3D: drag to turn it, scroll to zoom. A PC that cannot draw 3D here gets a plain note instead. */
 export function Viewer({ mesh, label }: { mesh: Studio3dPreviewMesh; label: string }) {
+  // A scene that is let go gives up its drawing context for good, so each model gets a fresh canvas.
+  return <ViewerCanvas key={keyOf(mesh)} mesh={mesh} label={label} />
+}
+
+function ViewerCanvas({ mesh, label }: { mesh: Studio3dPreviewMesh; label: string }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sceneRef = useRef<PreviewScene | null>(null)
   const [cannotDraw, setCannotDraw] = useState(false)

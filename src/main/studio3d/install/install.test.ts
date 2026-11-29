@@ -1,7 +1,7 @@
 // @vitest-environment node
 // Real integration: the real gate, safety, journal and recovery, against a temp Sims folder. Picture mode end to
 // end: pick, preview, create, preview mesh, install, Undo in History, remake, delete.
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -231,6 +231,37 @@ describe('Picture mode, end to end', () => {
       refusal: { why: 'out-of-date', detail: 'nothing-to-do' }
     })
     expect(await w.handlers['studio3d:projects']()).toEqual([])
+  })
+
+  // Neon review: History is the truth for what is in her game, even when the store never recorded the install.
+  async function forgetInstall(w: World, projectId: string, entryId: string, status: 'done' | 'needs-attention'): Promise<void> {
+    const file = join(studio3dPaths({ dataDir: w.dataDir }).projectsDir, projectId, 'project.json')
+    const stored = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    await writeFile(file, JSON.stringify({ ...stored, installed: null }))
+    const entryFile = join(w.dataDir, 'journal', `${entryId}.json`)
+    const entry = JSON.parse(await readFile(entryFile, 'utf8')) as Record<string, unknown>
+    await writeFile(entryFile, JSON.stringify({ ...entry, status }))
+  }
+
+  it('refuses to delete while History shows an install of it that stopped part way', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug')
+    const outcome = await w.handlers['studio3d:install']({ projectId: project.id })
+    if (outcome.status !== 'done') throw new Error(JSON.stringify(outcome))
+    await forgetInstall(w, project.id, outcome.entry.id, 'needs-attention')
+    expect(await w.handlers['studio3d:delete-project']({ projectId: project.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    expect(await w.handlers['studio3d:projects']()).toHaveLength(1)
+  })
+
+  it('refuses to delete when her Sims folder can’t be found and History says it is in her game', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug')
+    const outcome = await w.handlers['studio3d:install']({ projectId: project.id })
+    if (outcome.status !== 'done') throw new Error(JSON.stringify(outcome))
+    await forgetInstall(w, project.id, outcome.entry.id, 'done')
+    await rename(w.simsFolder, `${w.simsFolder}-away`)
+    expect(await w.handlers['studio3d:delete-project']({ projectId: project.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    expect(await w.handlers['studio3d:projects']()).toHaveLength(1)
   })
 
   it('picks an image through main’s dialog without ever returning the path', async () => {

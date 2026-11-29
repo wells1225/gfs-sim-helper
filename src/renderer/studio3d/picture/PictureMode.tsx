@@ -1,5 +1,5 @@
 import { ImagePlus, LoaderCircle, Sparkles } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
@@ -21,8 +21,12 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
   const [title, setTitle] = useState('')
   const [working, setWorking] = useState<'pick' | 'make' | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  // Set before the first await, so a second click that lands before the button greys out is ignored.
+  const busy = useRef(false)
 
   async function pick() {
+    if (busy.current) return
+    busy.current = true
     setWorking('pick')
     setProblem(null)
     try {
@@ -44,12 +48,14 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
     } catch {
       setProblem('Sims Helper couldn’t open the picture chooser. Try again.')
     } finally {
+      busy.current = false
       setWorking(null)
     }
   }
 
   async function make() {
-    if (picked === null) return
+    if (picked === null || busy.current) return
+    busy.current = true
     setWorking('make')
     setProblem(null)
     try {
@@ -71,6 +77,7 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
     } catch {
       setProblem('That didn’t go through. Try again in a moment.')
     } finally {
+      busy.current = false
       setWorking(null)
     }
   }

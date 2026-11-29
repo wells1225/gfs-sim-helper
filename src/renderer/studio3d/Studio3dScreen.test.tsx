@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../shared/model.ts'
@@ -148,7 +148,7 @@ describe('Studio3dScreen picture mode', () => {
 
   it('shows why a creation cannot go into the game yet, with no Add button', async () => {
     renderScreen({
-      'studio3d:projects': [project({ lastError: 'Rugs can’t go into your game just yet. Tyler is checking them first, and then this button will work.' })]
+      'studio3d:projects': [project({ lastError: 'Rugs can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.' })]
     })
     const card = (await screen.findByText('Sunny Rug')).closest('[data-slot="card"], div')!
     expect(await screen.findByText(/Rugs can’t go into your game just yet/)).toBeInTheDocument()
@@ -175,6 +175,49 @@ describe('Studio3dScreen picture mode', () => {
     expect(screen.queryByRole('button', { name: /Add to my game/ })).not.toBeInTheDocument()
     expect(api.calls.filter((call) => call.channel === 'studio3d:install')).toHaveLength(1)
     expectPlainWords()
+  })
+
+  it('a quick double click on Add to my game asks only once', async () => {
+    let answer: (value: never) => void = () => {}
+    const api = renderScreen({
+      'studio3d:projects': [project()],
+      'studio3d:install': () => new Promise<never>((resolve) => (answer = resolve))
+    })
+    const button = await screen.findByRole('button', { name: /Add to my game/ })
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(api.calls.filter((call) => call.channel === 'studio3d:install')).toHaveLength(1)
+    await act(async () => answer({ status: 'refused', refusal: { why: 'not-started' } } as never))
+  })
+
+  it('a quick double click on Make it makes only one creation', async () => {
+    const user = userEvent.setup()
+    const api = renderScreen({
+      'studio3d:pick-image': { status: 'picked', name: 'beach', bytes: new Uint8Array([255]) },
+      'studio3d:create-preview': () => new Promise<never>(() => {})
+    })
+    await user.click(await screen.findByRole('button', { name: /Choose a picture/ }))
+    const make = await screen.findByRole('button', { name: 'Make it' })
+    act(() => {
+      make.click()
+      make.click()
+    })
+    expect(api.calls.filter((call) => call.channel === 'studio3d:create-preview')).toHaveLength(1)
+  })
+
+  it('lets go of the 3D model when she hides the 3D view', async () => {
+    const user = userEvent.setup()
+    const api = renderScreen({ 'studio3d:projects': [project()], 'studio3d:preview-mesh': MESH })
+    await user.click(await screen.findByRole('button', { name: 'See it in 3D' }))
+    expect(await screen.findByTestId('studio3d-viewer')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Hide 3D view' }))
+    await user.click(screen.getByRole('button', { name: 'See it in 3D' }))
+    expect(await screen.findByTestId('studio3d-viewer')).toBeInTheDocument()
+    expect(api.calls.filter((call) => call.channel === 'studio3d:preview-mesh')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 3D view' }))
+    expect(screen.queryByText('Getting the 3D view ready…')).not.toBeInTheDocument()
   })
 
   it('asks before deleting, and deleting removes it from the list', async () => {

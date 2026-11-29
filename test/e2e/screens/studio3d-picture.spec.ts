@@ -49,7 +49,7 @@ const PAINTING = project({
   id: 's3-20261129-110000-pnt1',
   title: 'Beach Day',
   archetype: 'wall-painting',
-  lastError: 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then this button will work.'
+  lastError: 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
 })
 const INSTALLED = project({
   id: 's3-20261128-090000-rug0',

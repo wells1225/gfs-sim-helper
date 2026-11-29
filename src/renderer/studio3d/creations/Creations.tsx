@@ -1,5 +1,5 @@
 import { Eye, EyeOff, LoaderCircle, PackagePlus, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.tsx'
@@ -25,11 +25,16 @@ function CreationCard({
   const [working, setWorking] = useState<'install' | 'delete' | null>(null)
   const [outcome, setOutcome] = useState<OutcomeCopy | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  // Set before the first await, so a second click that lands before the button greys out is ignored.
+  const busy = useRef(false)
   const installed = project.status === 'installed'
   const canInstall = !installed && project.lastError === null
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setMesh(null) // her picture's pixels are not kept once the 3D view is hidden
+      return
+    }
     let live = true
     setMesh('loading')
     api
@@ -42,6 +47,8 @@ function CreationCard({
   }, [api, open, project.id, project.updatedAt])
 
   async function install() {
+    if (busy.current) return
+    busy.current = true
     setWorking('install')
     setOutcome(null)
     try {
@@ -51,11 +58,14 @@ function CreationCard({
     } catch {
       setOutcome({ title: 'That didn’t go through', detail: 'Your game is just as it was. Try again in a moment.', tone: 'warn' })
     } finally {
+      busy.current = false
       setWorking(null)
     }
   }
 
   async function remove() {
+    if (busy.current) return
+    busy.current = true
     setWorking('delete')
     setOutcome(null)
     try {
@@ -65,6 +75,7 @@ function CreationCard({
     } catch {
       setOutcome({ title: 'That didn’t go through', detail: 'Your creation is still here. Try again in a moment.', tone: 'warn' })
     } finally {
+      busy.current = false
       setWorking(null)
       setConfirmDelete(false)
     }
