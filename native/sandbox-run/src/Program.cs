@@ -7,7 +7,8 @@
 //   sandbox-run.exe --version
 //   sandbox-run.exe probe-vram
 //   sandbox-run.exe run --job <id> --tool-dir <dir> --exe <file under tool-dir> --work-root <dir>
-//                       [--input-dir <dir>] [--memory-mb <n>] [--time-sec <n>] [--env KEY=VALUE]... -- <args>...
+//                       [--input-dir <dir>] [--memory-mb <n>] [--time-sec <n>] [--profile appcontainer|restricted]
+//                       [--env KEY=VALUE]... -- <args>...
 //   sandbox-run.exe cleanup --job <id> --work-root <dir>
 using System;
 using System.Collections.Generic;
@@ -29,11 +30,12 @@ namespace SandboxRun
         public string LogPath;      // WorkDir\log.txt: the child's stdout and stderr go here, never to the launcher's stdout
         public long MemoryBytes;
         public int TimeSeconds;
+        public string Profile = "appcontainer"; // "appcontainer" (Blender, K2) or "restricted" (GPU tools: restricted token + job, section 2.4)
         public List<string> Args = new List<string>();
         public SortedDictionary<string, string> Env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>What happened to one start. Status: exited, timeout, refused, failed.</summary>
+    /// <summary>What happened to one start. Status: exited, timeout, memory, refused, failed.</summary>
     public sealed class SandboxResult
     {
         public string Status;
@@ -151,6 +153,10 @@ namespace SandboxRun
                         int sec;
                         if (!int.TryParse(v, out sec) || sec < 1 || sec > 7200) return "bad --time-sec";
                         spec.TimeSeconds = sec;
+                        break;
+                    case "--profile":
+                        if (v != "appcontainer" && v != "restricted") return "bad --profile";
+                        spec.Profile = v;
                         break;
                     case "--env":
                         int eq = v.IndexOf('=');
