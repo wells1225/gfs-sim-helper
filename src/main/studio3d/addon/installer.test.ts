@@ -613,9 +613,10 @@ describe('add-on handlers', () => {
     } as unknown as AppContext
   }
 
-  it('answers not ready by default, without reading or writing anything', async () => {
+  // PR 3D-4 turned STUDIO3D_READY on, so the switched-off path is asked for by name.
+  it('answers not ready when switched off, without reading or writing anything', async () => {
     const w = await world('tight-local')
-    const handlers = studio3dAddonHandlers(context(w, []))
+    const handlers = studio3dAddonHandlers(context(w, []), { enabled: false })
     expect(await handlers['studio3d:addon-status']()).toMatchObject({ ready: false })
     expect(await handlers['studio3d:addon-install']({ by: 'install-all' })).toMatchObject({ status: 'refused', why: 'not-ready' })
     expect(await exists(w.paths.addonDir)).toBe(false)
