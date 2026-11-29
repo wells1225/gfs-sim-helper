@@ -342,6 +342,24 @@ describe('Colors (PR 3D-9), through the real handlers', () => {
     expect(await savesAndTray(w)).toEqual(['precious save data', 'precious tray data'])
   })
 
+  it('refuses a color list that could never be saved before holding on to it, and echoes no bad id', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug')
+    const tooMany = Array.from({ length: 8 }, (_, i) => ({ name: `c${i}`, colorHex: `#0000${(i + 16).toString(16)}` }))
+    for (const swatches of [
+      'red',
+      tooMany,
+      [{ name: 'x', colorHex: 'red' }],
+      [null],
+      [{ name: 'Again', colorHex: '#9cc3e0' }, { name: 'Again', colorHex: '#9CC3E0' }]
+    ]) {
+      expect(await saveColors(w, project.id, swatches)).toEqual({ status: 'refused' })
+    }
+    const bad = await w.handlers['studio3d:create-preview']({ mode: 'picture', archetype: 'rug', projectId: '../escape', swatches: [] } as never)
+    expect(bad).toMatchObject({ projectId: '', eligibility: { kind: 'not-ready' } })
+    expect((await onlyProject(w)).swatches).toEqual(project.swatches)
+  })
+
   it('takes a color away, and refuses a repeated color or an unknown creation without changing anything', async () => {
     const w = await makeWorld()
     const project = await create(w, 'rug')
@@ -351,8 +369,9 @@ describe('Colors (PR 3D-9), through the real handlers', () => {
     if (one.status !== 'ready') throw new Error(JSON.stringify(one))
     expect(one.project.swatches.map((s) => s.colorHex)).toEqual([project.swatches[0]!.colorHex, '#9cc3e0'])
 
-    const repeated = await saveColors(w, project.id, [{ name: 'Again', colorHex: '#9cc3e0' }, { name: 'Again', colorHex: '#9cc3e0' }])
-    expect(repeated).toMatchObject({ status: 'failed', why: 'error' })
+    // Her original's own chip again only shows up against the saved project, so it is refused on save.
+    const sameAsOriginal = await saveColors(w, project.id, [{ name: 'Again', colorHex: project.swatches[0]!.colorHex }])
+    expect(sameAsOriginal).toMatchObject({ status: 'failed', why: 'error' })
     expect((await onlyProject(w)).swatches).toEqual(one.project.swatches)
     expect(await saveColors(w, 's3-20261129-120000-zzzz', [])).toMatchObject({ status: 'failed' })
     expect(await saveColors(w, '../escape', [])).toEqual({ status: 'refused' })

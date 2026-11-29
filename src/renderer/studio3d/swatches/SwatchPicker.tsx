@@ -186,7 +186,10 @@ export function SwatchPicker({
               aria-label="Pick your own color"
               value={ownColor}
               disabled={saving}
-              onChange={(e) => setOwnColor(e.target.value.toLowerCase())}
+              onChange={(e) => {
+                setOwnColor(e.target.value.toLowerCase())
+                setProblem(null)
+              }}
               className="h-10 w-14 cursor-pointer rounded-lg border border-border bg-card p-1"
             />
             <Input
@@ -201,7 +204,14 @@ export function SwatchPicker({
             <Button onClick={() => void add({ name: ownName.trim(), colorHex: ownColor })} disabled={saving}>
               Add this color
             </Button>
-            <Button variant="ghost" onClick={() => setAdding(false)} disabled={saving}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setAdding(false)
+                setProblem(null)
+              }}
+              disabled={saving}
+            >
               Done
             </Button>
           </div>
@@ -220,8 +230,9 @@ export function SwatchPicker({
       )}
       {!COLORS_IN_GAME_YET && project.swatches.length > 1 && (
         <p className="text-sm text-muted-foreground">
-          Your colors show here right away. Tyler is checking colors in the game first, so for now “Add to my game” puts
-          in the original.
+          {project.status === 'installed'
+            ? 'Your colors show here right away. Tyler is checking colors in the game first, so for now the copy in your game keeps the original.'
+            : 'Your colors show here right away. Tyler is checking colors in the game first, so for now “Add to my game” puts in the original.'}
         </p>
       )}
     </section>

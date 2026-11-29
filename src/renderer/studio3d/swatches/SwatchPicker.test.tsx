@@ -153,6 +153,38 @@ describe('SwatchPicker', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('clears an old problem when she closes the panel or picks another color', async () => {
+    renderPicker(project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a color' }))
+    const picker = screen.getByLabelText('Pick your own color') as HTMLInputElement
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setValue.call(picker, '#a3b18a')
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add this color' }))
+    expect(screen.getByRole('alert').textContent).toBe('You already have that color.')
+    setValue.call(picker, '#123456')
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Add this color' }))
+    cleanup()
+    renderPicker(project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a color' }))
+    const again = screen.getByLabelText('Pick your own color') as HTMLInputElement
+    setValue.call(again, '#a3b18a')
+    again.dispatchEvent(new Event('input', { bubbles: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add this color' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('does not point at “Add to my game” once the creation is already in her game', () => {
+    renderPicker({ ...project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]), status: 'installed' })
+    const text = screen.getByTestId('studio3d-swatches').textContent ?? ''
+    expect(text).not.toMatch(/Add to my game/)
+    expect(text).toMatch(/the copy in your game keeps the original/)
+    expect(text).not.toMatch(FORBIDDEN_HER_JARGON)
+  })
+
   it('tells her colors go into the game later, in plain words', () => {
     renderPicker(project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]))
     const text = screen.getByTestId('studio3d-swatches').textContent ?? ''
@@ -185,5 +217,22 @@ describe('Creations with colors', () => {
     await waitFor(() =>
       expect(api.calls.filter((c) => c.channel === 'studio3d:preview-mesh').map((c) => (c.req as { swatchIndex: number }).swatchIndex)).toEqual([0, 1])
     )
+  })
+
+  it('goes back to the original when the color in view is gone', async () => {
+    const api = fakeApi({ 'studio3d:preview-mesh': () => null })
+    const three = project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }, { index: 2, name: 'Sky', colorHex: '#9cc3e0' }])
+    const view = (p: Studio3dProject) => (
+      <ApiProvider value={api}>
+        <Creations projects={[p]} openId={p.id} onOpen={() => {}} onChanged={() => {}} />
+      </ApiProvider>
+    )
+    const { rerender } = render(view(three))
+    await userEvent.click(screen.getByRole('radio', { name: 'Sky' }))
+    rerender(view(project([ORIGINAL], '2026-11-29T12:05:00.000Z')))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Original' }).getAttribute('aria-checked')).toBe('true'))
+    const asked = api.calls.filter((c) => c.channel === 'studio3d:preview-mesh').map((c) => (c.req as { swatchIndex: number }).swatchIndex)
+    expect(asked.at(-1)).toBe(0)
+    expect(asked).not.toContain(3)
   })
 })

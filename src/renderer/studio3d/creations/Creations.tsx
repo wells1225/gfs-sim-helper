@@ -26,7 +26,9 @@ function CreationCard({
   const [working, setWorking] = useState<'install' | 'delete' | null>(null)
   const [outcome, setOutcome] = useState<OutcomeCopy | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [swatchIndex, setSwatchIndex] = useState(0)
+  const [picked, setSwatchIndex] = useState(0)
+  // Back to her original when the color in view is gone (taken away, or a remake that keeps only the original).
+  const swatchIndex = picked < project.swatches.length ? picked : 0
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
   const installed = project.status === 'installed'

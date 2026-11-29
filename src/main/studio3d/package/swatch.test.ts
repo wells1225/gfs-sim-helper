@@ -3,7 +3,7 @@ import { COLORS_IN_GAME_YET, SWATCH_NAME_AT_MOST, SWATCHES_AT_MOST } from '../..
 import type { Studio3dSwatch } from '../../../shared/model.ts'
 import { admitPackage } from './admit.ts'
 import { compileObjectPackage } from './compile.ts'
-import { decodeMtstChunk, decodePackage, findRefChunk } from './decode.ts'
+import { decodeMatdChunk, decodeMtstChunk, decodePackage, decodeRcol, findRefChunk } from './decode.ts'
 import { fnv32 } from './hash.ts'
 import { createGoldenCubeInput } from './k1-cube.ts'
 import {
@@ -71,6 +71,11 @@ describe('planSwatches', () => {
     expect(planSwatches(ORIGINAL, [])).toEqual([ORIGINAL])
   })
 
+  it('stores the original chip in lowercase, the way the project store reads it back', () => {
+    expect(planSwatches({ ...ORIGINAL, colorHex: '#C88A4A' }, [])![0]!.colorHex).toBe('#c88a4a')
+    expect(planSwatches({ ...ORIGINAL, colorHex: '#C88A4A' }, [{ name: 'x', colorHex: '#c88a4a' }])).toBeNull()
+  })
+
   it('cuts a long name to 30 code points', () => {
     const plan = planSwatches(ORIGINAL, [{ name: '🌸'.repeat(40), colorHex: '#ffffff' }])
     expect(Array.from(plan![1]!.name)).toHaveLength(30)
@@ -106,6 +111,15 @@ describe('tintTexture', () => {
     const avg = (out.rgba[0]! + out.rgba[4]!) / 2
     expect(Math.abs(avg - 0x80)).toBeLessThanOrEqual(24)
     expect(tintTexture(base, '#808080').rgba).toEqual(out.rgba) // the same every time
+  })
+
+  it('ignores see-through pixels, so a cutout on a clear background keeps its color', () => {
+    // Left half clear black, right half an opaque flat color: the opaque half must become the chip, not white.
+    const img = flat(4, 1, [0, 0, 0, 0])
+    for (let x = 2; x < 4; x += 1) img.rgba.set([200, 120, 60, 255], x * 4)
+    const out = tintTexture(img, '#a3b18a')
+    expect(Array.from(out.rgba.subarray(8, 12))).toEqual([0xa3, 0xb1, 0x8a, 255])
+    expect(out.rgba[3]).toBe(0)
   })
 
   it('handles an all-black picture without dividing by zero', () => {
@@ -261,7 +275,24 @@ describe('compileSwatchPackage', () => {
     expect(result.bytes.length).toBeLessThan(COMPILER_CAPS.maxPackageBytes)
     const dsts = decodePackage(result.bytes).resources.filter((r) => r.entry.type === RESOURCE_TYPES.DST)
     expect(dsts).toHaveLength(STUDIO3D_SWATCHES_AT_MOST + 2)
+    // Every color's material points at its own diffuse and the one shared normal and shiny map.
+    const lod0 = decodePackage(result.bytes).resources.find((r) => r.entry.type === RESOURCE_TYPES.MLOD)!
+    const rcol = decodeRcol(lod0.entry.data)
+    const matds = rcol.chunks.slice(5).map((c) => decodeMatdChunk(c.data))
+    expect(matds).toHaveLength(STUDIO3D_SWATCHES_AT_MOST)
+    expect(new Set(matds.map((m) => m.diffuseMap!.instance)).size).toBe(STUDIO3D_SWATCHES_AT_MOST)
+    expect(new Set(matds.map((m) => m.normalMap?.instance)).size).toBe(1)
+    expect(new Set(matds.map((m) => m.specularMap?.instance)).size).toBe(1)
+    expect(matds[0]!.normalMap).not.toBeNull()
+    expect(matds[0]!.specularMap).not.toBeNull()
   }, 120_000)
+
+  it('refuses a color whose name is not text instead of crashing', () => {
+    const input = cubeWith(PALETTE.slice(0, 1))
+    const bad = { ...input, swatches: [input.swatches[0]!, { ...input.swatches[1]!, name: 7 as unknown as string }] }
+    const result = compileAll(bad)
+    expect(result.ok).toBe(false)
+  })
 
   it('refuses too many colors, a repeated name and a donor whose MTST has no variant field', () => {
     const nine = cubeWith(PALETTE.slice(0, 7))

@@ -11,7 +11,7 @@ import { admitPackage } from './admit.ts'
 import { encodeDstImage, packNormalMapRgba } from './bc.ts'
 import { encodeCobj } from './cobj.ts'
 import { compileObjectPackage, type CompileObjectResult } from './compile.ts'
-import { decodeMatdChunk, decodeMtstChunk, decodePackage, findRefChunk } from './decode.ts'
+import { decodeMatdChunk, decodeMtstChunk, decodePackage, findRefChunk, type ResourceKey } from './decode.ts'
 import { fnv32, makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
 import { encodeObjd } from './objd.ts'
 import {
@@ -100,8 +100,8 @@ function cleanName(raw: unknown): string {
  */
 export function planSwatches(original: Studio3dSwatch, specs: unknown): Studio3dSwatch[] | null {
   if (!Array.isArray(specs) || specs.length > STUDIO3D_SWATCHES_AT_MOST - 1) return null
-  const first: Studio3dSwatch = { index: 0, name: original.name, colorHex: original.colorHex }
-  const seen = new Set<string>([original.colorHex.toLowerCase()])
+  const first: Studio3dSwatch = { index: 0, name: original.name, colorHex: original.colorHex.toLowerCase() }
+  const seen = new Set<string>([first.colorHex])
   const out: Studio3dSwatch[] = [first]
   for (const spec of specs as unknown[]) {
     if (typeof spec !== 'object' || spec === null) return null
@@ -129,12 +129,16 @@ export function tintTexture(base: RgbaImage, colorHex: string): RgbaImage {
   const target = [(argb >>> 16) & 0xff, (argb >>> 8) & 0xff, argb & 0xff] as const
   const src = base.rgba
   const count = base.width * base.height
+  // Weighted by alpha, so a clear background (often black or white under alpha 0) does not move the average.
   let sum = 0
+  let weight = 0
   for (let i = 0; i < count; i += 1) {
     const o = i * 4
-    sum += LUMA[0] * src[o]! + LUMA[1] * src[o + 1]! + LUMA[2] * src[o + 2]!
+    const a = src[o + 3]!
+    sum += a * (LUMA[0] * src[o]! + LUMA[1] * src[o + 1]! + LUMA[2] * src[o + 2]!)
+    weight += a
   }
-  const average = count > 0 ? sum / count : 0
+  const average = weight > 0 ? sum / weight : 0
   const out = new Uint8Array(src.length)
   for (let i = 0; i < count; i += 1) {
     const o = i * 4
@@ -223,6 +227,7 @@ function validateSwatchInput(input: CompileObjectInput, options: CompileSwatchOp
   for (const sw of input.swatches) add(validateCompileInput({ ...input, swatches: [sw] }))
   const names = new Set<string>()
   for (const sw of input.swatches) {
+    if (typeof sw.name !== 'string') continue // the frozen validator above already refused it
     const lower = sw.name.toLowerCase()
     if (names.has(lower)) add([{ code: 'bad-swatches', detail: `Duplicate swatch name "${sw.name}"` }])
     names.add(lower)
@@ -511,6 +516,7 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     const variantByInstance = new Map<bigint, string>()
     const colorsByInstance = new Map<bigint, readonly number[]>()
     const mtstVariants: number[][] = []
+    const packedDsts = new Set(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.DST).map((r) => tgiMapKey(r.entry)))
 
     for (const res of decoded.resources) {
       const seed = seedByKey.get(tgiMapKey(res.entry))
@@ -577,8 +583,11 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
             }
             if (entry.state !== MTST_SWATCH_STATE) problems.push(`LOD${lod} MTST entry ${i} state is not the swatch state`)
             const matd = decodeMatdChunk(hit.chunk.data)
-            if (matd.diffuseMap?.instance !== materials[i]!.diffuseKey.instance) {
-              problems.push(`LOD${lod} MTST entry ${i} does not reach color ${i}'s texture`)
+            const m = materials[i]!
+            const reaches = (got: ResourceKey | null, want: TGIKey | undefined) =>
+              want === undefined ? got === null : got !== null && packedDsts.has(tgiMapKey(got)) && tgiMapKey(got) === tgiMapKey(want)
+            if (!reaches(matd.diffuseMap, m.diffuseKey) || !reaches(matd.normalMap, m.normalKey) || !reaches(matd.specularMap, m.specularKey)) {
+              problems.push(`LOD${lod} MTST entry ${i} does not reach color ${i}'s textures`)
             }
           })
         }

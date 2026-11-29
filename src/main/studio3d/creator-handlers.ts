@@ -66,7 +66,8 @@ const UNREADABLE_PICTURE = 'Sims Helper could not read that picture. Try another
 const NOT_SAVED = 'Sims Helper could not save your creation. Try again in a moment.'
 
 function notReadyPreview(req: Studio3dCreateRequest | undefined): Studio3dCreatePreview {
-  return { id: '', projectId: req?.projectId ?? '', text: '', sendsToClaude: false, eligibility: { kind: 'not-ready' }, estimatedMaxCents: 0 }
+  const projectId = typeof req?.projectId === 'string' && STUDIO3D_PROJECT_ID.test(req.projectId) ? req.projectId : ''
+  return { id: '', projectId, text: '', sendsToClaude: false, eligibility: { kind: 'not-ready' }, estimatedMaxCents: 0 }
 }
 
 /** The PNG, JPEG or WebP signature at the start of a file, else null. */
@@ -195,11 +196,16 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       // Her color list for a creation she already has (PR 3D-9): checked again when she saves it.
       if (enabled && req && req.swatches !== undefined) {
         if (typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return notReadyPreview(req)
+        // Checked now against a chip no color can have, so a list that could never be saved is not kept; the
+        // original's own chip is checked against the saved project on save. Only the cleaned copy is kept.
+        const plan = planSwatches({ index: 0, name: '', colorHex: '' }, req.swatches)
+        if (plan === null) return notReadyPreview(req)
+        const swatches = plan.slice(1).map((s) => ({ name: s.name, colorHex: s.colorHex }))
         const now = ctx.clock.now().getTime()
         for (const [id, item] of pendingColors) if (now - item.at > PREVIEW_LIFE_MS) pendingColors.delete(id)
         while (pendingColors.size >= PREVIEWS_AT_MOST) pendingColors.delete(pendingColors.keys().next().value!)
         const id = `s3c-${ctx.newId()}`
-        pendingColors.set(id, { at: now, projectId: req.projectId, swatches: req.swatches })
+        pendingColors.set(id, { at: now, projectId: req.projectId, swatches })
         const text = 'Your colors stay on this PC. Nothing is sent anywhere.'
         return { id, projectId: req.projectId, text, sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0 }
       }
