@@ -141,6 +141,7 @@ export function createFixtureHost(fixtureRoot: string, overrides: Partial<Host> 
     env: overrides.env ?? baseEnv,
     readRegistry: overrides.readRegistry ?? (async () => undefined),
     listProcesses: overrides.listProcesses ?? (async () => []),
-    fileVersion: overrides.fileVersion ?? readPeFileVersion
+    fileVersion: overrides.fileVersion ?? readPeFileVersion,
+    probeNvidiaGpu: overrides.probeNvidiaGpu ?? (async () => null)
   }
 }

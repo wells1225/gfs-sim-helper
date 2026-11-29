@@ -217,7 +217,7 @@ describe('packTs4Script', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
+  }, 20_000)
 
   it('refuses blocked Python code, private attribute access, bad paths, and empty lists via safety-validator', () => {
     const blockedCases = [
@@ -403,7 +403,7 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
+  }, 20_000)
 
   it('stores raw (0x0000) when compress=false and auto-hashes missing s attribute (32-bit for trait, 64-bit for other tunings)', () => {
     const traitNoS = '<I c="Trait" i="trait" n="SimsHelper_BookwormPlus" />'

@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AppPaths } from './ports.ts'
 
 export interface AppPathsInput {
@@ -56,5 +56,31 @@ export function appPaths({ localAppData, appData, desktopDir, env = {} }: AppPat
     desktopDir,
     oneDriveRoots,
     curseForgeInstanceFile
+  }
+}
+
+export interface Studio3dPaths {
+  addonDir: string // <dataDir>\addons\studio3d\, written only by the gate with reason 'addon'
+  downloadsDir: string // <addonDir>\downloads\<file>.part, the only place the gate's append op works
+  toolsDir: string // <addonDir>\tools\<componentId>\, verified binaries that get started
+  libraryDir: string // <addonDir>\library\, CC0 materials and kits
+  outboxDir: string // <addonDir>\outbox\<jobId>\, one job's inputs
+  installedFile: string // <addonDir>\installed.json, written last: only a component listed there is installed
+  projectsDir: string // <dataDir>\studio3d\projects\<projectId>\, her creations (reason 'state'); Remove never deletes these
+  workDir: string // <localAppData>\SimsHelperWork\<jobId>\, outside dataDir, written by the sandboxed tool only
+}
+
+/** v0.6.0 3D Creator folders, derived from AppPaths so no AppPaths field changes. */
+export function studio3dPaths(paths: Pick<AppPaths, 'dataDir'>): Studio3dPaths {
+  const addonDir = join(paths.dataDir, 'addons', 'studio3d')
+  return {
+    addonDir,
+    downloadsDir: join(addonDir, 'downloads'),
+    toolsDir: join(addonDir, 'tools'),
+    libraryDir: join(addonDir, 'library'),
+    outboxDir: join(addonDir, 'outbox'),
+    installedFile: join(addonDir, 'installed.json'),
+    projectsDir: join(paths.dataDir, 'studio3d', 'projects'),
+    workDir: join(dirname(paths.dataDir), 'SimsHelperWork')
   }
 }

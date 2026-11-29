@@ -1,6 +1,7 @@
 // The write gate: the only code in the app that changes the disk (contracts.md, section 5).
 // It checks a whole request first, and only then does the ops itself. Any doubt while checking refuses.
 import { createHash, randomBytes } from 'node:crypto'
+import { constants } from 'node:fs'
 import type { BigIntStats, Stats } from 'node:fs'
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, stat, unlink } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
@@ -19,6 +20,7 @@ export type Zone =
   | 'caches'
   | 'options'
   | 'app-data'
+  | 'addon'
   | 'report'
   | 'mod-folder'
   | 'sims-other'
@@ -35,30 +37,37 @@ export interface GateRoots {
 
 export interface SortedPath {
   zone: Zone
-  /** The path is the Mods folder or the app data folder itself, not something inside it. */
+  /**
+   * The path is the Mods folder, the app data folder or the add-on folder itself, not something inside it. The
+   * `addons` folder that holds the add-on folder counts as one too: like them it is made, and never removed.
+   */
   atRoot: boolean
   /** Written out in full, in the one form Windows cannot read as a different path. */
   wellFormed: boolean
 }
 
-type WriteUse = 'mkdir' | 'copy-to' | 'move' | 'write-create' | 'write-replace' | 'remove'
+type WriteUse = 'mkdir' | 'copy-to' | 'move' | 'write-create' | 'write-replace' | 'remove' | 'append'
 
 // The table in briefs/pr-08.md. An op in any other zone is refused. Nothing in Mods is ever
 // removed or overwritten, and nothing but a cache is ever removed from the Sims folder. The mod folder takes
-// only her request file and its folder, and only for a mod-request (modFolderWrite says which names).
-// The one exception in Mods (v0.5.0) is Mods/Resource.cfg, a zone of its own: that one file may be replaced
-// (replaceWhatIsThere says when), and moved like a mod. It is never made in place and never removed, so a
-// missing one is written in app data and moved in, and Undo moves it back out.
+// only her request file and its folder for a mod-request, and one PC report file and its folder for a pc-report
+// (modFolderWrite says which names). The one exception in Mods (v0.5.0) is Mods/Resource.cfg, a zone of its own:
+// that one file may be replaced (replaceWhatIsThere says when), and moved like a mod. It is never made in place
+// and never removed, so a missing one is written in app data and moved in, and Undo moves it back out. The add-on
+// folder (v0.6.0) takes every op, from an addon request and from no other (inAddonAlone), and an append goes
+// nowhere else: only onto a download part (isDownloadPart).
 const WRITE_ZONES: Record<WriteUse, readonly Zone[]> = {
-  mkdir: ['mods', 'app-data', 'mod-folder'],
-  'copy-to': ['app-data'],
-  move: ['mods', 'resource-cfg', 'app-data'],
-  'write-create': ['app-data', 'report', 'mod-folder'],
-  'write-replace': ['options', 'resource-cfg', 'app-data'],
-  remove: ['caches', 'app-data']
+  mkdir: ['mods', 'app-data', 'mod-folder', 'addon'],
+  'copy-to': ['app-data', 'addon'],
+  move: ['mods', 'resource-cfg', 'app-data', 'addon'],
+  'write-create': ['app-data', 'report', 'mod-folder', 'addon'],
+  'write-replace': ['options', 'resource-cfg', 'app-data', 'addon'],
+  remove: ['caches', 'app-data', 'addon'],
+  append: ['addon']
 }
 // The source of a copy is only read: anywhere in the Sims folder (saves too: that is the backup) or app data,
-// and a delivered mod in the mod folder for a mod-install (modFolderRead says which).
+// a delivered mod in the mod folder for a mod-install (modFolderRead says which), and the add-on folder for an
+// addon request (inAddonAlone).
 const READ_ZONES: readonly Zone[] = [
   'forbidden',
   'mods',
@@ -67,7 +76,8 @@ const READ_ZONES: readonly Zone[] = [
   'options',
   'sims-other',
   'app-data',
-  'mod-folder'
+  'mod-folder',
+  'addon'
 ]
 // A write to one of these needs the game closed and a verified backup.
 const GUARDED_ZONES: readonly Zone[] = ['mods', 'resource-cfg', 'caches', 'options']
@@ -92,7 +102,17 @@ const NEW_SLOT_NAME = /^Slot_0[0-9a-f]{7}\.save$/
 const MOD_FOLDER_NAME = 'Sims Helper Mods'
 const REQUESTS_FOLDER = 'requests'
 const REQUEST_NAME = /^r-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
+// pc-report: one sanitized PC report file, in its own folder of the mod folder.
+const PC_REPORTS_FOLDER = 'pc-reports'
+const PC_REPORT_NAME = /^pc-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
 const DELIVERIES_FOLDER = 'from-tyler'
+// addon (v0.6.0, docs/plan/v0.6.0-3d-creator.md section 2.1): <dataDir>\addons\studio3d, the names app-paths.ts
+// gives it. Programs in it get started, so it is a zone of its own inside app data. An append adds only to
+// <dataDir>\addons\studio3d\downloads\<name>.part.
+const ADDONS_FOLDER = 'addons'
+const ADDON_FOLDER = 'studio3d'
+const DOWNLOADS_FOLDER = 'downloads'
+const PART_ENDING = '.part'
 // Folders the mod folder may never be inside: Windows itself, programs, and the hidden app folders.
 // AppData is not one of them: Windows keeps its temp folder there, and dataDir is kept apart on its own.
 const SYSTEM_FOLDER_NAMES = new Set([
@@ -189,7 +209,20 @@ export function sortPath(pathApi: PlatformPath, roots: GateRoots, target: unknow
   }
 
   const inData = partsBelow(parts, looseParts(pathApi, roots.dataDir), fold)
-  if (inData !== null) return sorted('app-data', inData.length === 0)
+  if (inData !== null) {
+    const [first, second] = inData
+    if (first !== undefined && looseFold(first) === ADDONS_FOLDER) {
+      // A name only the wide fold reads as addons or studio3d is in no zone: a disk that reads it the same way
+      // would open the add-on folder under a name that sorts as plain app data.
+      if (fold(first) !== ADDONS_FOLDER) return sorted('none')
+      // The folder that holds the add-on folder is like a root: removing or moving it would take the add-on along.
+      if (second === undefined) return sorted('app-data', true)
+      if (looseFold(second) === ADDON_FOLDER) {
+        return fold(second) === ADDON_FOLDER ? sorted('addon', inData.length === 2) : sorted('none')
+      }
+    }
+    return sorted('app-data', inData.length === 0)
+  }
 
   if (roots.modFolder !== undefined && roots.modFolder !== null) {
     const inMods = partsBelow(parts, looseParts(pathApi, roots.modFolder), fold)
@@ -321,7 +354,10 @@ interface Asked {
   desktopDir: string
   oneDriveRoots: string[]
   saveCopiesDir: string | null
-  /** What deps.modFolderRoot() said, asked once for this request, and only for a mod-request or mod-install. */
+  /**
+   * What deps.modFolderRoot() said, asked once for this request, and only for a mod-request, mod-install or
+   * pc-report.
+   */
   modFolderRoot: string | null
 }
 
@@ -360,6 +396,8 @@ const savesOrTray = (path: string): GateRefusal => ({ reason: 'saves-or-tray', p
 const PUT_BACK = 'save-put-back'
 const MOD_REQUEST = 'mod-request'
 const MOD_INSTALL = 'mod-install'
+const PC_REPORT = 'pc-report'
+const ADDON = 'addon'
 const linkEscape = (path: string): GateRefusal => ({ reason: 'link-escape', path })
 // The gate could not find out. It never guesses, and it never blames the path for it.
 const checkFailed = (path: unknown): GateRefusal => ({ reason: 'check-failed', path: shown(path) })
@@ -367,7 +405,7 @@ const checkFailed = (path: unknown): GateRefusal => ({ reason: 'check-failed', p
 /** A copy of the op with only the fields the gate knows, or null when it is not an op the gate knows. */
 function readOp(op: unknown): WriteOp | null {
   if (typeof op !== 'object' || op === null) return null
-  const { op: kind, path, from, to, data, mode } = op as Record<string, unknown>
+  const { op: kind, path, from, to, data, mode, at } = op as Record<string, unknown>
   if ((kind === 'mkdir' || kind === 'remove') && typeof path === 'string') return { op: kind, path }
   if ((kind === 'copy' || kind === 'move') && typeof from === 'string' && typeof to === 'string') {
     return { op: kind, from, to }
@@ -379,6 +417,17 @@ function readOp(op: unknown): WriteOp | null {
     (typeof data === 'string' || data instanceof Uint8Array)
   ) {
     return { op: kind, path, data, mode }
+  }
+  // `at` is a whole number of bytes a file can have. Anything else is not an append the gate knows.
+  if (
+    kind === 'append' &&
+    typeof path === 'string' &&
+    data instanceof Uint8Array &&
+    typeof at === 'number' &&
+    Number.isSafeInteger(at) &&
+    at >= 0
+  ) {
+    return { op: kind, path, data, at }
   }
   return null
 }
@@ -404,7 +453,8 @@ function readRequest(deps: GateDeps, request: WriteRequest): Asked | GateRefusal
     desktopDir,
     oneDriveRoots: [...oneDriveRoots],
     saveCopiesDir: typeof saveCopiesDir === 'string' ? saveCopiesDir : null,
-    modFolderRoot: reason === MOD_REQUEST || reason === MOD_INSTALL ? askModFolderRoot(deps) : null
+    modFolderRoot:
+      reason === MOD_REQUEST || reason === MOD_INSTALL || reason === PC_REPORT ? askModFolderRoot(deps) : null
   }
 }
 
@@ -433,6 +483,38 @@ function pathUses(op: WriteOp): [string, WriteUse | 'read'][] {
     ]
   }
   return [[op.path, op.op === 'write' ? `write-${op.mode}` : op.op]]
+}
+
+/**
+ * The add-on folder and the addon reason belong to each other alone. True when a path may be used by this
+ * request at all: a path in the add-on folder only by an addon request, and by an addon request no other path.
+ * It holds for every path of every op, a copy's source too: no other reason reads the add-on's files, and an
+ * addon request reads nothing it could carry in from outside (the key, a save, a mod).
+ */
+function inAddonAlone(asked: Asked, zone: Zone): boolean {
+  return (zone === 'addon') === (asked.purpose === ADDON)
+}
+
+/** The one kind of file an append adds to: <dataDir>\addons\studio3d\downloads\<name>.part, no deeper. */
+function isDownloadPart(ground: Ground, target: string): boolean {
+  const parts = looseParts(nativePath, target)
+  const names = parts === null ? null : partsBelow(parts, looseParts(nativePath, ground.roots.dataDir), fold)
+  if (names?.length !== 4) return false
+  const [addons, addon, downloads, name] = names.map(fold) as [string, string, string, string]
+  if (addons !== ADDONS_FOLDER || addon !== ADDON_FOLDER || downloads !== DOWNLOADS_FOLDER) return false
+  return name.endsWith(PART_ENDING) && name.length > PART_ENDING.length
+}
+
+/**
+ * A part that is already there must be a plain file with one name. Bytes added to a file with a second name
+ * would show up under that name too: in a tool that gets started, or anywhere else on the drive.
+ */
+async function isPlainPartOrMissing(target: string): Promise<boolean> {
+  const found = await lstat(target, { bigint: true }).catch((err: unknown) => {
+    if (isMissing(err)) return null
+    throw err
+  })
+  return found === null || (found.isFile() && found.nlink === 1n)
 }
 
 /** The path is a saves or Tray folder, or inside one, wherever that folder is. */
@@ -586,12 +668,24 @@ function namesInModFolder(ground: Ground, target: string): string[] | null {
   return partsBelow(parts, looseParts(nativePath, root), fold)
 }
 
-/** Her request, and the folder it goes in: the only writes the mod folder takes, and only for a mod-request. */
+/**
+ * The only writes the mod folder takes: her request and the folder it goes in, only for a mod-request; and a PC
+ * report and the folder it goes in, only for a pc-report. Neither purpose may write the other's names.
+ */
 function modFolderWrite(asked: Asked, ground: Ground, use: WriteUse, target: string): boolean {
   const names = namesInModFolder(ground, target)
-  if (asked.purpose !== MOD_REQUEST || names === null || names[0] !== REQUESTS_FOLDER) return false
-  if (use === 'mkdir') return names.length === 1
-  return use === 'write-create' && names.length === 2 && REQUEST_NAME.test(names[1]!)
+  if (names === null) return false
+  if (asked.purpose === MOD_REQUEST) {
+    if (names[0] !== REQUESTS_FOLDER) return false
+    if (use === 'mkdir') return names.length === 1
+    return use === 'write-create' && names.length === 2 && REQUEST_NAME.test(names[1]!)
+  }
+  if (asked.purpose === PC_REPORT) {
+    if (names[0] !== PC_REPORTS_FOLDER) return false
+    if (use === 'mkdir') return names.length === 1
+    return use === 'write-create' && names.length === 2 && PC_REPORT_NAME.test(names[1]!)
+  }
+  return false
 }
 
 /** A delivered mod, below from-tyler/, read for a mod-install: the only reads the mod folder allows. */
@@ -684,9 +778,13 @@ async function checkWrite(
   const named = sortPath(nativePath, ground.roots, target)
   if (named.zone === 'forbidden') return savesOrTray(target)
   if (!named.wellFormed || !mayWrite(use, named)) return outside(target)
+  if (!inAddonAlone(asked, named.zone)) return outside(target)
+  if (use === 'append' && !isDownloadPart(ground, target)) return outside(target)
   if (named.zone === 'mod-folder' && !modFolderWrite(asked, ground, use, target)) return outside(target)
   // A mod-request writes her request into the mod folder, and nothing anywhere else.
   if (asked.purpose === MOD_REQUEST && named.zone !== 'mod-folder') return outside(target)
+  // A pc-report writes one PC report into the mod folder, and nothing anywhere else.
+  if (asked.purpose === PC_REPORT && named.zone !== 'mod-folder') return outside(target)
   if (named.zone === 'report' && ground.realRoots.desktopDir === null) return checkFailed(target)
   try {
     const real = await glance.real(target)
@@ -694,12 +792,15 @@ async function checkWrite(
     if (sorted === null) return savesOrTray(target)
     if (sorted.zone !== named.zone || !mayWrite(use, sorted)) return linkEscape(target)
     if (await isAlsoInForbidden(ground, glance, target)) return savesOrTray(target)
-    if (named.zone === 'app-data' && !(await leadsToItsOwnName(ground, target, real))) return linkEscape(target)
+    // The add-on folder is inside app data, and the gate makes everything in it too.
+    const inData = named.zone === 'app-data' || named.zone === 'addon'
+    if (inData && !(await leadsToItsOwnName(ground, target, real))) return linkEscape(target)
     if (named.zone === 'mod-folder' && !leadsToItsOwnModName(ground, target, real)) return linkEscape(target)
     if (named.zone === 'resource-cfg' && use === 'write-replace') {
       const refusal = await replaceWhatIsThere(target)
       if (refusal !== null) return refusal
     }
+    if (use === 'append' && !(await isPlainPartOrMissing(target))) return outside(target)
     return { path: target, real }
   } catch (err) {
     return err instanceof LinkToNowhere ? linkEscape(target) : checkFailed(target)
@@ -728,11 +829,19 @@ async function replaceWhatIsThere(target: string): Promise<GateRefusal | null> {
 async function checkRead(asked: Asked, ground: Ground, glance: Glance, target: string): Promise<Lead | GateRefusal> {
   const named = sortPath(nativePath, ground.roots, target)
   if (!named.wellFormed || !READ_ZONES.includes(named.zone)) return outside(target)
+  if (!inAddonAlone(asked, named.zone)) return outside(target)
   if (named.zone === 'mod-folder' && !modFolderRead(asked, ground, target)) return outside(target)
   try {
     const real = await glance.real(target)
     const sorted = sortReal(ground, real)
     if (sorted !== null && !READ_ZONES.includes(sorted.zone)) return linkEscape(target)
+    // An add-on file is read from its own name, and nothing else is read through a name in the add-on folder.
+    // A path named anywhere else never reads an add-on file through a link.
+    if (named.zone === 'addon') {
+      if (sorted?.zone !== 'addon' || !(await leadsToItsOwnName(ground, target, real))) return linkEscape(target)
+    } else if (sorted?.zone === 'addon') {
+      return linkEscape(target)
+    }
     // A delivered mod is read from its own name in the mod folder, and nothing else is read through it.
     if (named.zone === 'mod-folder') {
       if (sorted?.zone !== 'mod-folder' || !leadsToItsOwnModName(ground, target, real)) return linkEscape(target)
@@ -1011,6 +1120,8 @@ async function carryOut(
     await mkdir(op.path, { recursive: true })
   } else if (op.op === 'remove') {
     await removeEntry(op.path, sortPath(nativePath, roots, op.path).zone)
+  } else if (op.op === 'append') {
+    await appendToPart(op.path, op.data, op.at, roots, followAgain)
   } else if (op.op === 'write') {
     if (op.mode === 'create') await mustBeMissing(op.path)
     await makeParent(op.path, roots)
@@ -1060,6 +1171,67 @@ async function carryOut(
     }
     await followAgain().catch(stop)
     await unlink(op.from).catch(stop)
+  }
+}
+
+/**
+ * Adds bytes to the end of a download part (v0.6.0), only when the part is exactly `at` bytes long.
+ *
+ * The length is read from the open file, not through the path, so nothing can stand between the check and the
+ * write: open, prove what was opened, measure, write, measure, close. The part is opened without making it,
+ * and only for adding (O_APPEND: on Windows the handle has no right to change a byte that is there). A missing
+ * part is made only for `at` 0, and only as a new file: that open never follows a link and never takes a name
+ * that is there. What was opened must be the plain file the path names right now (the same file id, so no link
+ * was followed), with no second name, at a path that still passes its check.
+ *
+ * Nothing is flushed and nothing is taken back. A write the disk cuts short leaves the bytes that landed, and
+ * the failure says how long the part is now; the caller goes on from that length or removes the part. A part
+ * is only proven by the caller's own size and hash check. There is no limit on `data`: the caller holds it in
+ * memory already.
+ */
+async function appendToPart(
+  target: string,
+  data: Uint8Array,
+  at: number,
+  roots: GateRoots,
+  followAgain: () => Promise<void>
+): Promise<void> {
+  const adding = constants.O_RDWR | constants.O_APPEND
+  let handle: FileHandle
+  try {
+    handle = await open(target, adding)
+  } catch (err) {
+    if (!isMissing(err)) throw err
+    if (at !== 0) throw new OpFailure(`the file is missing, so nothing can be added at ${at}`)
+    await makeParent(target, roots)
+    handle = await open(target, adding | constants.O_CREAT | constants.O_EXCL, 0o666)
+  }
+  try {
+    const named = await lstat(target, { bigint: true })
+    await followAgain()
+    const opened = await handle.stat({ bigint: true })
+    const sameFile = opened.ino !== 0n && fileId(opened) === fileId(named)
+    if (!opened.isFile() || !named.isFile() || !sameFile) {
+      throw new OpFailure('the file that was opened is not the plain file under that name')
+    }
+    if (opened.nlink !== 1n) throw new OpFailure('the file has a second name')
+    if (opened.size !== BigInt(at)) throw new OpFailure(`the file is ${opened.size} bytes long, not ${at}`)
+    try {
+      await writeAll(handle, data)
+    } catch (err) {
+      const size = await handle.stat({ bigint: true }).then(
+        (now) => `${now.size}`,
+        () => 'an unknown number of'
+      )
+      throw new OpFailure(`${explain(err)}, and the file is now ${size} bytes long`)
+    }
+    const whole = BigInt(at) + BigInt(data.byteLength)
+    const now = await handle.stat({ bigint: true })
+    if (now.size !== whole) {
+      throw new OpFailure(`the file is now ${now.size} bytes long, not ${whole}: something else wrote to it`)
+    }
+  } finally {
+    await handle.close()
   }
 }
 
@@ -1165,12 +1337,12 @@ async function twoNamesOfOneFile(one: string, other: string): Promise<boolean> {
 }
 
 /**
- * Makes the folders above a new file, in the two zones where the gate may make folders. Resource.cfg sits
- * directly in Mods, so the folder above it is Mods itself.
+ * Makes the folders above a new file, in the zones where the gate may make folders. Resource.cfg sits directly
+ * in Mods, so the folder above it is Mods itself.
  */
 async function makeParent(target: string, roots: GateRoots): Promise<void> {
   const { zone } = sortPath(nativePath, roots, target)
-  if (zone === 'mods' || zone === 'resource-cfg' || zone === 'app-data') {
+  if (zone === 'mods' || zone === 'resource-cfg' || zone === 'app-data' || zone === 'addon') {
     await mkdir(nativePath.dirname(target), { recursive: true })
   }
 }

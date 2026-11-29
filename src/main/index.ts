@@ -162,6 +162,14 @@ if (!gotSingleInstanceLock) {
         const picked = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] })
         return picked.canceled ? null : (picked.filePaths[0] ?? null)
       },
+      pickImage: async () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return null
+        const picked = await dialog.showOpenDialog(mainWindow, {
+          properties: ['openFile'],
+          filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+        })
+        return picked.canceled ? null : (picked.filePaths[0] ?? null)
+      },
       // services.ts hands this only the url safeWebLink gave back.
       openExternal: (url) => shell.openExternal(url),
       // services.ts hands this only <install>\Game\Bin\TS4_x64.exe. openPath answers '' on success, else its error.

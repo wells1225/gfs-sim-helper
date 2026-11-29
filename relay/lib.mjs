@@ -16,6 +16,8 @@ export const HIDDEN = '<hidden>'
 
 export const REQUEST_ID = /^r-\d{8}-\d{6}-[a-z0-9]{4}$/
 export const REQUEST_FILE = /^r-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
+export const PC_REPORT_ID = /^pc-\d{8}-\d{6}-[a-z0-9]{4}$/
+export const PC_REPORT_FILE = /^pc-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
 
 export function configPath() {
   return path.join(os.homedir(), '.config', 'sims-helper-relay', 'config.json')

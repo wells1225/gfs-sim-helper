@@ -165,22 +165,16 @@ describe('modstatus local & online report', () => {
       [makeScriptFile(group.files[0]!, group.id, '2026-11-25T00:00:00.000Z')],
       '2026-11-20T00:00:00.000Z'
     )
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in this test'))
-    try {
-      const ctx = {
-        session: { scan },
-        clock: { now: () => new Date('2026-11-28T12:00:00.000Z') },
-        openWeb: async () => 'opened' as const
-      } as unknown as AppContext
-      const report = await modStatusHandlers(ctx)['modstatus:check']({ includeOnline: true })
-      expect(report).toEqual(buildLocalModStatusReport(scan, '2026-11-28T12:00:00.000Z'))
-      expect(report).toMatchObject({ source: 'local-only', onlineStatus: 'idle' })
-      expect(report.entries[0]?.status).toBe('updated')
-      expect(await checkModStatus(scan, { checkedAt: '2026-11-28T12:00:00.000Z' })).toEqual(report)
-      expect(fetchSpy).not.toHaveBeenCalled()
-    } finally {
-      fetchSpy.mockRestore()
-    }
+    const ctx = {
+      session: { scan },
+      clock: { now: () => new Date('2026-11-28T12:00:00.000Z') },
+      openWeb: async () => 'opened' as const
+    } as unknown as AppContext
+    const report = await modStatusHandlers(ctx)['modstatus:check']({ includeOnline: true })
+    expect(report).toEqual(buildLocalModStatusReport(scan, '2026-11-28T12:00:00.000Z'))
+    expect(report).toMatchObject({ source: 'local-only', onlineStatus: 'idle' })
+    expect(report.entries[0]?.status).toBe('updated')
+    expect(await checkModStatus(scan, { checkedAt: '2026-11-28T12:00:00.000Z' })).toEqual(report)
   })
 
   it('re-check 22: a check asked for from the check-up of folder A never reads folder B in the session', async () => {

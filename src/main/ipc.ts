@@ -12,6 +12,9 @@ import { requestsHandlers } from './requests/handlers.ts'
 import { saveCopiesHandlers } from './savecopies/handlers.ts'
 import { scanHandlers } from './scan/handlers.ts'
 import { shareHandlers } from './share/handlers.ts'
+import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
+import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
+import { studio3dHandlers } from './studio3d/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 
 export type IpcMainLike = Pick<IpcMain, 'handle'>
@@ -30,7 +33,10 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     requestsHandlers(ctx),
     makerHandlers(ctx),
     autoFixHandlers(ctx),
-    modStatusHandlers(ctx)
+    modStatusHandlers(ctx),
+    studio3dHandlers(ctx),
+    studio3dAddonHandlers(ctx),
+    studio3dCreatorHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -139,7 +145,22 @@ export const CHANGING_CHANNELS = {
   'autofix:run': true,
   'autofix:undo-run': true,
   'modstatus:check': false,
-  'modstatus:open-link': false
+  'modstatus:open-link': false,
+  'studio3d:pc-status': false,
+  'studio3d:pc-check': true,
+  'studio3d:addon-status': false,
+  'studio3d:addon-install': true,
+  'studio3d:addon-cancel': true,
+  'studio3d:addon-remove': true,
+  'studio3d:projects': false,
+  'studio3d:preview-mesh': false,
+  'studio3d:pick-image': true,
+  'studio3d:create-preview': true,
+  'studio3d:create': true,
+  'studio3d:job-cancel': true,
+  'studio3d:qa-sheet': true,
+  'studio3d:install': true,
+  'studio3d:delete-project': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

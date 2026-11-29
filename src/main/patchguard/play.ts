@@ -23,6 +23,11 @@ export async function playGame(
 ): Promise<PlayAnswer> {
   const ignoreUpdate = (req as { ignoreUpdate?: unknown } | null | undefined)?.ignoreUpdate === true
 
+  // v0.6.0: a 3D GPU job and the game must never share the GPU. The job polls for the game too.
+  if (ctx.gpuJobRunning()) {
+    return { kind: 'refused', why: 'gpu-job-running' }
+  }
+
   const state = await askGameState(ctx)
   if (state === 'running') {
     return { kind: 'refused', why: 'already-running' }

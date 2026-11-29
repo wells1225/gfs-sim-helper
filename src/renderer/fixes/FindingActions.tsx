@@ -1,7 +1,7 @@
-import { AlertTriangle, CheckCircle2, Info, RotateCcw, ShieldAlert, Undo2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, RotateCcw, ShieldAlert, Undo2, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { Finding, FixId, FixOutcome, FixRefusal, JournalEntry, Progress } from '../../shared/model.ts'
+import type { Finding, FixId, FixOutcome, FixRefusal, JournalEntry, MakerProject, Progress } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -38,7 +38,13 @@ function announcement(state: ActionState, undoBusy: boolean): string {
   }
 }
 
-export function FindingActions({ finding }: { finding: Finding }) {
+export function FindingActions({
+  finding,
+  makerProject = null
+}: {
+  finding: Finding
+  makerProject?: MakerProject | null
+}) {
   const api = useApi()
   const { go } = useNav()
   const { setScan } = useSession()
@@ -209,7 +215,7 @@ export function FindingActions({ finding }: { finding: Finding }) {
     [handleUndo, runFix]
   )
 
-  if (finding.fixes.length === 0) {
+  if (finding.fixes.length === 0 && !makerProject) {
     return null
   }
 
@@ -232,8 +238,17 @@ export function FindingActions({ finding }: { finding: Finding }) {
           <div className="flex flex-1 flex-col gap-2">
             <AlertTitle>{copy.title}</AlertTitle>
             <AlertDescription>{copy.detail}</AlertDescription>
-            {(copy.canRetry || showCheckAgain) && (
+            {(copy.canRetry || showCheckAgain || makerProject) && (
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {makerProject && (
+                  <Button
+                    size="sm"
+                    onClick={() => go({ screen: 'mod-maker', fixProjectId: makerProject.id })}
+                  >
+                    <Wrench className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                    Fix this mod
+                  </Button>
+                )}
                 {copy.canRetry && (
                   <Button variant="outline" size="sm" onClick={() => retry(target)}>
                     Try again
@@ -343,8 +358,22 @@ export function FindingActions({ finding }: { finding: Finding }) {
 
     return (
       <div className="flex flex-wrap items-center gap-2">
+        {makerProject && (
+          <Button
+            size="sm"
+            onClick={() => go({ screen: 'mod-maker', fixProjectId: makerProject.id })}
+          >
+            <Wrench className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Fix this mod
+          </Button>
+        )}
         {finding.fixes.map((req) => (
-          <Button key={req.fix} size="sm" onClick={() => void runFix(req.fix)}>
+          <Button
+            key={req.fix}
+            size="sm"
+            variant={makerProject ? 'outline' : 'default'}
+            onClick={() => void runFix(req.fix)}
+          >
             {FIX_BUTTON_LABEL[req.fix]}
           </Button>
         ))}

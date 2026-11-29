@@ -6,7 +6,7 @@ import { sampleFinding, sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { NavProvider, useNav } from '../nav.tsx'
 import { SessionProvider } from '../session.tsx'
-import { fakeApi } from '../testing/fake-api.ts'
+import { fakeApi, sampleMakerProject } from '../testing/fake-api.ts'
 import { CheckUp } from './CheckUp.tsx'
 
 afterEach(() => {
@@ -19,6 +19,7 @@ function Harness() {
     <div>
       <CheckUp />
       <output data-testid="route">{route.screen}</output>
+      <output data-testid="route-json">{JSON.stringify(route)}</output>
     </div>
   )
 }
@@ -306,6 +307,123 @@ describe('CheckUp', () => {
       expect(screen.queryByText('Added Mod 16')).not.toBeInTheDocument()
       expect(screen.getByText('and 3 more')).toBeVisible()
       expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
+    })
+  })
+
+  describe('Mod Maker Fix this mod hook on log-names-mod findings', () => {
+    it('shows Fix this mod when a log-names-mod finding names a Mod Maker folder and navigates with fixProjectId', async () => {
+      const user = userEvent.setup()
+      const makerProject = sampleMakerProject({
+        id: 'm-20261128-140000-hw01',
+        title: 'Fast Homework',
+        status: 'installed',
+        installedFolder: 'Sims Helper - Fast Homework',
+        installedGroupId: 'maker:m-20261128-140000-hw01'
+      })
+
+      const scan = sampleScan({
+        findings: [
+          sampleFinding({
+            id: 'log-names-mod:dir:sims helper - fast homework',
+            rule: 'log-names-mod',
+            severity: 'warn',
+            certainty: 'likely',
+            title: 'Your last exception mentions Sims Helper - Fast Homework',
+            detail: 'This mod showed up in your newest error log.',
+            files: ['Sims Helper - Fast Homework/sims_helper_fast_homework.ts4script'],
+            groupIds: ['dir:sims helper - fast homework'],
+            fixes: [{ fix: 'disable-group', groupId: 'dir:sims helper - fast homework' }]
+          })
+        ]
+      })
+
+      renderCheckUp({
+        scan,
+        answers: {
+          'maker:list': [makerProject]
+        }
+      })
+
+      const fixBtn = await screen.findByRole('button', { name: 'Fix this mod' })
+      expect(fixBtn).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Set aside' })).toBeInTheDocument()
+
+      await user.click(fixBtn)
+      expect(screen.getByTestId('route-json')).toHaveTextContent(
+        JSON.stringify({ screen: 'mod-maker', fixProjectId: makerProject.id })
+      )
+    })
+
+    it('still shows Fix this mod when a matching log-names-mod finding has no other fixes, and degrades cleanly if maker:list fails', async () => {
+      const makerProject = sampleMakerProject({
+        id: 'm-20261128-140000-hw01',
+        title: 'Fast Homework',
+        status: 'installed',
+        installedFolder: 'Sims Helper - Fast Homework',
+        installedGroupId: 'maker:m-20261128-140000-hw01'
+      })
+
+      const scan = sampleScan({
+        findings: [
+          sampleFinding({
+            id: 'log-names-mod:dir:sims helper - fast homework',
+            rule: 'log-names-mod',
+            severity: 'warn',
+            certainty: 'likely',
+            title: 'Your last exception mentions Sims Helper - Fast Homework',
+            detail: 'This mod showed up in your newest error log.',
+            files: ['Sims Helper - Fast Homework/sims_helper_fast_homework.ts4script'],
+            groupIds: ['dir:sims helper - fast homework'],
+            fixes: []
+          })
+        ]
+      })
+
+      renderCheckUp({ scan, answers: { 'maker:list': [makerProject] } })
+      expect(await screen.findByRole('button', { name: 'Fix this mod' })).toBeInTheDocument()
+      cleanup()
+
+      renderCheckUp({
+        scan,
+        answers: { 'maker:list': () => Promise.reject(new Error('list unavailable')) }
+      })
+      expect(await screen.findByText('Your last exception mentions Sims Helper - Fast Homework')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fix this mod' })).toBeNull()
+    })
+
+    it('does not show Fix this mod for a third-party mod in log-names-mod', async () => {
+      const makerProject = sampleMakerProject({
+        id: 'm-20261128-140000-hw01',
+        status: 'installed',
+        installedFolder: 'Sims Helper - Fast Homework',
+        installedGroupId: 'maker:m-20261128-140000-hw01'
+      })
+
+      const scan = sampleScan({
+        findings: [
+          sampleFinding({
+            id: 'log-names-mod:cf:901234',
+            rule: 'log-names-mod',
+            severity: 'warn',
+            certainty: 'likely',
+            title: 'Your last exception mentions Wicked Wardrobe',
+            detail: 'This mod showed up in your newest error log.',
+            files: ['WickedWardrobe/wardrobe.ts4script'],
+            groupIds: ['cf:901234'],
+            fixes: [{ fix: 'disable-group', groupId: 'cf:901234' }]
+          })
+        ]
+      })
+
+      renderCheckUp({
+        scan,
+        answers: {
+          'maker:list': [makerProject]
+        }
+      })
+
+      expect(await screen.findByText('Your last exception mentions Wicked Wardrobe')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fix this mod' })).toBeNull()
     })
   })
 })

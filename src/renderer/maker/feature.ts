@@ -1,2 +1,2 @@
-/** PR 3 of v0.4.0 turns this on when the Mod Maker UI and Playwright screen approval are ready. */
-export const MAKER_READY: boolean = false
+/** v0.4.0 In-App AI Mod Maker is enabled in navigation and Check-up. */
+export const MAKER_READY: boolean = true

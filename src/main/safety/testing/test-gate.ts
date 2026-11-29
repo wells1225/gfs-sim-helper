@@ -75,6 +75,8 @@ function writtenPaths(op: WriteOp): string[] {
       return [op.path]
     case 'remove':
       return [op.path]
+    case 'append':
+      return [op.path]
   }
 }
 
@@ -202,5 +204,13 @@ async function runOp(fs: TestGateFs, op: WriteOp): Promise<void> {
       if (!(await exists(op.path))) return
       await fs.rm(op.path, { recursive: true, force: false })
       return
+    case 'append': {
+      // Same rule as the real gate: at must equal the size now; at 0 may make the file.
+      const size = (await exists(op.path)) ? (await lstat(op.path)).size : null
+      if ((size ?? 0) !== op.at || (size === null && op.at !== 0)) throw new Error(`append at ${op.at} does not match the size of ${op.path}`)
+      await fs.mkdir(dirname(op.path), { recursive: true })
+      await fs.writeFile(op.path, op.data, { flag: 'a' })
+      return
+    }
   }
 }

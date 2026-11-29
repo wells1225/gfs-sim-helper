@@ -75,6 +75,13 @@ describe('PlayButton', () => {
     })
     await user.click(screen.getByRole('button', { name: 'Play' }))
     expect(await screen.findByText(/open the EA app, then press Play again/i)).toBeInTheDocument()
+    cleanup()
+
+    renderPlay({
+      'patchguard:play': { kind: 'refused', why: 'gpu-job-running' }
+    })
+    await user.click(screen.getByRole('button', { name: 'Play' }))
+    expect(await screen.findByText(/your 3D creation is still being made/i)).toBeInTheDocument()
   })
 
   it('checks game:check 60 seconds after started and shows the EA app hint when still not running', async () => {

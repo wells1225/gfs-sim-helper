@@ -167,3 +167,68 @@ shadcn/ui primitives the contract commit generates into `src/renderer/components
 | `findings` | `node src/main/rules/cli.ts <fixture root>` | PR 6 |
 | `test:screens` | `playwright test --project=screens` | contract |
 | `test:live` | `playwright test --project=live` | contract |
+
+## v0.6.0 3D Creator (PRs 3D-3 to 3D-13)
+
+PR `3D-2` is this release's contract commit. After it, the shared files below are frozen again, and each later PR
+creates and edits only the paths in its row. The plan with every PR's scope is
+[`v0.6.0-3d-creator.md`](v0.6.0-3d-creator.md); the format spec is
+[`../research/studio3d-formats.md`](../research/studio3d-formats.md); the pinned downloads are
+[`../research/studio3d-pins.md`](../research/studio3d-pins.md).
+
+### What `3D-2` froze
+
+`src/shared/model.ts` and `src/shared/ipc.ts` (types and the 13 channels after Phase 1), `src/main/ports.ts` (the
+`append` op, the `'addon'` reason, `pickImage`, `KeyStore.generateVision` and the vision message types),
+`src/main/ipc.ts` (`CHANGING_CHANNELS`, handler registration), `src/main/app-paths.ts` (`studio3dPaths`),
+`src/main/services.ts`, `src/main/index.ts`, `src/renderer/nav.tsx`, `src/renderer/App.tsx`,
+`src/renderer/testing/fake-api.ts`, `package.json` (`three`, `@types/three`, the `studio3d:compile` script), the
+write gate and both gate tests, and `AGENTS.md`.
+
+### Owned paths
+
+| PR | Owns | One stated edit outside its paths |
+|---|---|---|
+| `3D-3` compiler core + K1 | `src/main/studio3d/package/**` (except `admit.ts`'s verdict lines, Fable), `scripts/studio3d/**` except `scripts/studio3d/py/**` | none |
+| `3D-4` Picture mode | `src/main/studio3d/creator-handlers.ts`, `src/main/studio3d/projects/**`, `src/main/studio3d/install/**`, `src/renderer/studio3d/**` except `setup/**`, `photo/**`, `builder/**`; `.github/workflows/studio3d-package.yml`; screen specs `test/e2e/screens/studio3d-*` | `STUDIO3D_READY` turns `true` in `src/shared/model.ts` (that one line) |
+| `3D-5` add-on installer | `src/main/studio3d/addon/**` (except `verify.ts`'s verdict lines, Fable), `src/renderer/studio3d/setup/**` | none |
+| `3D-6` sandbox + runner | `native/sandbox-run/**` (security block: Fable), `src/main/studio3d/run/**` (`admit.ts` verdict: Fable), `.github/workflows/studio3d-sandbox.yml` | `electron-builder.yml`: one `extraResources` entry for `sandbox-run.exe` |
+| `3D-7` Blender pipeline | `scripts/studio3d/py/**`, `src/main/studio3d/blender/**` | none |
+| `3D-8` Describe it | `src/main/studio3d/bpy/**`, `src/main/studio3d/engine/**` (verdict, guard: Fable) | `maker/classify.ts` and `maker/engine.ts` routing to `'use-3d-creator'` and the `studio3d` route's `initialPrompt`; `services.ts` swaps the `generateVision` stub for `generateVisionWithKey`; `assist/key-store.ts` and `maker/budget.ts` vision lines (Fable) |
+| `3D-9` swatches | `src/main/studio3d/package/swatch.ts`, its UI under `src/renderer/studio3d/` | none |
+| `3D-10` seating, surfaces, lamp | `src/main/studio3d/package/templates/**` | none |
+| `3D-11` local AI runners | `src/main/studio3d/local/**` | none |
+| `3D-12` Photo mode UI | `src/renderer/studio3d/photo/**` | none |
+| `3D-13` modular builder + release | `src/renderer/studio3d/builder/**`, the shared release files | version bump, `AGENTS.md` |
+
+`3D-4`, `3D-8` and `3D-12` each extend `creator-handlers.ts` in turn, never at the same time.
+
+### Files the gate lint names before they exist
+
+`gate-lint.test.ts` already lists these exact paths, so a later PR uses these names and no other:
+
+- `three`: `renderer/studio3d/viewer/scene.ts`, `renderer/studio3d/viewer/Viewer.tsx`
+- `child_process`: `main/studio3d/run/launch.ts` (constant launcher path, never `shell`)
+- the `'addon'` reason: `main/studio3d/addon/download.ts`, `main/studio3d/addon/unpack.ts`,
+  `main/studio3d/addon/state.ts`, `main/studio3d/run/outbox.ts`
+- `fetch`: `main/assist/key-store.ts`, `main/studio3d/addon/download.ts` (K3: `trellis.cpp` ships `trellis-cli.exe`, so no loopback client is needed)
+
+The lint is strict about words, comments included:
+
+- `launch.ts` may call only `spawn` or `execFile(LAUNCHER_PATH, [args], { plain options })`, with
+  `LAUNCHER_PATH = join(process.resourcesPath, …, 'sandbox-run.exe')`, and the word `shell` appears nowhere in it.
+- A quoted `'addon'` or the word `fetch` anywhere else under `src/` fails the lint, even in a comment.
+- An `'addon'` copy has both ends in the add-on folder, so `outbox.ts` reads its inputs elsewhere and uses `write`.
+
+### Seams `3D-2` left for later PRs
+
+- **GPU jobs and Play:** `ctx.holdGpuJob()` / `ctx.gpuJobRunning()` already exist, and `patchguard:play` already
+  refuses `'gpu-job-running'` with her wording. `3D-6`'s job manager only holds it for each GPU job.
+- **The QA loop and busy:** `registerIpc` lets busy go when `studio3d:create` answers `needs-qa`. `3D-8` holds
+  `ctx.holdBusy?.()` itself from the first round to the last, so an update cannot restart the app between rounds.
+- **Free VRAM:** `locate/host.ts` stays frozen. `3D-6` gives `sandbox-run.exe` a probe mode (DXGI
+  `QueryVideoMemoryInfo`), started through `launch.ts` like every other start.
+- **Remove add-on:** lives in the 3D Creator screen (`src/renderer/studio3d/setup/**`, `3D-5`), not in About or
+  the Phase 1 PC check card.
+- **Swatches and the Modular builder** use `Studio3dCreateRequest.swatches` / `.modular` and
+  `studio3d:preview-mesh`'s `swatchIndex`; no new channel.
