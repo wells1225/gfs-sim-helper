@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import { buildPcReportEmail, buildPcReportSubject, validatePcReport } from '../pc-report.mjs'
+import { RELAY, SECRET_TO, makeEnv } from './helpers.mjs'
+
+const PC1 = 'pc-20261128-183000-ab12'
+const PC2 = 'pc-20261128-190000-cd34'
+const REQ1 = 'r-20261128-183100-ef56'
+
+function sampleReportObj(id = PC1, overrides = {}) {
+  return {
+    format: 1,
+    id,
+    at: '2026-11-28T18:30:00.000Z',
+    fingerprint: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    hardware: {
+      nvidia: {
+        name: 'NVIDIA GeForce RTX 5060',
+        vramMB: 8151,
+        vramGB: 8,
+        driverVersion: '576.57',
+        computeCap: '12.0',
+        isBlackwell: true,
+        driverOk: true,
+      },
+      systemRamGB: 32,
+      cpuModel: 'AMD Ryzen 7 7800X3D',
+      freeDiskGB: 142.5,
+    },
+    pick: {
+      tier: 'mid-local',
+      modelId: 'hunyuan3d-2mini-pbr',
+      modelLabel: 'Hunyuan3D-2mini',
+      estimatedDownloadGB: 10,
+      reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements',
+      warnings: [],
+    },
+    ...overrides,
+  }
+}
+
+describe('pc-report validation and email builder', () => {
+  it('accepts valid NVIDIA and non-NVIDIA reports and strips unknown fields', () => {
+    const raw = JSON.stringify({ ...sampleReportObj(), extraField: 'should-not-appear' })
+    const res = validatePcReport(raw, PC1)
+    assert.equal(res.ok, true)
+    assert.equal('extraField' in res.report, false)
+
+    const noGpu = sampleReportObj(PC1, {
+      hardware: { nvidia: null, systemRamGB: 16, cpuModel: 'Intel Core i5-12400', freeDiskGB: 80 },
+      pick: {
+        tier: 'procedural-only',
+        modelId: 'procedural-studio',
+        modelLabel: 'Procedural 3D Builder',
+        estimatedDownloadGB: 0.15,
+        reason: 'No NVIDIA GPU detected',
+        warnings: [],
+      },
+    })
+    const resNoGpu = validatePcReport(JSON.stringify(noGpu), PC1)
+    assert.equal(resNoGpu.ok, true)
+    assert.equal(
+      buildPcReportSubject(resNoGpu.report),
+      '[Sims Helper] PC check: No NVIDIA GPU / 16 GB RAM -> procedural-only (Procedural 3D Builder)',
+    )
+  })
+
+  for (const [label, mutator, expectedReason] of [
+    ['wrong format', (o) => ({ ...o, format: 2 }), /format is not 1/],
+    ['id mismatch', (o) => ({ ...o, id: PC2 }), /does not match/],
+    ['bad fingerprint', (o) => ({ ...o, fingerprint: 'not-hex!' }), /fingerprint/],
+    ['unknown tier', (o) => ({ ...o, pick: { ...o.pick, tier: 'super-ultra' } }), /pick\.tier/],
+    ['unknown modelId', (o) => ({ ...o, pick: { ...o.pick, modelId: 'paid-cloud-api' } }), /pick\.modelId/],
+    ['negative VRAM', (o) => ({ ...o, hardware: { ...o.hardware, nvidia: { ...o.hardware.nvidia, vramMB: -1 } } }), /vramMB/],
+    ['huge RAM', (o) => ({ ...o, hardware: { ...o.hardware, systemRamGB: 99999 } }), /systemRamGB/],
+    ['bad driverVersion', (o) => ({ ...o, hardware: { ...o.hardware, nvidia: { ...o.hardware.nvidia, driverVersion: '576.57\r\nBcc: evil@x.test' } } }), /driverVersion/],
+    ['header injection in GPU name', (o) => ({ ...o, hardware: { ...o.hardware, nvidia: { ...o.hardware.nvidia, name: 'RTX 5060\r\nBcc: evil@x.test' } } }), /nvidia\.name/],
+    ['header injection in modelLabel', (o) => ({ ...o, pick: { ...o.pick, modelLabel: 'Model\nBcc: evil@x.test' } }), /modelLabel/],
+    ['control char in warning', (o) => ({ ...o, pick: { ...o.pick, warnings: ['ok', 'bad\u0007warn'] } }), /warnings has a bad entry/],
+    ['too many warnings', (o) => ({ ...o, pick: { ...o.pick, warnings: Array.from({ length: 11 }, (_, i) => `w${i}`) } }), /warnings is not a short list/],
+  ]) {
+    it(`rejects invalid PC report: ${label}`, () => {
+      const bad = mutator(sampleReportObj())
+      const res = validatePcReport(JSON.stringify(bad), PC1)
+      assert.equal(res.ok, false)
+      assert.match(res.reason, expectedReason)
+    })
+  }
+
+  it('rejects oversized > 4 KB reports and prevents header injection in buildPcReportEmail', () => {
+    const huge = JSON.stringify({ pad: 'A'.repeat(4500) })
+    const res = validatePcReport(huge, PC1)
+    assert.equal(res.ok, false)
+    assert.match(res.reason, /larger than 4096/)
+
+    const valid = validatePcReport(JSON.stringify(sampleReportObj()), PC1)
+    assert.equal(valid.ok, true)
+    assert.throws(() => buildPcReportEmail('a@b.test\r\nBcc: c@d.test', valid.report))
+
+    const rawMail = buildPcReportEmail(SECRET_TO, valid.report)
+    const [headers] = rawMail.split('\n\n')
+    assert.equal(headers.split('\n').filter((l) => /^Subject:/i.test(l)).length, 1)
+    assert.equal(headers.split('\n').filter((l) => /^Bcc:/i.test(l)).length, 0)
+    for (const line of rawMail.split('\n')) {
+      assert.ok(Buffer.byteLength(line) <= 998)
+    }
+  })
+})
+
+describe('m8-relay pc-reports integration', () => {
+  let t
+  beforeEach(() => {
+    t = makeEnv()
+  })
+  afterEach(() => {
+    t.assertNoSecrets()
+    t.cleanup()
+  })
+
+  it('emails Tyler once for a new PC report even when requests/ does not exist, and deduplicates on the second run', async () => {
+    t.addPcReport(PC1)
+    const r = await t.run(RELAY)
+    assert.equal(r.code, 0, r.stderr)
+
+    const mails = t.mails()
+    assert.equal(mails.length, 1)
+    const [mail] = mails
+    assert.match(mail, new RegExp(`^To: ${SECRET_TO.replace(/\./g, '\\.')}$`, 'm'))
+    assert.match(
+      mail,
+      /^Subject: \[Sims Helper\] PC check: NVIDIA GeForce RTX 5060 \(8 GB\) \/ 32 GB RAM -> mid-local \(Hunyuan3D-2mini\)$/m,
+    )
+    assert.ok(mail.includes('GPU: NVIDIA GeForce RTX 5060'))
+    assert.ok(mail.includes('VRAM: 8 GB (8151 MB)'))
+    assert.ok(mail.includes('Blackwell: yes, driver check: OK'))
+    assert.ok(mail.includes('CPU: AMD Ryzen 7 7800X3D'))
+    assert.ok(mail.includes('RAM: 32 GB'))
+    assert.ok(mail.includes('Free disk: 142.5 GB'))
+    assert.ok(mail.includes('Tier: mid-local'))
+    assert.deepEqual(t.seen().seen, [PC1])
+
+    // Second run sends nothing and does not re-read the file
+    const r2 = await t.run(RELAY)
+    assert.equal(r2.code, 0, r2.stderr)
+    assert.equal(t.mails().length, 1)
+    assert.match(r2.stdout, /No new PC reports/)
+    assert.equal(t.rcloneCalls().filter((a) => a[0] === 'cat').length, 1)
+  })
+
+  it('handles both requests/ and pc-reports/ in one run and retries pc-reports on msmtp failure', async () => {
+    t.addRequest(REQ1)
+    t.addPcReport(PC1)
+    const failed = await t.run(RELAY, [], { FAKE_MSMTP_FAIL: '1' })
+    assert.equal(failed.code, 1)
+    assert.equal(t.mails().length, 0)
+
+    const retried = await t.run(RELAY)
+    assert.equal(retried.code, 0, retried.stderr)
+    assert.equal(t.mails().length, 2)
+    assert.deepEqual(t.seen().seen, [PC1, REQ1])
+  })
+
+  it('skips bad PC reports without leaking contents and ignores non-report filenames', async () => {
+    const marker = 'PRIVATE-PC-MARKER'
+    fs.mkdirSync(path.join(t.drive, 'pc-reports'), { recursive: true })
+    fs.writeFileSync(path.join(t.drive, 'pc-reports', `${marker}.json`), '{}')
+    t.addPcReport(PC1, { pick: { ...sampleReportObj().pick, tier: `${marker}-bad` } })
+    t.addPcReport(PC2)
+
+    const r = await t.run(RELAY)
+    assert.equal(r.code, 0, r.stderr)
+    assert.ok(!(r.stdout + r.stderr).includes(marker))
+    assert.match(r.stderr, /Skipped PC report pc-20261128-183000-ab12: pick\.tier is not an allowed tier/)
+    assert.equal(t.mails().length, 1)
+    assert.deepEqual(t.seen(), { format: 1, seen: [PC2], skipped: [PC1] })
+  })
+})

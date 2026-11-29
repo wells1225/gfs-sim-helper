@@ -11,6 +11,7 @@ import type {
   Progress,
   ShareView,
   StartupRecovery,
+  Studio3dPcCheckResult,
   UpdateState
 } from '../../shared/model.ts'
 
@@ -167,6 +168,21 @@ const DEFAULT_BUILD_RESULT: MakerBuildResult = {
   budget: sampleMakerBudget()
 }
 
+export function sampleStudio3dPcCheck(overrides: Partial<Studio3dPcCheckResult> = {}): Studio3dPcCheckResult {
+  return {
+    checkedAt: '2026-11-28T18:00:00.000Z',
+    tier: 'mid-local',
+    downloadLabel: 'about 10 GB',
+    estimatedDownloadGB: 10,
+    freeDiskGB: 142.5,
+    headline: 'Your PC is ready for the 3D furniture & decor add-on',
+    summary:
+      'We checked your PC and picked the best 3D add-on for building mods (about 10 GB, you have 142 GB free). The download will unlock in the next update.',
+    tip: null,
+    ...overrides
+  }
+}
+
 /**
  * Every test gets these unless it passes its own: no update banner, and the About row shows the version and a note
  * saying why updates are off; a start-up recovery that touched nothing; no safety copies yet; Share saves not set up,
@@ -194,7 +210,9 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
     }),
   'maker:build': DEFAULT_BUILD_RESULT,
   'maker:fix-preview': null,
-  'maker:fix': DEFAULT_BUILD_RESULT
+  'maker:fix': DEFAULT_BUILD_RESULT,
+  'studio3d:pc-status': { lastCheck: null },
+  'studio3d:pc-check': sampleStudio3dPcCheck()
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

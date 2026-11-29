@@ -45,6 +45,7 @@ import {
 import { BudgetHeader } from './BudgetHeader.tsx'
 import { BuildModCard, type BuildStep } from './BuildModCard.tsx'
 import { FixModPanel, type FixFlowState } from './FixModPanel.tsx'
+import { PcCheckCard } from './PcCheckCard.tsx'
 import { ProjectList } from './ProjectList.tsx'
 import { MAX_MOD_PROMPT_CHARS, SCRIPT_MOD_NOTE, countChars, findProjectForFixRoute } from './words.ts'
 
@@ -932,6 +933,8 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         onOpenHistory={() => go({ screen: 'history' })}
         onAskTyler={(ideaText) => openAskTyler(ideaText)}
       />
+
+      <PcCheckCard disabled={isActionBusy} />
     </main>
   )
 }

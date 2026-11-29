@@ -124,6 +124,46 @@ export function makeEnv({ webhookUrl } = {}) {
         })
       fs.writeFileSync(path.join(dir, `${id}.json`), body)
     },
+    addPcReport(id, overrides = {}, raw) {
+      const dir = path.join(drive, 'pc-reports')
+      fs.mkdirSync(dir, { recursive: true })
+      const base = {
+        format: 1,
+        id,
+        at: '2026-11-28T18:30:00.000Z',
+        fingerprint: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        hardware: {
+          nvidia: {
+            name: 'NVIDIA GeForce RTX 5060',
+            vramMB: 8151,
+            vramGB: 8,
+            driverVersion: '576.57',
+            computeCap: '12.0',
+            isBlackwell: true,
+            driverOk: true,
+          },
+          systemRamGB: 32,
+          cpuModel: 'AMD Ryzen 7 7800X3D',
+          freeDiskGB: 142.5,
+        },
+        pick: {
+          tier: 'mid-local',
+          modelId: 'hunyuan3d-2mini-pbr',
+          modelLabel: 'Hunyuan3D-2mini',
+          estimatedDownloadGB: 10,
+          reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements',
+          warnings: [],
+        },
+      }
+      const merged = {
+        ...base,
+        ...overrides,
+        hardware: overrides.hardware !== undefined ? overrides.hardware : base.hardware,
+        pick: overrides.pick !== undefined ? overrides.pick : base.pick,
+      }
+      const body = raw ?? JSON.stringify(merged)
+      fs.writeFileSync(path.join(dir, `${id}.json`), body)
+    },
     /** Fails the test if any config value or secret appears in anything a script printed. */
     assertNoSecrets() {
       const all = outputs.join('\n')

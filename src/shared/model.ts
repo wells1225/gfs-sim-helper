@@ -726,3 +726,66 @@ export interface MakerFixPreview {
   eligibility: MakerEligibility
   estimatedMaxCents: number
 }
+
+// 3D Creator PC Checker (Phase 1)
+export type Studio3dTier = 'high-local' | 'mid-local' | 'tight-local' | 'procedural-only'
+
+export type Studio3dModelId =
+  | 'hunyuan3d-2'
+  | 'hunyuan3d-2mini-pbr'
+  | 'hunyuan3d-2mini-shape'
+  | 'procedural-studio'
+
+export interface Studio3dGpuInfo {
+  name: string
+  vramMB: number
+  vramGB: number
+  driverVersion: string
+  computeCap: string | null
+  isBlackwell: boolean
+  driverOk: boolean
+}
+
+export interface Studio3dHardware {
+  nvidia: Studio3dGpuInfo | null
+  systemRamGB: number
+  cpuModel: string | null
+  freeDiskGB: number | null
+}
+
+export type Studio3dWarningCode =
+  | 'blackwell-driver-old'
+  | 'disk-below-high'
+  | 'disk-below-mid'
+  | 'disk-below-tight'
+  | 'disk-unknown'
+  | 'ram-below-mid'
+
+export interface Studio3dRecommendation {
+  tier: Studio3dTier
+  modelId: Studio3dModelId
+  modelLabel: string
+  estimatedDownloadGB: number
+  downloadLabel: string
+  headline: string
+  summary: string
+  tip: string | null
+  reason: string
+  warnings: string[]
+  warningCodes: Studio3dWarningCode[]
+}
+
+export interface Studio3dPcCheckResult {
+  checkedAt: IsoTime
+  tier: Studio3dTier
+  downloadLabel: string
+  estimatedDownloadGB: number
+  freeDiskGB: number | null
+  headline: string
+  summary: string
+  tip: string | null
+}
+
+export interface Studio3dPcStatus {
+  lastCheck: Studio3dPcCheckResult | null
+}

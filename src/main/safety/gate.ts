@@ -44,7 +44,8 @@ type WriteUse = 'mkdir' | 'copy-to' | 'move' | 'write-create' | 'write-replace' 
 
 // The table in briefs/pr-08.md. An op in any other zone is refused. Nothing in Mods is ever
 // removed or overwritten, and nothing but a cache is ever removed from the Sims folder. The mod folder takes
-// only her request file and its folder, and only for a mod-request (modFolderWrite says which names).
+// only her request file and its folder for a mod-request, and one PC report file and its folder for a pc-report
+// (modFolderWrite says which names).
 const WRITE_ZONES: Record<WriteUse, readonly Zone[]> = {
   mkdir: ['mods', 'app-data', 'mod-folder'],
   'copy-to': ['app-data'],
@@ -78,6 +79,9 @@ const NEW_SLOT_NAME = /^Slot_0[0-9a-f]{7}\.save$/
 const MOD_FOLDER_NAME = 'Sims Helper Mods'
 const REQUESTS_FOLDER = 'requests'
 const REQUEST_NAME = /^r-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
+// pc-report: one sanitized PC report file, in its own folder of the mod folder.
+const PC_REPORTS_FOLDER = 'pc-reports'
+const PC_REPORT_NAME = /^pc-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
 const DELIVERIES_FOLDER = 'from-tyler'
 // Folders the mod folder may never be inside: Windows itself, programs, and the hidden app folders.
 // AppData is not one of them: Windows keeps its temp folder there, and dataDir is kept apart on its own.
@@ -304,7 +308,10 @@ interface Asked {
   desktopDir: string
   oneDriveRoots: string[]
   saveCopiesDir: string | null
-  /** What deps.modFolderRoot() said, asked once for this request, and only for a mod-request or mod-install. */
+  /**
+   * What deps.modFolderRoot() said, asked once for this request, and only for a mod-request, mod-install or
+   * pc-report.
+   */
   modFolderRoot: string | null
 }
 
@@ -343,6 +350,7 @@ const savesOrTray = (path: string): GateRefusal => ({ reason: 'saves-or-tray', p
 const PUT_BACK = 'save-put-back'
 const MOD_REQUEST = 'mod-request'
 const MOD_INSTALL = 'mod-install'
+const PC_REPORT = 'pc-report'
 const linkEscape = (path: string): GateRefusal => ({ reason: 'link-escape', path })
 // The gate could not find out. It never guesses, and it never blames the path for it.
 const checkFailed = (path: unknown): GateRefusal => ({ reason: 'check-failed', path: shown(path) })
@@ -387,7 +395,8 @@ function readRequest(deps: GateDeps, request: WriteRequest): Asked | GateRefusal
     desktopDir,
     oneDriveRoots: [...oneDriveRoots],
     saveCopiesDir: typeof saveCopiesDir === 'string' ? saveCopiesDir : null,
-    modFolderRoot: reason === MOD_REQUEST || reason === MOD_INSTALL ? askModFolderRoot(deps) : null
+    modFolderRoot:
+      reason === MOD_REQUEST || reason === MOD_INSTALL || reason === PC_REPORT ? askModFolderRoot(deps) : null
   }
 }
 
@@ -569,12 +578,24 @@ function namesInModFolder(ground: Ground, target: string): string[] | null {
   return partsBelow(parts, looseParts(nativePath, root), fold)
 }
 
-/** Her request, and the folder it goes in: the only writes the mod folder takes, and only for a mod-request. */
+/**
+ * The only writes the mod folder takes: her request and the folder it goes in, only for a mod-request; and a PC
+ * report and the folder it goes in, only for a pc-report. Neither purpose may write the other's names.
+ */
 function modFolderWrite(asked: Asked, ground: Ground, use: WriteUse, target: string): boolean {
   const names = namesInModFolder(ground, target)
-  if (asked.purpose !== MOD_REQUEST || names === null || names[0] !== REQUESTS_FOLDER) return false
-  if (use === 'mkdir') return names.length === 1
-  return use === 'write-create' && names.length === 2 && REQUEST_NAME.test(names[1]!)
+  if (names === null) return false
+  if (asked.purpose === MOD_REQUEST) {
+    if (names[0] !== REQUESTS_FOLDER) return false
+    if (use === 'mkdir') return names.length === 1
+    return use === 'write-create' && names.length === 2 && REQUEST_NAME.test(names[1]!)
+  }
+  if (asked.purpose === PC_REPORT) {
+    if (names[0] !== PC_REPORTS_FOLDER) return false
+    if (use === 'mkdir') return names.length === 1
+    return use === 'write-create' && names.length === 2 && PC_REPORT_NAME.test(names[1]!)
+  }
+  return false
 }
 
 /** A delivered mod, below from-tyler/, read for a mod-install: the only reads the mod folder allows. */
@@ -670,6 +691,8 @@ async function checkWrite(
   if (named.zone === 'mod-folder' && !modFolderWrite(asked, ground, use, target)) return outside(target)
   // A mod-request writes her request into the mod folder, and nothing anywhere else.
   if (asked.purpose === MOD_REQUEST && named.zone !== 'mod-folder') return outside(target)
+  // A pc-report writes one PC report into the mod folder, and nothing anywhere else.
+  if (asked.purpose === PC_REPORT && named.zone !== 'mod-folder') return outside(target)
   if (named.zone === 'report' && ground.realRoots.desktopDir === null) return checkFailed(target)
   try {
     const real = await glance.real(target)

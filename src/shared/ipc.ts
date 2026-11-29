@@ -45,6 +45,8 @@ import type {
   ShareSendResult,
   ShareView,
   StartupRecovery,
+  Studio3dPcCheckResult,
+  Studio3dPcStatus,
   Symptom,
   UpdateInstall,
   UpdateState,
@@ -128,6 +130,9 @@ export interface IpcInvoke {
   'maker:install': { req: { projectId: string }; res: FixOutcome }
   'maker:fix-preview': { req: { projectId: string; logFile?: string }; res: MakerFixPreview | null }
   'maker:fix': { req: { previewId: string }; res: MakerBuildResult }
+  // 3D Creator PC Checker (Phase 1)
+  'studio3d:pc-status': { req: void; res: Studio3dPcStatus }
+  'studio3d:pc-check': { req: void; res: Studio3dPcCheckResult }
 }
 
 export interface IpcEvents {
@@ -200,7 +205,9 @@ export const INVOKE_CHANNELS = [
   'maker:build',
   'maker:install',
   'maker:fix-preview',
-  'maker:fix'
+  'maker:fix',
+  'studio3d:pc-status',
+  'studio3d:pc-check'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

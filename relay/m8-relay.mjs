@@ -11,6 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  PC_REPORT_FILE,
   RCLONE_DIR_NOT_FOUND,
   REQUEST_FILE,
   RefusedError,
@@ -23,6 +24,7 @@ import {
   warn,
   writeFileAtomic,
 } from './lib.mjs'
+import { MAX_PC_REPORT_BYTES, buildPcReportEmail, validatePcReport } from './pc-report.mjs'
 import { MAX_REQUEST_BYTES, buildEmail, validateRequest } from './request.mjs'
 
 const WEBHOOK_TIMEOUT_MS = 15_000
@@ -83,11 +85,7 @@ async function main() {
   }
 }
 
-async function runOnce(config, dir) {
-  const seenFile = path.join(dir, 'seen.json')
-  const state = loadSeen(seenFile)
-  const remote = `${config.remote}:`
-
+async function processRequests(config, remote, seenFile, state) {
   const listed = await run('rclone', ['lsjson', '--files-only', '--no-mimetype', `${remote}requests`], { timeoutMs: 120_000 })
   if (listed.code === RCLONE_DIR_NOT_FOUND) {
     say('No requests folder yet; nothing to do.')
@@ -170,7 +168,97 @@ async function runOnce(config, dir) {
   }
 
   if (fresh.length === 0) say('No new requests.')
-  return failures > 0 ? 1 : 0
+  return failures
+}
+
+async function processPcReports(config, remote, seenFile, state) {
+  const listed = await run('rclone', ['lsjson', '--files-only', '--no-mimetype', `${remote}pc-reports`], { timeoutMs: 120_000 })
+  if (listed.code === RCLONE_DIR_NOT_FOUND) {
+    say('No pc-reports folder yet; nothing to do.')
+    return 0
+  }
+  if (listed.code !== 0 || listed.overflow || listed.timedOut) {
+    warn(describeFailure('rclone lsjson pc-reports', listed))
+    return 1
+  }
+  let entries
+  try {
+    entries = JSON.parse(listed.stdout.toString('utf8'))
+    if (!Array.isArray(entries)) throw new Error('not a list')
+  } catch {
+    warn('rclone lsjson pc-reports printed something that is not a list.')
+    return 1
+  }
+
+  let unnamed = 0
+  const fresh = []
+  for (const e of entries) {
+    const name = typeof e?.Name === 'string' ? e.Name : ''
+    if (!PC_REPORT_FILE.test(name)) {
+      unnamed++
+      continue
+    }
+    const id = name.slice(0, -'.json'.length)
+    if (state.seen.has(id) || state.skipped.has(id)) continue
+    fresh.push({ id, name, size: typeof e.Size === 'number' ? e.Size : -1 })
+  }
+  if (unnamed > 0) say(`Ignored ${unnamed} file(s) in pc-reports/ whose names are not PC report names.`)
+  fresh.sort((a, b) => a.id.localeCompare(b.id))
+
+  let failures = 0
+  for (const item of fresh) {
+    const skip = (reason) => {
+      warn(`Skipped PC report ${item.id}: ${reason}.`)
+      state.skipped.add(item.id)
+      saveSeen(seenFile, state)
+    }
+    if (item.size < 0 || item.size > MAX_PC_REPORT_BYTES) {
+      skip(`its size is not between 0 and ${MAX_PC_REPORT_BYTES} bytes`)
+      continue
+    }
+    const read = await run('rclone', ['cat', `${remote}pc-reports/${item.name}`], {
+      timeoutMs: 60_000,
+      maxBytes: MAX_PC_REPORT_BYTES,
+    })
+    if (read.overflow) {
+      skip(`it is larger than ${MAX_PC_REPORT_BYTES} bytes`)
+      continue
+    }
+    if (read.code !== 0 || read.timedOut) {
+      warn(describeFailure(`rclone cat for ${item.id}`, read))
+      failures++
+      continue
+    }
+    const checked = validatePcReport(read.stdout.toString('utf8'), item.id)
+    if (!checked.ok) {
+      skip(checked.reason)
+      continue
+    }
+
+    const mail = await run('msmtp', ['-t'], { input: buildPcReportEmail(config.to, checked.report), timeoutMs: 60_000 })
+    if (mail.code !== 0 || mail.timedOut) {
+      warn(`PC report ${item.id} stays unseen and is tried again next run. ${describeFailure(`msmtp for ${item.id}`, mail)}`)
+      failures++
+      continue
+    }
+    say(`Emailed Tyler about PC report ${item.id}.`)
+
+    state.seen.add(item.id)
+    saveSeen(seenFile, state)
+  }
+
+  if (fresh.length === 0) say('No new PC reports.')
+  return failures
+}
+
+async function runOnce(config, dir) {
+  const seenFile = path.join(dir, 'seen.json')
+  const state = loadSeen(seenFile)
+  const remote = `${config.remote}:`
+
+  const requestFailures = await processRequests(config, remote, seenFile, state)
+  const pcReportFailures = await processPcReports(config, remote, seenFile, state)
+  return requestFailures + pcReportFailures > 0 ? 1 : 0
 }
 
 main().then(

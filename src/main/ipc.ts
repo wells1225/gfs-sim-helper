@@ -10,6 +10,7 @@ import { requestsHandlers } from './requests/handlers.ts'
 import { saveCopiesHandlers } from './savecopies/handlers.ts'
 import { scanHandlers } from './scan/handlers.ts'
 import { shareHandlers } from './share/handlers.ts'
+import { studio3dHandlers } from './studio3d/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 
 export type IpcMainLike = Pick<IpcMain, 'handle'>
@@ -26,7 +27,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     saveCopiesHandlers(ctx),
     patchGuardHandlers(ctx),
     requestsHandlers(ctx),
-    makerHandlers(ctx)
+    makerHandlers(ctx),
+    studio3dHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -130,7 +132,9 @@ export const CHANGING_CHANNELS = {
   'maker:build': true,
   'maker:install': true,
   'maker:fix-preview': false,
-  'maker:fix': true
+  'maker:fix': true,
+  'studio3d:pc-status': false,
+  'studio3d:pc-check': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/
