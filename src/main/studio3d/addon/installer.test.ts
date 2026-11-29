@@ -538,6 +538,56 @@ describe('add-on installer: review round 1', () => {
     expect(asked).toEqual([WEIGHT_URLS[2]])
   })
 
+  it('a Cancel on Continue before any tool starts keeps the earlier cut-off marker', async () => {
+    const w = await world('tight-local')
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    await installer(w, { get: offline.get }).installer.install('install-all')
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        if (request.ops.some((op) => op.op === 'write' && op.path.endsWith(MARKER_NAME))) stop()
+        return w.gate.run(request)
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate })
+    stop = () => void it_.cancel()
+    expect((await it_.install('continue')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(true)
+    expect((await it_.status()).interrupted).toBe(true)
+  })
+
+  it('a Cancel during the checks before a Continue does not finish a cut-off Remove', async () => {
+    const w = await world('procedural-only')
+    expect((await installer(w).installer.install('install-all')).status).toBe('done')
+    await writeFile(
+      join(w.paths.addonDir, MARKER_NAME),
+      JSON.stringify({ format: 1, action: 'remove', components: ['blender'], startedAt: '2026-11-28T00:00:00Z', validators: {} })
+    )
+    // Pretend a newer pinned Blender, so there is something to install.
+    let stop: () => void = () => {}
+    const { installer: it_ } = installer(w, {
+      manifest: manifest({ blender: '1.1' }),
+      freeDiskBytes: async () => {
+        stop()
+        return 100e9
+      }
+    })
+    stop = () => void it_.cancel()
+    expect((await it_.install('continue')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+  })
+
+  it('the space check counts only the parts this version will use', async () => {
+    const w = await world('tight-local')
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    await installer(w, { get: offline.get }).installer.install('install-all')
+    // AutoRemesher still needs all 6000 bytes; a part left by an older pin must not count toward them.
+    const stale = join(w.paths.downloadsDir, 'autoremesher--0-000000000000.part')
+    expect((await w.gate.run({ reason: 'addon', folderPath: null, ops: [{ op: 'append', path: stale, data: new Uint8Array(6000), at: 0 }] })).status).toBe('done')
+    const status = await installer(w, { freeDiskBytes: async () => 15e9 + 3000 }).installer.status()
+    expect(status.enoughDisk).toBe(false)
+  })
+
   it('keeps the reason a tool did not finish even when it also needs a newer driver', async () => {
     const w = await world('high-local')
     const offline = site((url) => (url === URLS.driver ? Promise.reject(new TypeError('offline')) : null))

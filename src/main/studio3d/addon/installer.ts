@@ -1,7 +1,7 @@
 // The add-on's install, cancel, remove and status, built on the compiled-in manifest (plan section 2.1). It only
 // orchestrates: every write goes through download.ts, unpack.ts and state.ts, and every verdict through verify.ts.
 // Nothing runs on its own: each step starts from her click, and a cut-off install waits for Continue or Remove.
-import { readFile, readdir, stat, statfs } from 'node:fs/promises'
+import { readFile, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
   Studio3dAddonInstallBy,
@@ -15,7 +15,7 @@ import type {
 } from '../../../shared/model.ts'
 import type { Gate, OnProgress } from '../../ports.ts'
 import { isDriverAtLeast } from '../model-picker.ts'
-import { defaultGet, downloadFile, type Get } from './download.ts'
+import { defaultGet, downloadFile, partName, type Get } from './download.ts'
 import {
   diskCushionBytes,
   downloadBytes,
@@ -28,7 +28,6 @@ import {
 } from './manifest.ts'
 import {
   clearMarker,
-  componentPartPrefix,
   readInstalled,
   readMarker,
   removeComponentFiles,
@@ -210,26 +209,17 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     return answer({ status: 'refused', why })
   }
 
-  /** Download bytes these components' parts already hold on the disk, each component counted up to its size. */
+  /** Download bytes these components' parts already hold: only the parts this version's pins name, each up to its size. */
   async function bytesOnDisk(rest: readonly AddonManifestComponent[]): Promise<number> {
-    let names: string[]
-    try {
-      names = await readdir(deps.paths.downloadsDir)
-    } catch {
-      return 0
-    }
     let total = 0
     for (const component of rest) {
-      const prefix = componentPartPrefix(component)
-      let held = 0
-      for (const name of names) {
-        if (!name.startsWith(prefix) || name.startsWith(`${prefix}unpack-`)) continue
-        held += await stat(join(deps.paths.downloadsDir, name)).then(
+      for (const [index, file] of component.files.entries()) {
+        const held = await stat(join(deps.paths.downloadsDir, partName(component, index, file))).then(
           (found) => (found.isFile() ? found.size : 0),
           () => 0
         )
+        total += Math.min(held, file.bytes ?? 0)
       }
-      total += Math.min(held, downloadBytes(component) ?? 0)
     }
     return total
   }
@@ -350,6 +340,7 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
   async function runInstall(tier: Studio3dTier, plan: AddonManifestComponent[], current: Running): Promise<Outcome> {
     const signal = current.controller.signal
     const previous = await readMarker(deps.paths)
+    if (signal.aborted) return { status: 'cancelled' }
     if (previous?.action === 'remove') {
       // A remove was cut off: finish it, so what is installed starts clean.
       if ((await removeEverything(deps.gate, deps.paths, deps.now().toISOString())).status !== 'done') {
@@ -366,11 +357,13 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     }
     if ((await writeMarker(deps.gate, deps.paths, marker)).status !== 'done') return { status: 'refused', why: 'gate' }
     let at: AddonManifestComponent | null = null
+    let startedAny = false
     try {
       for (const [index, component] of plan.entries()) {
         stopIfCancelled(signal)
         if (index > 0 && !(await enoughDiskFor(tier, plan.slice(index)))) throw new Stop('low-disk', 'not enough space')
         at = component
+        startedAny = true
         current.componentId = component.id
         failed.delete(component.id)
         await installOne(component, marker, current)
@@ -386,7 +379,9 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       if (stop.why === 'cancelled') {
         // Cancel takes away the partial files of the tool that was running; finished ones stay installed. If they
         // could not all be taken away, the marker stays, so Continue or Remove finishes the job.
-        if (tidied) await clearMarker(deps.gate, deps.paths)
+        // A Continue stopped before any tool started leaves the earlier cut-off as it was.
+        const keepEarlierCutOff = !startedAny && previous?.action === 'install'
+        if (tidied && !keepEarlierCutOff) await clearMarker(deps.gate, deps.paths)
         return { status: 'cancelled' }
       }
       if (at !== null) failed.set(at.id, MESSAGES[stop.why])

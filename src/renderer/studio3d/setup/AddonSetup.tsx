@@ -140,12 +140,19 @@ export function AddonSetup() {
 
   const cancel = useCallback(async () => {
     if (!api) return
+    // When this screen started the install, its install call answers with what happened. When she came back to
+    // an install already running, nothing here is waiting on it, so the cancel's answer is shown.
+    const startedHere = working === 'install'
     try {
-      await api.invoke('studio3d:addon-cancel')
+      const result = await api.invoke('studio3d:addon-cancel')
+      if (!startedHere) {
+        finish(result)
+        if (mounted.current) setProgress(null)
+      }
     } catch {
-      // The install call answers with what happened.
+      void refresh()
     }
-  }, [api])
+  }, [api, working, finish, refresh])
 
   const remove = useCallback(async () => {
     if (!api || working !== null) return
@@ -162,7 +169,7 @@ export function AddonSetup() {
   }, [api, working, finish, refresh])
 
   // An install this screen did not start (she left and came back): watch it until it ends.
-  const watching = working === null && status !== null && status.components.some((item) => ACTIVE.has(item.state))
+  const watching = working === null && status !== null && (status.busy || status.components.some((item) => ACTIVE.has(item.state)))
   useEffect(() => {
     if (!watching) return
     const timer = setInterval(() => void refresh(), WATCH_MS)
@@ -301,7 +308,13 @@ export function AddonSetup() {
               </Button>
             </>
           ) : showInterrupted ? null : needsUpdate ? (
-            <Button type="button" size="sm" disabled={busy || !status.enoughDisk} onClick={() => void install('update')}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || !status.enoughDisk}
+              onClick={() => void install('update')}
+              aria-describedby={status.enoughDisk ? undefined : 'studio3d-addon-disk-note'}
+            >
               <RefreshCw className="size-4" aria-hidden="true" />
               Update 3D tools ({formatSize(status.totalDownloadBytes)})
             </Button>

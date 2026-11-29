@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Studio3dAddonResult, Studio3dAddonStatus, Studio3dComponentStatus } from '../../../shared/model.ts'
@@ -217,6 +217,38 @@ describe('AddonSetup', () => {
     expect(within(card).getByRole('button', { name: 'Continue' })).toBeDisabled()
     expect(screen.getAllByRole('button', { name: /Remove/ })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: /Update 3D tools/ })).not.toBeInTheDocument()
+  })
+
+  it('Cancel on an install this screen did not start shows the result straight away', async () => {
+    const user = userEvent.setup()
+    let running = true
+    renderSetup({
+      'studio3d:addon-status': () =>
+        running ? status({ components: [{ ...BLENDER, state: 'downloading' }, SKILLS, REMESHER], busy: true }) : status(),
+      'studio3d:addon-cancel': () => {
+        running = false
+        return { status: 'cancelled', addon: status() }
+      }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Install all (427 MB)' })).toBeEnabled(), { timeout: 500 })
+  })
+
+  it('coming back while a Remove runs keeps looking until it ends', async () => {
+    let answers = 0
+    renderSetup({ 'studio3d:addon-status': () => (++answers === 1 ? status({ busy: true }) : status()) })
+    expect(await screen.findByRole('button', { name: 'Install all (427 MB)' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Install all (427 MB)' })).toBeEnabled(), { timeout: 3000 })
+  })
+
+  it('points Update at the space note when there is not enough space', async () => {
+    renderSetup({
+      'studio3d:addon-status': status({
+        components: [{ ...BLENDER, installedVersion: '0.9', state: 'needs-update' }, SKILLS, REMESHER],
+        enoughDisk: false
+      })
+    })
+    expect(await screen.findByRole('button', { name: /Update 3D tools/ })).toHaveAttribute('aria-describedby', 'studio3d-addon-disk-note')
   })
 
   it('points Install all at the space note only when the note is shown', async () => {
