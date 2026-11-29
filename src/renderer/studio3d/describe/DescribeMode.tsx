@@ -14,6 +14,8 @@ import {
   DESCRIBE_KINDS,
   DESCRIBE_WORDS_AT_MOST,
   DID_NOT_GO_THROUGH,
+  LOOK_OVER_CUT_NOTE,
+  STOPPED_KEPT_NOTE,
   SHEET_HEIGHT,
   SHEET_WIDTH,
   STEP_WRITING,
@@ -42,6 +44,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const [note, setNote] = useState<string | null>(null)
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const stopAsked = useRef(false)
 
   const example = DESCRIBE_KINDS.find((one) => one.archetype === kind)!.example
   const changed = () => {
@@ -65,51 +68,63 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
     }
   }
 
-  /** Answers each look-over request with the four-view picture until main says it is done. */
-  async function lookOver(first: Studio3dCreateResult, jobId: string): Promise<Studio3dCreateResult> {
-    let result = first
-    while (result.status === 'needs-qa') {
-      const { round, projectId } = result
-      setWorking({ kind: 'making', step: stepChecking(round), jobId })
-      const mesh = await api.invoke('studio3d:preview-mesh', { projectId, lod: 0 })
-      const png = mesh === null ? null : await renderContactSheet(mesh, SHEET_WIDTH, SHEET_HEIGHT)
-      if (png === null) {
-        // Main keeps the build as it is and lets go once the session ends.
-        await api.invoke('studio3d:job-cancel', { jobId })
-        setNote(CANT_DRAW_NOTE)
-        return result
-      }
-      result = await api.invoke('studio3d:qa-sheet', { jobId, round, png })
+  /** Her creation was built but the look-over ended early: main keeps it as it is, and so does this side. */
+  async function keep(projectId: string, jobId: string, why: string) {
+    try {
+      await api.invoke('studio3d:job-cancel', { jobId }) // lets main end the session now, not after its wait
+    } catch {
+      // main still ends it on its own timer
     }
-    return result
+    setPreview(null)
+    setNote(why)
+    onCreated(projectId)
   }
 
   async function create() {
     if (preview === null || busy.current) return
     busy.current = true
+    stopAsked.current = false
     const jobId = preview.id
+    let projectId: string | null = null // set once something was built
     setWorking({ kind: 'making', step: STEP_WRITING, jobId })
     setProblem(null)
     setNote(null)
     try {
-      const result = await lookOver(await api.invoke('studio3d:create', { previewId: jobId }), jobId)
+      let result: Studio3dCreateResult = await api.invoke('studio3d:create', { previewId: jobId })
+      while (result.status === 'needs-qa') {
+        const { round } = result
+        projectId = result.projectId
+        setWorking({ kind: 'making', step: stepChecking(round), jobId })
+        const mesh = await api.invoke('studio3d:preview-mesh', { projectId, lod: 0 })
+        const png = mesh === null ? null : await renderContactSheet(mesh, SHEET_WIDTH, SHEET_HEIGHT)
+        if (png === null) {
+          await keep(projectId, jobId, CANT_DRAW_NOTE)
+          return
+        }
+        result = await api.invoke('studio3d:qa-sheet', { jobId, round, png })
+      }
       if (result.status === 'ready') {
         setPreview(null)
         setWords('')
         setTitle('')
+        if (stopAsked.current) setNote(STOPPED_KEPT_NOTE)
         onCreated(result.project.id)
-      } else if (result.status === 'needs-qa') {
-        setPreview(null)
-        onCreated(result.projectId)
+      } else if (projectId !== null) {
+        await keep(projectId, jobId, stopAsked.current ? STOPPED_KEPT_NOTE : LOOK_OVER_CUT_NOTE)
       } else if (result.status === 'failed' || result.status === 'ask-tyler') {
         setPreview(null)
         setProblem(result.message)
       } else {
-        setProblem('This part of Sims Helper is not ready yet.')
+        setPreview(null)
+        setProblem(DID_NOT_GO_THROUGH)
       }
     } catch {
-      setPreview(null)
-      setProblem(DID_NOT_GO_THROUGH)
+      if (projectId !== null) {
+        await keep(projectId, jobId, LOOK_OVER_CUT_NOTE)
+      } else {
+        setPreview(null)
+        setProblem(DID_NOT_GO_THROUGH)
+      }
     } finally {
       busy.current = false
       setWorking(null)
@@ -118,6 +133,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
 
   async function stop() {
     if (working?.kind !== 'making') return
+    stopAsked.current = true
     try {
       await api.invoke('studio3d:job-cancel', { jobId: working.jobId })
     } catch {
@@ -125,7 +141,8 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
     }
   }
 
-  const blocked = preview === null ? null : eligibilityNote(preview.eligibility)
+  const blocked = preview === null ? null : eligibilityNote(preview)
+  const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
   const making = working?.kind === 'making'
 
   return (
@@ -196,7 +213,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
           <p className="text-sm text-muted-foreground">This is the name you’ll see in Buy mode.</p>
         </section>
 
-        {preview !== null && (
+        {showSent && (
           <section aria-label="What will be sent" data-testid="describe-preview" className="space-y-2 rounded-lg border bg-muted/40 p-4">
             <h3 className="flex items-center gap-2 font-medium">
               <MessageSquareText className="size-4" aria-hidden="true" /> What will be sent to Claude

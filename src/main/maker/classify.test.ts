@@ -114,7 +114,9 @@ describe('classifyMakerPrompt', () => {
     if (!result.supported) expect(result.why).toBe('needs-3d-or-cas')
   })
 
-  it.each(['Make plants grow faster', 'Make chairs more comfortable for reading', 'Sims get a happy moodlet near flowers'])(
+  it.each(['Make plants grow faster',
+    'Let Sims harvest roses in winter',
+    'Let Sims sell bouquets from their inventory', 'Make chairs more comfortable for reading', 'Sims get a happy moodlet near flowers'])(
     'never sends a gameplay idea about an object to the 3D Creator: %s',
     (prompt) => {
       expect(classifyMakerPrompt(prompt)).not.toMatchObject({ why: 'use-3d-creator' })

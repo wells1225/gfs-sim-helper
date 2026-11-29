@@ -139,6 +139,42 @@ describe('DescribeMode', () => {
     expect(screen.getByText(/couldn’t draw the pictures/)).toBeInTheDocument()
   })
 
+  it.each([
+    ['answers not-ready', { status: 'not-ready' } as const],
+    ['throws', 'throw' as const]
+  ])('keeps the creation and ends the look-over in main when the look-over %s', async (_name, answer) => {
+    const user = userEvent.setup()
+    const { api, created } = renderMode(
+      {
+        'studio3d:create-preview': preview(),
+        'studio3d:create': { status: 'needs-qa', jobId: 's3d-1', projectId: PROJECT_ID, round: 1 },
+        'studio3d:preview-mesh': MESH,
+        'studio3d:qa-sheet': () => {
+          if (answer === 'throw') throw new Error('gone')
+          return answer
+        },
+        'studio3d:job-cancel': { status: 'nothing-running' }
+      },
+      'A vase'
+    )
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(await screen.findByRole('button', { name: 'Create it' }))
+    await waitFor(() => expect(created).toEqual([PROJECT_ID]))
+    expect(api.calls.find((c) => c.channel === 'studio3d:job-cancel')!.req).toEqual({ jobId: 's3d-1' })
+    expect(screen.getByText(/kept as it is/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create it' })).toBeNull()
+    expect(screen.queryByText('This part of Sims Helper is not ready yet.')).toBeNull()
+  })
+
+  it('says plainly when her words could not be used, with no empty preview or price', async () => {
+    const user = userEvent.setup()
+    renderMode({ 'studio3d:create-preview': preview({ text: '', sendsToClaude: false, eligibility: { kind: 'not-ready' }, estimatedMaxCents: 0 }) }, 'My name is Lila')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    expect(await screen.findByText(/couldn’t use those words/)).toBeInTheDocument()
+    expect(screen.queryByTestId('describe-preview')).toBeNull()
+    expect(screen.queryByText('$0.00')).toBeNull()
+  })
+
   it('tells her plainly when making it failed', async () => {
     const user = userEvent.setup()
     renderMode(

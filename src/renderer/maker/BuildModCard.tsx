@@ -421,7 +421,7 @@ export function BuildModCard({
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div className="flex flex-1 flex-col gap-2">
-              <AlertTitle>Send this idea to Tyler instead</AlertTitle>
+              <AlertTitle>{buildStep.why === 'use-3d-creator' ? 'Make this in the 3D Creator' : 'Send this idea to Tyler instead'}</AlertTitle>
               <AlertDescription>{buildStep.message}</AlertDescription>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 {buildStep.why === 'use-3d-creator' && onOpen3dCreator && (

@@ -201,12 +201,82 @@ describe('Describe it engine', () => {
     const w = await makeWorld()
     const { previewId } = await start(w)
     const before = await spent(w)
-    expect(await w.engine.qaSheet({ jobId: previewId, round: 1, png: sheet(512, 384) })).toEqual({ status: 'not-ready' })
-    expect(await w.engine.qaSheet({ jobId: previewId, round: 1, png: new Uint8Array([1, 2, 3]) })).toEqual({ status: 'not-ready' })
     expect(await w.engine.qaSheet({ jobId: 's3d-other', round: 1, png: sheet() })).toEqual({ status: 'not-ready' })
     expect(await w.engine.qaSheet({ jobId: previewId, round: 2, png: sheet() })).toEqual({ status: 'not-ready' })
+    expect(w.holds.released).toBe(0)
+    // A broken picture for the right job ends the check: the build is kept as it is and busy lets go.
+    expect(await w.engine.qaSheet({ jobId: previewId, round: 1, png: sheet(512, 384) })).toMatchObject({ status: 'ready', project: { status: 'ready' } })
     expect(w.visions).toHaveLength(0)
     expect(await spent(w)).toBe(before)
+    expect(w.holds).toEqual({ taken: 1, released: 1 })
+  })
+
+  it('ends the check on a picture that is not a picture, without spending', async () => {
+    const w = await makeWorld()
+    const { previewId } = await start(w)
+    expect(await w.engine.qaSheet({ jobId: previewId, round: 1, png: new Uint8Array([1, 2, 3]) })).toMatchObject({ status: 'ready' })
+    expect(w.visions).toHaveLength(0)
+    expect(w.holds).toEqual({ taken: 1, released: 1 })
+  })
+
+  it('never sends her name or folders from a Blender error back to Claude', async () => {
+    const w = await makeWorld()
+    w.pipeline.push({
+      status: 'failed',
+      jobId: 'd1',
+      why: 'invalid-output',
+      message: 'no',
+      detail: `RuntimeError: cannot read C:\\Users\\${USER}\\AppData\\Local\\x and /Users/${USER}/x for ${USER}`
+    })
+    const { result } = await start(w)
+    expect(result.status).toBe('needs-qa')
+    expect(w.texts).toHaveLength(2)
+    const repair = String(w.texts[1]!.messages[0]!.content)
+    expect(repair).not.toMatch(new RegExp(USER, 'i'))
+    expect(repair).not.toMatch(/[A-Za-z]:\\/)
+    expect(repair).not.toMatch(/\/Users\//)
+  })
+
+  it('stops while Claude is still writing: nothing is built and no look-over starts', async () => {
+    const w = await makeWorld()
+    const preview = await w.engine.preview({ mode: 'describe', archetype: 'tabletop-decor', prompt: 'A vase' })
+    let answer!: (reply: MakerReply) => void
+    w.ctx.keyStore.generate = (m) => {
+      w.texts.push(m)
+      return new Promise<MakerReply>((resolve) => (answer = resolve))
+    }
+    const making = w.engine.create(preview.id)
+    while (w.texts.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(await w.engine.cancel(preview.id)).toEqual({ status: 'cancelled' })
+    answer(scriptReply())
+    expect(await making).toMatchObject({ status: 'failed', why: 'cancelled' })
+    expect(w.builds).toHaveLength(0)
+    expect(w.holds.taken).toBe(0)
+  })
+
+  it('stops during the first look-over: no change is paid for and the first build is kept', async () => {
+    const w = await makeWorld()
+    const { previewId } = await start(w)
+    let answer!: (reply: MakerReply) => void
+    w.ctx.keyStore.generateVision = (m) => {
+      w.visions.push(m)
+      return new Promise<MakerReply>((resolve) => (answer = resolve))
+    }
+    const checking = w.engine.qaSheet({ jobId: previewId, round: 1, png: sheet() })
+    while (w.visions.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    const stopping = w.engine.cancel(previewId)
+    answer(qaReply(false))
+    expect(await checking).toMatchObject({ status: 'ready' })
+    expect(await stopping).toEqual({ status: 'cancelled' })
+    expect(w.texts).toHaveLength(1) // no paid change
+    expect(w.builds).toHaveLength(1)
+    expect(w.holds).toEqual({ taken: 1, released: 1 })
+  })
+
+  it('ignores a stop for some other job', async () => {
+    const w = await makeWorld()
+    await start(w)
+    expect(await w.engine.cancel('s3d-someone-else')).toEqual({ status: 'nothing-running' })
     expect(w.holds.released).toBe(0)
   })
 

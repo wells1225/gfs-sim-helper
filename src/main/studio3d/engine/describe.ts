@@ -98,6 +98,7 @@ const MESSAGES = {
   blocked: 'Claude’s plan used something Sims Helper doesn’t allow, so nothing was built. Try describing it a little differently.',
   busy: 'Sims Helper is still making your last creation. Wait for it to finish, then try again.',
   notSaved: 'Sims Helper could not save your creation. Try again in a moment.',
+  stopped: 'Stopped. Nothing more was made or spent.',
   privacy: 'Your words looked like they had something private in them, so nothing was sent. Try describing it another way.',
   empty: 'Describe what you’d like to make first.',
   budgetDamaged: 'Sims Helper cannot read its budget file, so it will not spend anything. Ask Tyler.',
@@ -136,7 +137,8 @@ interface Session {
   scriptCalls: number
   release: () => void
   timer: ReturnType<typeof setTimeout> | null
-  ended: boolean
+  finishing: boolean // finish() has started: no more rounds
+  ended: boolean // busy let go
 }
 
 type Call<T> = { ok: true; value: T } | { ok: false; result: Studio3dCreateResult }
@@ -156,6 +158,9 @@ function charsOf(system: string, texts: readonly string[]): number {
   return system.length + texts.reduce((sum, t) => sum + t.length, 0)
 }
 
+/** A fixed note for when Blender's own error text cannot be passed on safely. */
+const BLENDER_DETAIL_WITHHELD = 'Blender stopped with an error (details withheld).'
+
 export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   const { ctx, store } = deps
   const budgetDeps: BudgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
@@ -166,7 +171,18 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   const lock = {}
   let session: Session | null = null
   let running: string | null = null // the project a create or a qa-sheet is working on right now
+  let runningJob: string | null = null // its job id (the preview id)
+  let stopAsked = false // she pressed Stop for runningJob: checked after every wait
   let sandboxBroken = false // a start the sandbox refused: off until the app restarts (fail closed)
+
+  const stopped = (): boolean => stopAsked
+
+  /** Blender's error text, made safe to send: her names and folders out, bounded, or a fixed note. */
+  function safeDetail(detail: string): string {
+    const userNames = userNamesOf(ctx)
+    const clean = redactMakerText(detail.slice(0, 300), ctx.redact, userNames).replace(/[A-Za-z]:[\\/][^\s'"]*/g, '<path>').replace(/(?:^|[\s'"(])\/(?:Users|home|private|var|tmp)\/[^\s'"]*/g, ' <path>')
+    return clean.trim() === '' || hasPrivacyLeak(clean, userNames) ? BLENDER_DETAIL_WITHHELD : clean
+  }
 
   const now = (): number => ctx.clock.now().getTime()
   const nowIso = (): string => ctx.clock.now().toISOString()
@@ -198,7 +214,9 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   function wholeEstimate(template: DescribeTemplate, request: string): number {
     const first = buildDescribeUserPrompt(template, request)
     const bigScript = 'x'.repeat(32_000)
-    const later = buildDescribeRepairPrompt(template, request, bigScript, ['x'.repeat(200)])
+    const repair = buildDescribeRepairPrompt(template, request, bigScript, Array.from({ length: 6 }, () => 'x'.repeat(200)))
+    const revise = buildDescribeRevisePrompt(template, request, bigScript, { looksRight: false, problems: Array.from({ length: 6 }, () => 'x'.repeat(600)), fix: 'x'.repeat(600) })
+    const later = repair.length >= revise.length ? repair : revise
     const qaText = buildQaUserText(template, request, 2)
     const sheet = [{ width: QA_SHEET_WIDTH, height: QA_SHEET_HEIGHT }]
     return (
@@ -276,10 +294,12 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     let text = firstText
     let repaired = !mayRepair
     for (;;) {
+      if (stopped()) return { ok: false, calls, result: failed(s.projectId, 'cancelled', MESSAGES.stopped) }
       if (calls >= SCRIPT_CALLS_AT_MOST) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', MESSAGES.noScript) }
       calls += 1
       const got = await writeScript(s.projectId, text)
       if (!got.ok) return { ...got, calls }
+      if (stopped()) return { ok: false, calls, result: failed(s.projectId, 'cancelled', MESSAGES.stopped) }
       const script = got.value
       let problems: string[]
       if (script === null) {
@@ -324,14 +344,14 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     }
     if (outcome.status === 'ok') return { ok: true, output: outcome.output }
     if (outcome.status === 'does-not-fit') {
-      return { ok: false, retry: `It did not fit (${outcome.reason}): ${outcome.detail}`, result: failed(projectId, 'does-not-fit', outcome.message) }
+      return { ok: false, retry: `It did not fit (${outcome.reason}): ${safeDetail(outcome.detail)}`, result: failed(projectId, 'does-not-fit', outcome.message) }
     }
     if (outcome.why === 'sandbox-unavailable') {
       sandboxBroken = true
       return { ok: false, retry: null, result: failed(projectId, 'sandbox-unavailable', MESSAGES.sandboxOff) }
     }
     if (outcome.why === 'invalid-output') {
-      return { ok: false, retry: `Blender ran it but the result was not usable: ${outcome.detail.slice(0, 300)}`, result: failed(projectId, 'invalid-output', outcome.message) }
+      return { ok: false, retry: `Blender ran it but the result was not usable: ${safeDetail(outcome.detail)}`, result: failed(projectId, 'invalid-output', outcome.message) }
     }
     return { ok: false, retry: null, result: failed(projectId, outcome.why, outcome.message) }
   }
@@ -387,17 +407,25 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
 
   /** Ends the checks: the creation as it stands is ready, and busy lets go. */
   async function finish(s: Session, looksRight: boolean | null): Promise<Studio3dCreateResult> {
-    endSession(s)
-    const spent = await spentOn(s.projectId)
-    const saved = await store.update(s.projectId, (current) => {
-      current.project.status = 'ready'
-      current.project.updatedAt = nowIso()
-      if (spent !== null) current.project.spentCents = spent
-      current.qa = { rounds: current.qa.rounds, looksRight }
-      return current
-    })
-    if (saved === null) return failed(s.projectId, 'error', MESSAGES.notSaved)
-    return { status: 'ready', project: saved.project }
+    // Busy and the session stay held until the last write is done, so nothing can restart or remake meanwhile.
+    s.finishing = true
+    if (s.timer !== null) clearTimeout(s.timer)
+    try {
+      const spent = await spentOn(s.projectId)
+      const saved = await store.update(s.projectId, (current) => {
+        current.project.status = 'ready'
+        current.project.updatedAt = nowIso()
+        if (spent !== null) current.project.spentCents = spent
+        current.qa = { rounds: current.qa.rounds, looksRight }
+        return current
+      })
+      if (saved === null) return failed(s.projectId, 'error', MESSAGES.notSaved)
+      return { status: 'ready', project: saved.project }
+    } catch {
+      return failed(s.projectId, 'error', MESSAGES.notSaved)
+    } finally {
+      endSession(s)
+    }
   }
 
   function endSession(s: Session): void {
@@ -412,7 +440,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     if (s.timer !== null) clearTimeout(s.timer)
     s.timer = setTimeout(() => {
       // No contact sheet came back: keep what was built, and let busy go.
-      void oneAtATime(lock, () => (s.ended ? Promise.resolve(null) : finish(s, null)))
+      void oneAtATime(lock, () => (s.finishing ? Promise.resolve(null) : finish(s, null))).catch(() => endSession(s))
     }, qaWaitMs)
     ;(s.timer as { unref?: () => void }).unref?.()
   }
@@ -459,6 +487,8 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
       if (h === undefined || now() - h.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
       if (session !== null || running !== null) return failed(h.projectId, 'error', MESSAGES.busy)
       running = h.projectId
+      runningJob = previewId
+      stopAsked = false
       try {
         const off = await sandbox()
         if (off !== null) {
@@ -490,21 +520,26 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
           scriptCalls: made.calls,
           release,
           timer: null,
+          finishing: false,
           ended: false
         }
         session = s
+        if (stopped()) return await finish(s, null) // stopped while saving: keep it, no look-over
         startWaiting(s)
         return { status: 'needs-qa', jobId: s.jobId, projectId: s.projectId, round: 1 }
       } finally {
         running = null
+        runningJob = null
+        stopAsked = false
       }
     },
 
     qaSheet: (req) =>
       oneAtATime(lock, async (): Promise<Studio3dCreateResult> => {
         const s = session
-        if (s === null || s.ended || req === undefined || req.jobId !== s.jobId || req.round !== s.nextRound) return { status: 'not-ready' }
+        if (s === null || s.finishing || req === undefined || req.jobId !== s.jobId || req.round !== s.nextRound) return { status: 'not-ready' }
         // Only pixels go on: the renderer's PNG is decoded, checked for its fixed size, and encoded again here.
+        // A picture that fails this ends the check (nothing is sent or spent) and keeps the build as it is.
         let sheet: Uint8Array
         try {
           if (!(req.png instanceof Uint8Array) || req.png.length === 0 || req.png.length > QA_PNG_BYTES_AT_MOST) throw new Error('size')
@@ -513,11 +548,13 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
           sheet = encodePng(image)
           if (sheet.length > MAKER_IMAGE_BYTES_AT_MOST) throw new Error('too big to send')
         } catch {
-          return { status: 'not-ready' }
+          return await finish(s, null)
         }
         if (s.timer !== null) clearTimeout(s.timer)
         const round = s.nextRound
         running = s.projectId
+        runningJob = s.jobId
+        stopAsked = false
         try {
           await store.update(s.projectId, (current) => {
             current.qa = { rounds: round, looksRight: null }
@@ -538,7 +575,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
             () => ctx.keyStore.generateVision(message)
           )
           // A check that could not run keeps what was built: it is ready as it is.
-          if (!sent.ok) return await finish(s, null)
+          if (!sent.ok || stopped()) return await finish(s, null)
           const verdict: QaVerdict | null = parseQaVerdict(sent.value)
           if (verdict === null || verdict.looksRight || round >= QA_ROUNDS_AT_MOST) return await finish(s, verdict?.looksRight ?? null)
 
@@ -553,24 +590,32 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
           if (project === null) return await finish(s, false)
           s.script = revised.script
           s.nextRound = 2
+          if (stopped()) return await finish(s, null)
           startWaiting(s)
           return { status: 'needs-qa', jobId: s.jobId, projectId: s.projectId, round: 2 }
         } catch {
           return await finish(s, null)
         } finally {
           running = null
+          runningJob = null
+          stopAsked = false
         }
       }),
 
     async cancel(jobId) {
-      if (running !== null && deps.cancelPipeline()) return { status: 'cancelled' }
+      if (typeof jobId !== 'string' || jobId === '') return { status: 'nothing-running' }
+      if (runningJob === jobId) {
+        // Seen after the current wait: no further paid call, build or round starts.
+        stopAsked = true
+        deps.cancelPipeline()
+      }
       const s = session
       if (s !== null && !s.ended && jobId === s.jobId) {
-        // Stop checking: keep what was built, and let busy go.
-        await oneAtATime(lock, () => (s.ended ? Promise.resolve(null) : finish(s, null)))
+        // Stop checking: keep what was built, and let busy go (after any round still finishing).
+        await oneAtATime(lock, () => (s.finishing ? Promise.resolve(null) : finish(s, null)))
         return { status: 'cancelled' }
       }
-      return { status: 'nothing-running' }
+      return runningJob === jobId || stopAsked ? { status: 'cancelled' } : { status: 'nothing-running' }
     },
 
     isActive: (projectId) => running === projectId || (session !== null && !session.ended && session.projectId === projectId)

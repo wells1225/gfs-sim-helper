@@ -1,5 +1,5 @@
 // What Describe it (PR 3D-8) says to her. The kinds mirror main's engine/templates.ts; main checks every value again.
-import type { Studio3dEligibility } from '../../../shared/model.ts'
+import type { Studio3dCreatePreview } from '../../../shared/model.ts'
 
 export const DESCRIBE_KINDS = [
   { archetype: 'tabletop-decor', name: 'Tabletop decor', detail: 'A vase, a candle, a bowl, a little statue.', example: 'A tall blue ceramic vase with a thin neck and a gold rim' },
@@ -22,7 +22,8 @@ export function dollars(cents: number): string {
 }
 
 /** Why Create can't go ahead yet, in her words; null when it can. */
-export function eligibilityNote(eligibility: Studio3dEligibility): string | null {
+export function eligibilityNote(preview: Studio3dCreatePreview): string | null {
+  const eligibility = preview.eligibility
   switch (eligibility.kind) {
     case 'ok':
       return null
@@ -35,7 +36,10 @@ export function eligibilityNote(eligibility: Studio3dEligibility): string | null
     case 'game-running':
       return 'Close The Sims 4 first, then try again. Making something needs the graphics card to itself.'
     case 'not-ready':
-      return 'This part of Sims Helper is not ready yet.'
+      // Main answers not-ready with no text when her words were empty or looked private once cleaned.
+      return preview.text === ''
+        ? 'Sims Helper couldn’t use those words, so nothing was sent. Try describing it another way, without names or anything private.'
+        : 'This part of Sims Helper is not ready yet.'
     default:
       return 'This can’t start right now. Try again in a moment.'
   }
@@ -49,3 +53,5 @@ export function stepChecking(round: 1 | 2): string {
 
 export const CANT_DRAW_NOTE = 'This PC couldn’t draw the pictures for the look-over, so your creation was kept as it is.'
 export const DID_NOT_GO_THROUGH = 'That didn’t go through. Try again in a moment.'
+export const STOPPED_KEPT_NOTE = 'Stopped. What was made so far is kept in Your creations.'
+export const LOOK_OVER_CUT_NOTE = 'The look-over didn’t finish, so your creation was kept as it is. You can find it in Your creations.'

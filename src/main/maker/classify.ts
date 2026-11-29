@@ -333,7 +333,7 @@ const TUNING_FOLLOWUP =
 const WEAR_OR_USE_PREFIX = '(?<!\\b(?:wearing|wear|change\\s+into|putting\\s+on|put\\s+on|buying|buy|using|use)\\s+(?:a\\s+|an\\s+|the\\s+)?)'
 
 const GAMEPLAY_CUE_PATTERN =
-  /\b(?:moodlet|moodlets|buff|buffs|trait|traits|aspiration|aspirations|whim|whims|career|careers|skill|skills|autonom\w*|automatically|skip|idle|faster|slower|cheaper|expensive|simoleon|simoleons|money|salary|homework|relationship|relationships|romance|friendship|energy|hunger|hygiene|bladder|fun|social|comfort|comfortable|uncomfortable|motives?|needs?|lifespan|aging|pregnancy|cheat|cheats|command|commands|interaction|interactions|tuning|script|stop\s+sims?|prevent\s+sims?|disable|enable|never|always|restore|gain|decay|drain|bills?|rent|school|grades?|promotion|unbreakable|laundry|cooking|dancing|sitting|sleeping|wearing|wear|change\s+clothes|change\s+into|when\s+sims?)\b/i
+  /\b(?:moodlet|moodlets|buff|buffs|trait|traits|aspiration|aspirations|whim|whims|career|careers|skill|skills|autonom\w*|automatically|skip|idle|faster|slower|harvest\w*|watering|sell\w*|inventory|gift\w*|grow\w*|cheaper|expensive|simoleon|simoleons|money|salary|homework|relationship|relationships|romance|friendship|energy|hunger|hygiene|bladder|fun|social|comfort|comfortable|uncomfortable|motives?|needs?|lifespan|aging|pregnancy|cheat|cheats|command|commands|interaction|interactions|tuning|script|stop\s+sims?|prevent\s+sims?|disable|enable|never|always|restore|gain|decay|drain|bills?|rent|school|grades?|promotion|unbreakable|laundry|cooking|dancing|sitting|sleeping|wearing|wear|change\s+clothes|change\s+into|when\s+sims?)\b/i
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
