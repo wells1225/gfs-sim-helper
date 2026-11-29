@@ -45,6 +45,8 @@ export const BORROWED_FROM_K1 = [
   'cobj.variantThumbImageHash',
   'rcol.modlOpaque20',
   'rcol.matdUnknown1-3',
+  'rcol.isVideoSurface',
+  'rcol.isPaintingSurface',
   'rcol.mtstVersion',
   'rcol.lodIds (the donors have 4 and 2 LOD ids, the compiler writes 3)',
   'rcol.lodDistances',

@@ -4,66 +4,54 @@ import type { Studio3dPreviewMesh } from '../../../shared/model.ts'
 import { Button } from '../../components/ui/button.tsx'
 import { createPreviewScene, type PreviewScene } from './scene.ts'
 
-function prefersDark(): boolean {
-  if (document.documentElement.classList.contains('dark')) return true
-  try {
-    return globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches === true
-  } catch {
-    return false
-  }
-}
-
-const meshKeys = new WeakMap<Studio3dPreviewMesh, number>()
-let nextMeshKey = 0
-function keyOf(mesh: Studio3dPreviewMesh): number {
-  let key = meshKeys.get(mesh)
-  if (key === undefined) {
-    key = ++nextMeshKey
-    meshKeys.set(mesh, key)
-  }
-  return key
-}
+const CANVAS_CLASS = 'block h-72 w-full cursor-grab touch-none active:cursor-grabbing'
+const canvasName = (label: string): string => `3D view of ${label}. Drag to turn it, scroll to zoom.`
 
 /** Her creation in 3D: drag to turn it, scroll to zoom. A PC that cannot draw 3D here gets a plain note instead. */
 export function Viewer({ mesh, label }: { mesh: Studio3dPreviewMesh; label: string }) {
-  // A scene that is let go gives up its drawing context for good, so each model gets a fresh canvas.
-  return <ViewerCanvas key={keyOf(mesh)} mesh={mesh} label={label} />
-}
-
-function ViewerCanvas({ mesh, label }: { mesh: Studio3dPreviewMesh; label: string }) {
+  const hostRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sceneRef = useRef<PreviewScene | null>(null)
   const [cannotDraw, setCannotDraw] = useState(false)
 
+  // A scene that is let go gives up its drawing context for good, so every setup (a new model, or StrictMode's
+  // second run in development) draws on a canvas made for it here, and the cleanup takes that canvas away again.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (canvas === null) return
-    const scene = createPreviewScene(canvas, mesh, { dark: prefersDark() })
+    const host = hostRef.current
+    if (host === null) return
+    const canvas = document.createElement('canvas')
+    canvas.setAttribute('role', 'img')
+    canvas.setAttribute('data-testid', 'studio3d-viewer')
+    canvas.className = CANVAS_CLASS
+    canvas.setAttribute('aria-label', canvasName(label))
+    host.appendChild(canvas)
+    canvasRef.current = canvas
+    const scene = createPreviewScene(canvas, mesh)
     sceneRef.current = scene
     setCannotDraw(scene === null)
-    if (scene === null) return
     const observer =
-      typeof ResizeObserver === 'undefined'
+      scene === null || typeof ResizeObserver === 'undefined'
         ? null
         : new ResizeObserver(() => scene.resize(canvas.clientWidth, canvas.clientHeight))
     observer?.observe(canvas)
     return () => {
       observer?.disconnect()
-      scene.dispose()
+      scene?.dispose()
       sceneRef.current = null
+      canvasRef.current = null
+      canvas.remove()
     }
+    // label is kept current by the effect below; a new label never needs a new scene
   }, [mesh])
+
+  useEffect(() => {
+    canvasRef.current?.setAttribute('aria-label', canvasName(label))
+  }, [label])
 
   return (
     <div className="space-y-2">
       <div className="relative overflow-hidden rounded-lg border bg-muted">
-        <canvas
-          ref={canvasRef}
-          role="img"
-          aria-label={`3D view of ${label}. Drag to turn it, scroll to zoom.`}
-          data-testid="studio3d-viewer"
-          className={cannotDraw ? 'hidden' : 'block h-72 w-full cursor-grab touch-none active:cursor-grabbing'}
-        />
+        <div ref={hostRef} className={cannotDraw ? 'hidden' : undefined} />
         {cannotDraw && (
           <p className="p-6 text-sm text-muted-foreground">
             This PC can’t show the 3D view here. Your creation is still fine, and you can see it in the game.

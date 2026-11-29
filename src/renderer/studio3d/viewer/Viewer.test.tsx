@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dPreviewMesh } from '../../../shared/model.ts'
 import { Viewer } from './Viewer.tsx'
@@ -41,5 +42,21 @@ describe('Viewer', () => {
     expect(screen.getByTestId('studio3d-viewer')).toBe(made[1]!.canvas)
     unmount()
     expect(made[1]!.disposed).toBe(true)
+  })
+
+  // The app runs in StrictMode, which sets the view up, lets it go and sets it up again in development.
+  it('sets up again on a fresh canvas when StrictMode runs the setup twice', () => {
+    render(
+      <StrictMode>
+        <Viewer mesh={mesh('a')} label="Rug" />
+      </StrictMode>
+    )
+    expect(made.length).toBeGreaterThanOrEqual(2)
+    const last = made[made.length - 1]!
+    expect(made.slice(0, -1).every((record) => record.disposed && record.canvas !== last.canvas)).toBe(true)
+    expect(last.disposed).toBe(false)
+    expect(screen.getByTestId('studio3d-viewer')).toBe(last.canvas)
+    expect(screen.getAllByTestId('studio3d-viewer')).toHaveLength(1)
+    expect(last.canvas).toHaveAccessibleName('3D view of Rug. Drag to turn it, scroll to zoom.')
   })
 })

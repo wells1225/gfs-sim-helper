@@ -5,7 +5,6 @@ import {
   AmbientLight,
   BufferAttribute,
   BufferGeometry,
-  Color,
   DataTexture,
   DirectionalLight,
   Mesh,
@@ -49,25 +48,27 @@ function letGo(renderer: WebGLRenderer): void {
 }
 
 /** Draws `mesh` into `canvas`, or answers null when this PC cannot draw 3D here. Renders only when the view changes. */
-export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPreviewMesh, options: { dark: boolean }): PreviewScene | null {
+export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPreviewMesh, ): PreviewScene | null {
   let renderer: WebGLRenderer
   try {
     renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true })
   } catch {
     return null
   }
+  const made: { dispose(): void }[] = [] // what setup has made so far, let go if it fails part way
   try {
     renderer.setPixelRatio(Math.min(2, globalThis.devicePixelRatio || 1))
     renderer.outputColorSpace = SRGBColorSpace
 
     const scene = new Scene()
-    scene.background = new Color(options.dark ? 0x1f2430 : 0xf4f1ea)
+    // No background: the canvas is see-through, so the page's own light or dark panel shows behind the model.
     scene.add(new AmbientLight(0xffffff, 1.2))
     const sun = new DirectionalLight(0xffffff, 1.6)
     sun.position.set(1.5, 3, 2.5)
     scene.add(sun)
 
     const geometry = new BufferGeometry()
+    made.push(geometry)
     geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
     geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
     geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
@@ -77,16 +78,19 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
     if (mesh.texture !== null) {
       // Row 0 is the top of her picture and UV (0, 0) is its top-left corner, so the rows go in as they are.
       texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
+      made.push(texture)
       texture.colorSpace = SRGBColorSpace
       texture.flipY = false
       texture.needsUpdate = true
     }
     const material = new MeshStandardMaterial({ color: texture === null ? 0xcccccc : 0xffffff, map: texture, roughness: 0.85, metalness: 0 })
+    made.push(material)
     scene.add(new Mesh(geometry, material))
 
     const camera = new PerspectiveCamera(40, 1, 0.01, 100)
     const view = framing(mesh.bounds)
     const controls = new OrbitControls(camera, canvas)
+    made.push(controls)
     controls.enablePan = false
     controls.enableDamping = false
 
@@ -122,7 +126,8 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
       }
     }
   } catch {
-    // A model this PC can't draw: let go of the context and show the plain note instead.
+    // A model this PC can't draw: let go of what was made and of the context, and show the plain note instead.
+    for (const thing of made) thing.dispose()
     letGo(renderer)
     return null
   }
