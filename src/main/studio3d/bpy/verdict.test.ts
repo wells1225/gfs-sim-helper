@@ -192,7 +192,7 @@ y = x ** 2 if x > 3 else -x // 2
 names = {'a': 1, "b": [1, 2, 3][0:2], 'c': (lambda q: q * 2)(4)}
 text = 'single' "double" '''triple
 lines''' r"raw text" b"bytes" rb'raw bytes'
-shown = f"{x:>10.3f} and {names['a']!r} and {{braces}} and {y=}"
+shown = f"{x:>10.3f} and {names['a']!r} and {{braces}} and {y:{x}.{x}f} and {y!s:^8}"
 nested = f"{'inner'}{x}" f'{"other"}'
 matrix_a @ matrix_b if False else None
 long_sum = (1 +
@@ -434,6 +434,59 @@ describe('characters and text that could hide something from the check', () => {
     expect(codesOf('x = 1 \\\n  + open(1)\n')).toContain('blocked-name')
     expect(codesOf('x = 1\ropen(1)\r')).toContain('blocked-name')
     expect(codesOf('# a comment\ropen(1)\n')).toContain('blocked-name')
+  })
+
+  it('reads the text of a format spec as text, in each piece between the fields nested in it', () => {
+    // After the colon of a field stands text again. It was read past: only the fields nested in it were judged.
+    const specs = [
+      'ShaderNodeTexImage', '/etc/passwd', '__class__', 'C:/Users/x', 'https://elsewhere.example/x', '{w}__class__', '__{w}', '{w}__{v}',
+      '>{w}ShaderNodeScript', '{w}/etc/passwd', '>10__'
+    ]
+    for (const spec of specs) {
+      expect(codesOf(`x = f"{y:${spec}}"\n`), spec).toContain('blocked-text')
+      expect(codesOf(`x = f"{'':${spec}}"\n`), spec).toContain('blocked-text')
+      expect(codesOf(`x = f"{y!r:${spec}}"\n`), spec).toContain('blocked-text')
+      expect(codesOf(`x = f"{y:{z:${spec}}}"\n`), spec).toContain('blocked-text')
+      expect(codesOf(`x = rf"""a {y:${spec}} b"""\n`), spec).toContain('blocked-text')
+    }
+    const where = denied('x = 1\ny = f"""\n{a}\n{b:__class__}"""\n').violations.map((v) => `${v.code} ${v.line}`)
+    expect(new Set(where)).toEqual(new Set(['blocked-text 4']))
+  })
+
+  it('denies an underscore in a format spec, where a fill sign would make two of one', () => {
+    // f"{'':_<2}" is the text of two underscores, with no two of them written anywhere.
+    for (const spec of ['_<2', '_>2', '_^4', '_=6', '_', '_d', '10_', '_{w}', '{w}_', '_{a}2', '>{w}_']) {
+      expect(codesOf(`x = f"{'':${spec}}"\n`), spec).toContain('blocked-text')
+      expect(codesOf(`x = f"{y!s:${spec}}"\n`), spec).toContain('blocked-text')
+    }
+  })
+
+  it('still allows the format specs a script really writes', () => {
+    const specs = ['>10.3f', '03d', '.2f', '<12', '^8', '+.1%', ',', ',.2f', 'x', '08b', '.3e', ' >6', '*^9', '=^9', '{w}', '>{w}', '{w}.{p}f', '>{w}.{p}f', '0{w}d', '']
+    for (const spec of specs) {
+      expect(judgeBpyScript(`x = f"{y:${spec}}"\n`), spec).toEqual({ verdict: 'allow' })
+      expect(judgeBpyScript(`x = f"a {y!r:${spec}} b {z[0]:${spec}}"\n`), spec).toEqual({ verdict: 'allow' })
+    }
+  })
+
+  it('denies the debug form of an f-string field, which ends in an equals sign', () => {
+    // f"{type=}" is not a keyword argument: it reads the builtin, and it copies the field's own text into the result.
+    for (const field of ['{type=}', '{dir=}', '{dir = }', '{type=!r}', '{dir=:>40}', '{type =!s:>40}', '{x:{type=}}', '{x:>{dir=}}', '{y=}', '{y = }', '{a + b=}', '{y==}']) {
+      expect(codesOf(`x = f"${field}"\n`), field).toContain('odd-string')
+      expect(codesOf(`x = f"""a {z} ${field} b"""\n`), field).toContain('odd-string')
+    }
+    expect(codesOf('x = f"""{type\n=\n}"""\n')).toContain('odd-string')
+    // The two builtins are named as what they are, whatever is decided about the debug form itself.
+    for (const field of ['{type=}', '{dir = }', '{type=!r}', '{dir=:>40}', '{x:{type=}}']) {
+      expect(codesOf(`x = f"${field}"\n`), field).toContain('blocked-name')
+    }
+    expect(codesOf('type=\n')).toContain('blocked-name')
+  })
+
+  it('still allows an equals sign inside a field, and the two words as keyword arguments there', () => {
+    const fields = ['{a == b}', '{a != b}', '{a <= b}', '{a >= b!r}', '{f(k=1)}', '{f(type=1)}', '{f(k=1, dir=2):>8}', '{(y := 2)}', '{x:=^9}', '{x!r:=>9}', '{d[a == b]}']
+    for (const field of fields) expect(judgeBpyScript(`x = f"${field}"\n`), field).toEqual({ verdict: 'allow' })
+    expect(judgeBpyScript('type = 1\ndir = type = 2\nf(type="A", dir=3)\n')).toEqual({ verdict: 'allow' })
   })
 })
 

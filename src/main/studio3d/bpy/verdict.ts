@@ -159,7 +159,7 @@ const SAY = {
   stringOpen: 'a text literal is not closed; close it on the same line or use triple quotes',
   stringPrefix: 'only the prefixes r, b, u and f may stand before a text literal, and a name may not touch one',
   stringEscape: 'only the escapes \\n, \\t, \\\' and \\" are allowed in text; use no other backslash',
-  stringField: 'an f-string field must be a plain expression: balanced braces, no backslash, no # and no quote of the outer kind',
+  stringField: 'an f-string field must be a plain expression: balanced braces, no backslash, no #, no quote of the outer kind and no = at its end',
   stringDeep: 'f-strings are nested too deeply; build the text in steps',
   number: 'a number is written in a way Python may read differently; put a space between a number and a name',
   character: 'a character that is not Python syntax stands outside text and comments',
@@ -170,6 +170,7 @@ const SAY = {
   special: 'names that start with two underscores are not allowed, apart from the bare __name__',
   private: 'a name that starts with an underscore may not follow a dot',
   specialText: 'text may not hold two underscores in a row; only "__main__" as the whole text is fine',
+  specText: 'the format part of an f-string field (after its colon) may not hold an underscore',
   nodeText: 'text may not name a node that reads a file or runs a script; colour parts with cc0_assign(obj, id)',
   pathText: 'text may not be a file path or a web address; the script reads and writes no files',
   syntax: 'class, async, await and ** unpacking are not allowed; write plain functions and name each argument',
@@ -388,7 +389,8 @@ function lex(source: string, firstLine: number, depth: number, out: Collector): 
 
 /**
  * The body of an f-string: text between the fields is checked as text, and every field is judged as code.
- * A format spec (after the colon) is text again, apart from the fields nested in it.
+ * A format spec (after the colon) is text again, apart from the fields nested in it: each piece of it between
+ * those fields is checked as text, and may hold no underscore (a fill sign repeats: `{'':_<2}` is two of them).
  */
 function readFields(body: string, startLine: number, depth: number, out: Collector): void {
   if (depth >= NESTING_AT_MOST) {
@@ -464,6 +466,12 @@ function readFields(body: string, startLine: number, depth: number, out: Collect
       return n
     }
     judgeCode(expression, exprLine, depth + 1, out)
+    // `{type=}`, the debug form: it is no keyword argument, and it copies the field's own text into the result.
+    // Outside every bracket an expression never ends in `=`, so this refuses nothing that Python would run.
+    if (expression.trimEnd().endsWith('=')) {
+      fail()
+      return n
+    }
     if (body[i] === '!') {
       if (!'rsa'.includes(body[i + 1] ?? ' ') || (body[i + 2] !== '}' && body[i + 2] !== ':')) {
         fail()
@@ -473,6 +481,15 @@ function readFields(body: string, startLine: number, depth: number, out: Collect
     }
     if (body[i] === ':') {
       i += 1
+      let specStart = i
+      let specLine = line
+      /** The piece of the spec from `specStart` to `end`: text, with no field in it. No backslash is in it either. */
+      const specText = (end: number): void => {
+        if (end <= specStart) return
+        const text = body.slice(specStart, end)
+        checkText(text, specLine, false, out)
+        if (text.includes('_')) out.add('blocked-text', specLine, SAY.specText)
+      }
       while (i < n && body[i] !== '}') {
         const ch = body[i]!
         if (ch === '#' || ch === '\\') {
@@ -480,8 +497,11 @@ function readFields(body: string, startLine: number, depth: number, out: Collect
           return n
         }
         if (ch === '{') {
+          specText(i)
           i = field(i + 1)
           if (broken) return n
+          specStart = i
+          specLine = line
           continue
         }
         if (ch === '\n' || (ch === '\r' && body[i + 1] !== '\n')) line += 1
@@ -491,6 +511,7 @@ function readFields(body: string, startLine: number, depth: number, out: Collect
         fail()
         return n
       }
+      specText(i)
     }
     fieldsDeep -= 1
     return i + 1 // past the closing brace
@@ -630,7 +651,10 @@ function checkImports(tokens: readonly Token[], out: Collector): Set<number> {
   return moduleAt
 }
 
-/** Why a name may not be written, or null. `afterDot`: it follows a dot. `beforeEquals`: it is a keyword argument or is assigned to. */
+/**
+ * Why a name may not be written, or null. `afterDot`: it follows a dot. `beforeEquals`: it is a keyword argument
+ * or is assigned to, which takes an `=` with a value after it (the `=` that ends `f"{type=}"` has none).
+ */
 function nameProblem(name: string, afterDot: boolean, beforeEquals: boolean): { code: string; detail: string } | null {
   if (name.startsWith('__')) return name === '__name__' && !afterDot ? null : { code: 'special-name', detail: SAY.special }
   if (afterDot && name.startsWith('_')) return { code: 'private-name', detail: SAY.private }
@@ -702,7 +726,7 @@ function checkTokens(tokens: readonly Token[], out: Collector): void {
       if (BLOCKED_KEYWORDS.has(token.text)) out.add('blocked-syntax', token.line, SAY.syntax)
       continue
     }
-    const problem = nameProblem(token.text, isOp(before, '.'), isOp(tokens[i + 1], '='))
+    const problem = nameProblem(token.text, isOp(before, '.'), isOp(tokens[i + 1], '=') && !endsStatement(tokens[i + 2]))
     if (problem !== null) out.add(problem.code, token.line, problem.detail)
     if (token.text === 'bpy') checkBpy(tokens, i, out)
   }
