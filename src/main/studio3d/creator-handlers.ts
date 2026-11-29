@@ -17,6 +17,11 @@ import type { AppContext } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { deleteStudio3dProject, installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
+import { BPY_GUARD_MODULE } from './bpy/guard.ts'
+import { judgeBpyScript } from './bpy/verdict.ts'
+import { createDescribeEngine, type DescribeEngineDeps } from './engine/describe.ts'
+import { createDescribeSandbox } from './engine/sandbox.ts'
+import { createDescribeStore, type StoredDescribeProject } from './engine/store.ts'
 import { decodePng, encodePng } from './package/index.ts'
 import { createStudio3dStore, sha256Hex, STUDIO3D_PROJECT_ID, type StoredStudio3dProject } from './projects/store.ts'
 import {
@@ -99,13 +104,39 @@ interface Pending {
 export interface Studio3dCreatorOptions {
   enabled?: boolean // defaults to STUDIO3D_READY; tests turn it off
   donorFor?: DonorFor // defaults to the shipped templates' donors
+  /** Describe it (PR 3D-8): tests swap the sandbox, the pipeline and the wait; the verdict and guard stay real. */
+  describe?: Partial<Pick<DescribeEngineDeps, 'sandboxState' | 'runPipeline' | 'cancelPipeline' | 'qaWaitMs'>>
 }
+
+/** What she reads on a Describe it creation: these kinds have no measured donor object yet (PR 3D-10 / Tyler). */
+export const DESCRIBE_NOT_INSTALLABLE_YET =
+  'Things made from your words can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
 
 export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreatorOptions = {}): Handlers<Studio3dCreatorChannel> {
   const enabled = options.enabled ?? STUDIO3D_READY
   const donorFor = options.donorFor ?? shippedDonorFor
   const store = createStudio3dStore({ gate: ctx.gate, paths: ctx.paths })
   const pending = new Map<string, Pending>()
+  const describeStore = createDescribeStore({ gate: ctx.gate, paths: ctx.paths })
+  const sandbox = options.describe?.runPipeline === undefined || options.describe?.sandboxState === undefined ? createDescribeSandbox(ctx) : null
+  const describe = createDescribeEngine({
+    ctx,
+    store: describeStore,
+    judge: judgeBpyScript,
+    guardModule: BPY_GUARD_MODULE,
+    sandboxState: options.describe?.sandboxState ?? (() => sandbox!.state()),
+    runPipeline: options.describe?.runPipeline ?? ((request) => sandbox!.run(request)),
+    cancelPipeline: options.describe?.cancelPipeline ?? (() => sandbox?.cancel() ?? false),
+    ...(options.describe?.qaWaitMs === undefined ? {} : { qaWaitMs: options.describe.qaWaitMs })
+  })
+
+  const presentDescribe = (stored: StoredDescribeProject): Studio3dProject => {
+    const project = { ...stored.project, swatches: stored.project.swatches.map((s) => ({ ...s })) }
+    // A creation whose checks were cut off (the app closed) is kept as it is: built and ready.
+    if (project.status === 'building' && !describe.isActive(project.id)) project.status = 'ready'
+    project.lastError = DESCRIBE_NOT_INSTALLABLE_YET
+    return project
+  }
 
   const installNote = (archetype: PictureArchetype): string | null =>
     isInstallable(donorFor(archetype)) ? null : NOT_INSTALLABLE_YET[archetype]
@@ -137,9 +168,9 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       if (!enabled) return []
       await ctx.startupRecovery()
       const stored = await store.list()
-      if (stored.length === 0) return []
-      const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
-      const out: Studio3dProject[] = []
+      const out: Studio3dProject[] = (await describeStore.list()).map(presentDescribe)
+      if (stored.length === 0 && out.length === 0) return []
+      const [journal, sims] = stored.length === 0 ? [null, null] : await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
       for (const item of stored) out.push(await present(item, sims, journal))
       return out.sort((a, b) => (a.updatedAt === b.updatedAt ? (a.id < b.id ? 1 : -1) : a.updatedAt < b.updatedAt ? 1 : -1))
     },
@@ -147,7 +178,25 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:preview-mesh'(req): Promise<Studio3dPreviewMesh | null> {
       if (!enabled || !req || typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return null
       if (req.swatchIndex !== undefined && req.swatchIndex !== 0) return null // color variants come with PR 3D-9
+      const lod = req.lod === 1 || req.lod === 2 ? req.lod : 0
       const got = await store.get(req.projectId)
+      if (got.ok && got.stored === null) {
+        const made = await describeStore.get(req.projectId)
+        if (!made.ok || made.stored === null) return null
+        const read = await describeStore.readMesh(made.stored, lod)
+        if (read === null) return null
+        const { mesh, texture: image } = read
+        return {
+          projectId: req.projectId,
+          lod,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          uvs: mesh.uvs,
+          indices: mesh.indices,
+          texture: image === null ? null : { width: image.width, height: image.height, rgba: image.rgba },
+          bounds: { min: [...mesh.bounds.min], max: [...mesh.bounds.max] }
+        }
+      }
       if (!got.ok || got.stored === null) return null
       const texture = await store.readTexture(got.stored)
       if (texture === null) return null
@@ -190,6 +239,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     },
 
     async 'studio3d:create-preview'(req): Promise<Studio3dCreatePreview> {
+      if (enabled && req?.mode === 'describe') return await describe.preview(req)
       if (!enabled || !req || req.mode !== 'picture' || !isPictureArchetype(req.archetype)) return notReadyPreview(req)
       const imagePng = req.imagePng
       if (!(imagePng instanceof Uint8Array) || imagePng.length === 0 || imagePng.length > PNG_BYTES_AT_MOST) return notReadyPreview(req)
@@ -212,6 +262,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:create'(req): Promise<Studio3dCreateResult> {
       if (!enabled) return { status: 'not-ready' }
       const previewId = req && typeof req.previewId === 'string' ? req.previewId : ''
+      if (previewId.startsWith('s3d-')) return await describe.create(previewId)
       const item = pending.get(previewId)
       pending.delete(previewId)
       if (item === undefined || ctx.clock.now().getTime() - item.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
@@ -272,16 +323,22 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       })
     },
 
-    async 'studio3d:job-cancel'() {
-      return { status: 'nothing-running' } // Picture mode runs no jobs
+    async 'studio3d:job-cancel'(req) {
+      if (!enabled) return { status: 'nothing-running' }
+      return await describe.cancel(req?.jobId) // Picture mode runs no jobs
     },
 
-    async 'studio3d:qa-sheet'() {
-      return { status: 'not-ready' } // the visual check belongs to Describe it (PR 3D-8)
+    async 'studio3d:qa-sheet'(req) {
+      if (!enabled) return { status: 'not-ready' }
+      return await describe.qaSheet(req)
     },
 
     async 'studio3d:install'(req) {
       if (!enabled) return NOT_STARTED
+      const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
+      // Describe it creations have no measured donor yet, so they never go into her game in this version.
+      const made = await describeStore.get(projectId)
+      if (!made.ok || made.stored !== null) return NOT_STARTED
       return await installStudio3dProject(ctx, { store, donorFor }, req)
     },
 
@@ -289,6 +346,13 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:delete-project'(req) {
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
+      const made = await describeStore.get(projectId)
+      if (!made.ok) return NOT_STARTED
+      if (made.stored !== null) {
+        // Never installed (see install above), so only Sims Helper's own copy goes.
+        if (describe.isActive(projectId) || made.stored.project.installedFolder !== null) return NOT_STARTED
+        return (await describeStore.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
+      }
       return await deleteStudio3dProject(ctx, store, projectId)
     }
   }

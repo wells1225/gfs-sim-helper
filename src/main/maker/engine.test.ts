@@ -144,6 +144,16 @@ describe('maker:preview and maker:build', () => {
     expect(await spent(w)).toBe(0)
   })
 
+  it('sends a furniture or decor idea to the 3D Creator in both preview and build, with no call and nothing spent', async () => {
+    const w = await makeWorld()
+    const preview = await w.handlers['maker:preview']({ prompt: 'Make a blue ceramic vase with tulips' })
+    expect(preview.eligibility).toMatchObject({ kind: 'ask-tyler', why: 'use-3d-creator' })
+    const result = await w.handlers['maker:build']({ previewId: preview.id })
+    expect(result).toMatchObject({ status: 'ask-tyler', why: 'use-3d-creator', projectId: preview.projectId })
+    expect(w.calls).toHaveLength(0)
+    expect(await spent(w)).toBe(0)
+  })
+
   it('builds only the preview main kept, once, and never takes the text from the renderer', async () => {
     const w = await makeWorld()
     const preview = await w.handlers['maker:preview']({ prompt: 'Make homework go twice as fast' })

@@ -3,6 +3,7 @@
 // so the page's content security policy stays as it is.
 import {
   AmbientLight,
+  Color,
   BufferAttribute,
   BufferGeometry,
   DataTexture,
@@ -19,7 +20,7 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { Studio3dPreviewMesh } from '../../../shared/model.ts'
-import { framing } from './framing.ts'
+import { contactSheetViews, framing } from './framing.ts'
 
 export interface PreviewScene {
   /** Puts the camera back where it started. */
@@ -130,5 +131,77 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
     for (const thing of made) thing.dispose()
     letGo(renderer)
     return null
+  }
+}
+
+/**
+ * The visual check's contact sheet (PR 3D-8): four views of `mesh` in a 2x2 grid on a plain background, drawn
+ * once on a canvas of exactly width x height (pixel ratio 1) and saved as PNG bytes. Null when this PC cannot draw.
+ */
+export async function renderContactSheet(mesh: Studio3dPreviewMesh, width: number, height: number): Promise<Uint8Array | null> {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  let renderer: WebGLRenderer
+  try {
+    renderer = new WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true })
+  } catch {
+    return null
+  }
+  const geometry = new BufferGeometry()
+  const material = new MeshStandardMaterial({ roughness: 0.85, metalness: 0 })
+  let texture: DataTexture | null = null
+  try {
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height, false)
+    renderer.outputColorSpace = SRGBColorSpace
+    renderer.setScissorTest(true)
+
+    const scene = new Scene()
+    scene.background = new Color(0xeeeeee)
+    scene.add(new AmbientLight(0xffffff, 1.2))
+    const sun = new DirectionalLight(0xffffff, 1.6)
+    sun.position.set(1.5, 3, 2.5)
+    scene.add(sun)
+
+    geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
+    geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
+    geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
+    geometry.setIndex(new BufferAttribute(uint32(mesh.indices), 1))
+    if (mesh.texture !== null) {
+      texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
+      texture.colorSpace = SRGBColorSpace
+      texture.flipY = false
+      texture.needsUpdate = true
+      material.map = texture
+    } else {
+      material.color = new Color(0xcccccc)
+    }
+    scene.add(new Mesh(geometry, material))
+
+    const cellW = Math.floor(width / 2)
+    const cellH = Math.floor(height / 2)
+    const camera = new PerspectiveCamera(40, cellW / cellH, 0.01, 100)
+    contactSheetViews(mesh.bounds).forEach((view, i) => {
+      // WebGL counts rows from the bottom: the first view goes top-left
+      const left = (i % 2) * cellW
+      const bottom = i < 2 ? height - cellH : 0
+      renderer.setViewport(left, bottom, cellW, cellH)
+      renderer.setScissor(left, bottom, cellW, cellH)
+      camera.position.set(...view.position)
+      camera.lookAt(new Vector3(...view.target))
+      camera.updateProjectionMatrix()
+      renderer.render(scene, camera)
+    })
+
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    return blob === null ? null : new Uint8Array(await blob.arrayBuffer())
+  } catch {
+    return null
+  } finally {
+    geometry.dispose()
+    material.dispose()
+    texture?.dispose()
+    letGo(renderer)
   }
 }

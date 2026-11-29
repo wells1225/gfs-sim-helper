@@ -1,6 +1,34 @@
 export type PromptClassification =
   | { supported: true }
-  | { supported: false; why: 'needs-3d-or-cas'; message: string }
+  | { supported: false; why: 'needs-3d-or-cas' | 'use-3d-creator'; message: string }
+
+const USE_3D_CREATOR_MESSAGE =
+  'This sounds like decor or furniture, which the 3D Creator makes. You can describe it there in your own words, and nothing goes into your game until you choose.'
+
+/** v0.6.0 (PR 3D-8): what the 3D Creator makes, or will make, from her words or a picture. */
+const CREATOR_OBJECT_PATTERN =
+  /\b(?:vases?|flowers?|bouquets?|tulips?|roses?|daisies|sunflowers?|orchids?|lilies|plants?|houseplants?|potted\s+plants?|succulents?|cactus|cacti|ferns?|palms?|bonsai|monstera|planters?|flower\s*pots?|candles?|candlesticks?|candle\s+holders?|bowls?|figurines?|statues?|statuettes?|sculptures?|ornaments?|knick[\s-]?knacks?|trinkets?|decor|decorations?|clutter|paintings?|wall\s+art|posters?|rugs?|furniture|chairs?|armchairs?|tables?|side\s+tables?|end\s+tables?|coffee\s+tables?|nightstands?|lamps?|sofas?|couches?|loveseats?|stools?|benches|bench)\b/i
+
+/** Things the 3D Creator cannot make (they need slots, walls, plumbing, rigs or CAS), so they stay with Tyler. */
+const NOT_FOR_CREATOR_PATTERN =
+  /\b(?:beds?|cribs?|bunk\s+beds?|sinks?|doors?|windows?|roofs?|stairs|staircases?|toilets?|showers?|bathtubs?|fridges?|refrigerators?|stoves?|ovens?|counters?|cabinets?|fences?|fireplaces?|wardrobes?|dressers?|curtains?|wallpapers?|ceilings?|uv[\s-]?map\w*|normal[\s-]?maps?|bump[\s-]?maps?|specular[\s-]?maps?|rig(?:ging|ged)?|weight[\s-]?paint\w*|retopolog\w*|lod[0-3]|frankenmesh\w*)\b/i
+
+/** Rules and categories whose match means CAS, animation, a recolor or a pro 3D tool: never the 3D Creator. */
+const NOT_FOR_CREATOR_RULES: ReadonlySet<string> = new Set([
+  '3d-tools',
+  'cc-styles-and-cas-parts',
+  'recolors-and-textures',
+  'beauty-overlays-and-presets',
+  'custom-animations-and-poses'
+])
+const NOT_FOR_CREATOR_CATEGORIES: ReadonlySet<string> = new Set([
+  'cas-clothing',
+  'cas-hair',
+  'cas-footwear',
+  'cas-accessories',
+  'cas-body-beauty',
+  'animation-pose'
+])
 
 const NEEDS_3D_OR_CAS_MESSAGE =
   'This idea needs visual 3D tools for things like clothes, hair, furniture, meshes, textures, or animations, which the in-app mod maker cannot build. You can send this idea to Tyler instead.'
@@ -340,6 +368,10 @@ function compileCategory(category: AssetCategory): CompiledCategory {
 
 const COMPILED_CATEGORIES: readonly CompiledCategory[] = ASSET_CATEGORIES.map(compileCategory)
 
+function use3dCreator(): PromptClassification {
+  return { supported: false, why: 'use-3d-creator', message: USE_3D_CREATOR_MESSAGE }
+}
+
 function needs3dOrCas(): PromptClassification {
   return {
     supported: false,
@@ -360,25 +392,31 @@ export function classifyMakerPrompt(prompt: string): PromptClassification {
     return { supported: true }
   }
 
+  const hits = new Set<string>()
   for (const rule of DIRECT_3D_CAS_RULES) {
-    if (rule.pattern.test(normalized)) {
-      return needs3dOrCas()
-    }
+    if (rule.pattern.test(normalized)) hits.add(rule.id)
   }
 
   const hasGameplayCue = GAMEPLAY_CUE_PATTERN.test(normalized)
 
   for (const category of COMPILED_CATEGORIES) {
-    if (category.creationPattern.test(normalized)) {
-      return needs3dOrCas()
-    }
-    if (category.customAssetPattern.test(normalized)) {
-      return needs3dOrCas()
-    }
-    if (!hasGameplayCue && category.allowBareDescription && category.bareTermPattern.test(normalized)) {
-      return needs3dOrCas()
+    if (
+      category.creationPattern.test(normalized) ||
+      category.customAssetPattern.test(normalized) ||
+      (!hasGameplayCue && category.allowBareDescription && category.bareTermPattern.test(normalized))
+    ) {
+      hits.add(category.id)
     }
   }
 
-  return { supported: true }
+  // v0.6.0 (PR 3D-8): decor, plants, flowers and furniture go to the 3D Creator, unless anything in the idea is
+  // CAS, an animation, a recolor, a pro 3D tool or an object the Creator cannot make. A gameplay idea about such an
+  // object ("make plants grow faster") is still a Mod Maker idea.
+  const forCreator =
+    !hasGameplayCue &&
+    CREATOR_OBJECT_PATTERN.test(normalized) &&
+    !NOT_FOR_CREATOR_PATTERN.test(normalized) &&
+    [...hits].every((id) => !NOT_FOR_CREATOR_RULES.has(id) && !NOT_FOR_CREATOR_CATEGORIES.has(id))
+  if (hits.size === 0) return forCreator ? use3dCreator() : { supported: true }
+  return forCreator ? use3dCreator() : needs3dOrCas()
 }

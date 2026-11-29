@@ -18,6 +18,7 @@ import type {
   MakerStatus,
   Progress
 } from '../../shared/model.ts'
+import { STUDIO3D_READY } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
@@ -920,6 +921,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         onInstall={(project) => void handleInstall(project)}
         onOpenKeySetup={() => go({ screen: 'key-setup' })}
         onAskTyler={() => openAskTyler()}
+        onOpen3dCreator={STUDIO3D_READY ? () => go({ screen: 'studio3d', initialPrompt: prompt }) : undefined}
       />
 
       <ProjectList
