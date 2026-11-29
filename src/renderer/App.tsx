@@ -88,11 +88,11 @@ function renderScreen(route: Route, hasApi: boolean) {
     case 'save-copies':
       return <SaveCopiesScreen />
     case 'ask-tyler':
-      return <AskTylerScreen />
+      return <AskTylerScreen initialText={route.initialText} />
     case 'ask-tyler-setup':
       return <AskTylerSetupScreen />
     case 'mod-maker':
-      return <ModMakerScreen />
+      return <ModMakerScreen fixProjectId={route.fixProjectId} fixGroupId={route.fixGroupId} />
   }
 }
 

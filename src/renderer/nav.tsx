@@ -19,7 +19,7 @@ export type Route =
   | { screen: 'share-settings' }
   | { screen: 'patch-day' }
   | { screen: 'save-copies' }
-  | { screen: 'ask-tyler' }
+  | { screen: 'ask-tyler'; initialText?: string }
   | { screen: 'ask-tyler-setup' }
   | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
 

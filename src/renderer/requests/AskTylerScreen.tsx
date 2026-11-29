@@ -62,7 +62,7 @@ function formatDeliveryFiles(files: readonly { name: string; bytes: number }[]):
 }
 
 /** PR 17, route ask-tyler: the send box, her requests and "Tyler made you a mod". */
-export function AskTylerScreen() {
+export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
   const api = useOptionalApi()
   const { go } = useNav()
 
@@ -71,7 +71,7 @@ export function AskTylerScreen() {
   const [loadFailed, setLoadFailed] = useState(false)
   const [requests, setRequests] = useState<ModRequest[]>([])
   const [needsAttentionIds, setNeedsAttentionIds] = useState<Set<string>>(() => new Set())
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => initialText ?? '')
   const [sending, setSending] = useState(false)
   const [sentNotice, setSentNotice] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
