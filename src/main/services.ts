@@ -20,6 +20,7 @@ import type {
   ActionPlan,
   AppContext,
   AppPaths,
+  ApplyFixOptions,
   Clock,
   FixDeps,
   Fixes,
@@ -330,18 +331,21 @@ export function createContext(input: CreateContextInput): AppContext {
   const fixDeps: FixDeps = {
     safety,
     paths,
-    newId
+    newId,
+    gate
   }
 
   const fixes: Fixes = {
-    apply: counted((scan: Scan, request: FixRequest, onProgress?: OnProgress) => applyFix(fixDeps, scan, request, onProgress)),
+    apply: counted((scan: Scan, request: FixRequest, onProgress?: OnProgress, options?: ApplyFixOptions) =>
+      applyFix(fixDeps, scan, request, onProgress, options)
+    ),
     setAside: counted((folderPath: string, groups: ModGroup[], origin: JournalOrigin, onProgress?: OnProgress) =>
       setAside(fixDeps, folderPath, groups, origin, onProgress)
     ),
     putBack: counted((folderPath: string, groupIds: string[], onProgress?: OnProgress) =>
       putBack(fixDeps, folderPath, groupIds, onProgress)
     ),
-    clearCaches: counted((folderPath: string) => clearCaches(fixDeps, folderPath)),
+    clearCaches: counted((folderPath: string, origin?: JournalOrigin) => clearCaches(fixDeps, folderPath, origin)),
     disabledGroups: counted((folderPath: string) => disabledGroups(fixDeps, folderPath))
   }
 
@@ -400,7 +404,7 @@ export function createContext(input: CreateContextInput): AppContext {
     holdBusy,
     gpuJobRunning,
     holdGpuJob,
-    session: { scan: null },
+    session: { scan: null, folderWriteEpochs: new Map(), activeFolderWrites: new Map(), activeSnapshotCommits: new Map() },
     emit,
     reveal
   }

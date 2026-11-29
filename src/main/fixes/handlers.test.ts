@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Progress } from '../../shared/model.ts'
+import type { FixOutcome, Progress } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
+import { folderWriteEpoch, hasActiveFolderWrite } from '../autofix/index.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext, Fixes, Safety } from '../ports.ts'
 import { createContext, onceRecovery } from '../services.ts'
@@ -235,6 +236,32 @@ describe('fixHandlers', () => {
     expect(applySpy).toHaveBeenCalledWith(scan, { fix: 'move-package-up', files }, expect.any(Function))
   })
 
+  it('accepts repair-resource-cfg from a broken-resource-cfg finding and passes it to fixes.apply', async () => {
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({ status: 'done', entry: sampleJournalEntry() }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    const base = sampleScan()
+    const scan = {
+      ...base,
+      findings: [
+        ...base.findings,
+        {
+          ...base.findings[0]!,
+          id: 'broken-resource-cfg',
+          rule: 'broken-resource-cfg' as const,
+          files: [],
+          fixes: [{ fix: 'repair-resource-cfg' as const }]
+        }
+      ]
+    }
+    ctx.session.scan = scan
+    const handlers = fixHandlers(ctx)
+
+    const res = await handlers['fix:apply']({ via: 'finding', findingId: 'broken-resource-cfg', fix: 'repair-resource-cfg' })
+
+    expect(res.status).toBe('done')
+    expect(applySpy).toHaveBeenCalledWith(scan, { fix: 'repair-resource-cfg' }, expect.any(Function))
+  })
+
   it('refuses fix:apply when fiftyfifty.json holds an active phase, and allows found or stopped', async () => {
     const { ctx } = await makeContext()
     ctx.session.scan = sampleScan()
@@ -272,12 +299,14 @@ describe('fixHandlers', () => {
     ctx.session.scan = sampleScan()
     await handlers['fix:apply']({ via: 'finding', findingId: 'mods-off', fix: 'turn-mods-on' })
     await handlers['journal:undo']({ entryId: 'e-1' })
+    ctx.session.scan = sampleScan() // the undo dropped the old check-up; a fresh one is back
     await handlers['groups:disabled'](undefined)
 
     expect(first).toHaveLength(1)
     expect(second).toHaveLength(1)
     expect(recoverSpy).toHaveBeenCalledTimes(1)
-    expect(listSpy).toHaveBeenCalledTimes(2)
+    // Two journal:list calls, and journal:undo looks up which folder the entry belongs to.
+    expect(listSpy).toHaveBeenCalledTimes(3)
   })
 
   it('building the handlers does not start recovery; the first call that needs it does, once', async () => {
@@ -459,6 +488,127 @@ describe('fixHandlers', () => {
 
     const undone = await handlers['journal:undo']({ entryId: 'e-1' })
     expect(undone.status).toBe('done')
+  })
+})
+
+describe('re-check 7: an undo that put files back drops the stale check-up', () => {
+  it.each<[string, FixOutcome, boolean]>([
+    ['done', { status: 'done', entry: sampleJournalEntry({ id: 'e-1', status: 'undone' }) }, true],
+    ['stopped-part-way', { status: 'stopped-part-way', entry: sampleJournalEntry({ id: 'e-1' }), detail: 'part' }, true],
+    ['refused', { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }, false]
+  ])('journal:undo answering %s', async (_label, outcome, clears) => {
+    const { ctx } = await makeContext({ safety: { undo: async () => outcome } })
+    const scan = sampleScan()
+    ctx.session.scan = scan
+    const handlers = fixHandlers(ctx)
+    expect(await handlers['journal:undo']({ entryId: 'e-1' })).toEqual(outcome)
+    expect(ctx.session.scan).toBe(clears ? null : scan)
+  })
+
+  it.each<[string, FixOutcome]>([
+    ['done', { status: 'done', entry: sampleJournalEntry({ id: 'e-1', status: 'undone' }) }],
+    ['stopped-part-way', { status: 'stopped-part-way', entry: sampleJournalEntry({ id: 'e-1' }), detail: 'part' }]
+  ])('re-check 13: journal:undo of folder A answering %s keeps a check-up of folder B', async (_label, outcome) => {
+    const { ctx } = await makeContext({ safety: { undo: async () => outcome } })
+    const base = sampleScan()
+    const scanB = { ...base, id: 'scan-B', folder: { ...base.folder, path: 'D:\\Other Sims\\The Sims 4' } }
+    ctx.session.scan = scanB
+    const handlers = fixHandlers(ctx)
+    expect(await handlers['journal:undo']({ entryId: 'e-1' })).toEqual(outcome)
+    expect(ctx.session.scan).toBe(scanB)
+  })
+
+  it('re-check 13: journal:undo still drops a check-up of folder A written with other slashes and casing', async () => {
+    const outcome: FixOutcome = { status: 'done', entry: sampleJournalEntry({ id: 'e-1', status: 'undone' }) }
+    const { ctx } = await makeContext({ safety: { undo: async () => outcome } })
+    const base = sampleScan()
+    ctx.session.scan = { ...base, folder: { ...base.folder, path: base.folder.path.replaceAll('\\', '/').toLowerCase() + '/' } }
+    await fixHandlers(ctx)['journal:undo']({ entryId: 'e-1' })
+    expect(ctx.session.scan).toBeNull()
+  })
+})
+
+describe('re-check 15: fix:apply and journal:undo mark the folder as being written while they run', () => {
+  it('fix:apply bumps the epoch on entry, stays active until it returns, and drops a newer check-up of the folder', async () => {
+    const seen: Array<{ active: boolean; epoch: number }> = []
+    const base = sampleScan()
+    const newer = { ...base, id: 'scan-newer' }
+    const { ctx } = await makeContext({
+      fixes: {
+        async apply(scan) {
+          seen.push({ active: hasActiveFolderWrite(ctx, scan.folder.path), epoch: folderWriteEpoch(ctx, scan.folder.path) })
+          // A check-up of the same folder published while files were moving looked before the change.
+          ctx.session.scan = newer
+          return { status: 'done', entry: sampleJournalEntry() }
+        }
+      }
+    })
+    ctx.session.scan = base
+    const finding = base.findings[0]!
+    const out = await fixHandlers(ctx)['fix:apply']({ via: 'finding', findingId: finding.id, fix: finding.fixes[0]!.fix })
+    expect(out.status).toBe('done')
+    expect(seen).toEqual([{ active: true, epoch: 1 }])
+    expect(hasActiveFolderWrite(ctx, base.folder.path)).toBe(false)
+    expect(folderWriteEpoch(ctx, base.folder.path)).toBe(2)
+    expect(ctx.session.scan).toBeNull()
+  })
+
+  it('fix:apply that changed nothing ends the write without a second bump', async () => {
+    const base = sampleScan()
+    const { ctx } = await makeContext({
+      fixes: {
+        async apply() {
+          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
+        }
+      }
+    })
+    ctx.session.scan = base
+    const finding = base.findings[0]!
+    await fixHandlers(ctx)['fix:apply']({ via: 'finding', findingId: finding.id, fix: finding.fixes[0]!.fix })
+    expect(hasActiveFolderWrite(ctx, base.folder.path)).toBe(false)
+    expect(folderWriteEpoch(ctx, base.folder.path)).toBe(1)
+    expect(ctx.session.scan).toBe(base)
+  })
+
+  it('journal:undo marks the entry folder active while the undo runs', async () => {
+    const entry = sampleJournalEntry({ id: 'e-1' })
+    const seen: boolean[] = []
+    const { ctx } = await makeContext({
+      safety: {
+        async listJournal() {
+          return [entry]
+        },
+        async undo() {
+          seen.push(hasActiveFolderWrite(ctx, entry.folderPath))
+          return { status: 'done', entry: { ...entry, status: 'undone' } }
+        }
+      }
+    })
+    await fixHandlers(ctx)['journal:undo']({ entryId: 'e-1' })
+    expect(seen).toEqual([true])
+    expect(hasActiveFolderWrite(ctx, entry.folderPath)).toBe(false)
+    expect(folderWriteEpoch(ctx, entry.folderPath)).toBe(2)
+  })
+
+  it('re-check 16: journal:undo still marks a write when the history cannot be read first', async () => {
+    const entry = sampleJournalEntry({ id: 'e-1' })
+    const seen: Array<{ active: boolean; epoch: number }> = []
+    const { ctx } = await makeContext({
+      safety: {
+        async listJournal() {
+          throw new Error('EBUSY')
+        },
+        async undo() {
+          seen.push({ active: hasActiveFolderWrite(ctx, entry.folderPath), epoch: folderWriteEpoch(ctx, entry.folderPath) })
+          return { status: 'done', entry: { ...entry, status: 'undone' } }
+        }
+      }
+    })
+    const out = await fixHandlers(ctx)['journal:undo']({ entryId: 'e-1' })
+    expect(out.status).toBe('done')
+    expect(seen).toEqual([{ active: true, epoch: 1 }])
+    expect(hasActiveFolderWrite(ctx, entry.folderPath)).toBe(false)
+    expect(folderWriteEpoch(ctx, entry.folderPath)).toBeGreaterThanOrEqual(2)
   })
 })
 

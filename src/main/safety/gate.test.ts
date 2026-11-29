@@ -3998,6 +3998,428 @@ describe('sortPath knows the mod folder', () => {
   })
 })
 
+describe('Resource.cfg: the one file in Mods that may be replaced', () => {
+  const CFG = ['Mods', 'Resource.cfg'] as const
+  const FRESH = 'Priority 500\nPackedFile *.package\nPackedFile */*.package\n'
+  const replace = (path: string): WriteOp => ({ op: 'write', path, data: FRESH, mode: 'replace' })
+
+  it('replaces Mods/Resource.cfg through a temp file, after asking for the backup and the game', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const names = (await readdir(w.inFolder('Mods'))).sort()
+    const others = await snapshotTree(w.inFolder('saves'))
+    expect(await w.run([replace(target)])).toEqual({ status: 'done' })
+    expect(await readFile(target, 'utf8')).toBe(FRESH)
+    expect((await readdir(w.inFolder('Mods'))).sort()).toEqual(names)
+    expect(await snapshotTree(w.inFolder('saves'))).toEqual(others)
+    expect(w.asked).toEqual([`backup ${w.folder}`, 'game'])
+  })
+
+  it('takes the name in any A to Z letter case', async () => {
+    const w = await makeWorld()
+    // A disk that keeps letter case apart has no file under another spelling, so the file itself is renamed.
+    const lower = w.inFolder('Mods', 'resource.cfg')
+    await rename(w.inFolder(...CFG), lower)
+    expect(await w.run([replace(lower)])).toEqual({ status: 'done' })
+    expect(await readFile(lower, 'utf8')).toBe(FRESH)
+  })
+
+  const blocked: [string, (w: World) => void, GateRefusal][] = [
+    ['the game is running', (w) => void (w.game = 'running'), { reason: 'game-running' }],
+    ['the game cannot be asked', (w) => void (w.game = 'unknown'), { reason: 'game-state-unknown' }],
+    ['there is no backup', (w) => void (w.backup = { state: 'none' }), { reason: 'no-verified-backup', backup: 'none' }],
+    [
+      'the backup is stale',
+      (w) => void (w.backup = { state: 'stale', backupId: 'b1', at: '2026-11-24T18:00:00.000Z', changedFiles: 1 } as BackupStatus),
+      { reason: 'no-verified-backup', backup: 'stale' }
+    ]
+  ]
+  it.each(blocked)('refuses the replace and the moves while %s', async (_name, set, refusal) => {
+    const w = await makeWorld()
+    set(w)
+    const target = w.inFolder(...CFG)
+    await mkdir(w.inData('holding', 'e1', 'Mods'), { recursive: true })
+    await writeFile(w.inData('holding', 'e1', 'Mods', 'spare.cfg'), FRESH)
+    for (const op of [
+      replace(target),
+      { op: 'move', from: target, to: w.inData('holding', 'e1', 'Mods', 'Resource.cfg') }
+    ] as WriteOp[]) {
+      await expectRefusal(w, () => w.run([op]), refusal)
+    }
+    await rm(target)
+    await expectRefusal(
+      w,
+      () => w.run([{ op: 'move', from: w.inData('holding', 'e1', 'Mods', 'spare.cfg'), to: target }]),
+      refusal
+    )
+  })
+
+  it('never makes or removes the file: create, remove, mkdir and copy-to are refused there', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    await mkdir(w.dataDir, { recursive: true })
+    await writeFile(w.inData('spare.cfg'), FRESH)
+    const ops: WriteOp[] = [
+      { op: 'write', path: target, data: FRESH, mode: 'create' },
+      { op: 'remove', path: target },
+      { op: 'mkdir', path: target },
+      { op: 'copy', from: w.inData('spare.cfg'), to: target }
+    ]
+    for (const op of ops) {
+      await expectRefusal(w, () => w.run([op]), { reason: 'outside-allowed-area', path: target })
+    }
+    await rm(target)
+    for (const op of ops) {
+      await expectRefusal(w, () => w.run([op]), { reason: 'outside-allowed-area', path: target })
+    }
+  })
+
+  it('a replace never makes a file that is not there: Undo could not take it back', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    await rm(target)
+    await expectRefusal(w, () => w.run([replace(target)]), { reason: 'outside-allowed-area', path: target })
+    await mkdir(target)
+    await expectRefusal(w, () => w.run([replace(target)]), { reason: 'outside-allowed-area', path: target })
+  })
+
+  it('no other file in Mods is replaced, made or removed, whatever it is called', async () => {
+    const w = await makeWorld()
+    const sub = w.inFolder('Mods', 'Sub', 'Resource.cfg')
+    const bak = w.inFolder('Mods', 'Resource.cfg.bak')
+    const inside = w.inFolder('Mods', 'Resource.cfg', 'x.cfg')
+    await mkdir(dirname(sub), { recursive: true })
+    await writeFile(sub, 'a cfg in a folder')
+    await writeFile(bak, 'an old cfg')
+    const targets = [
+      w.inFolder(...MOD),
+      sub,
+      bak,
+      inside,
+      w.inFolder('Mods', 'Resource.cfg '),
+      w.inFolder('Mods', 'Resource.cfg.'),
+      w.inFolder('Mods', 'Resource.cfg:stream'),
+      w.inFolder('Mods', 'Resource.cfgx'),
+      w.inFolder('Mods', 'Resource'),
+      w.inFolder('Mods'),
+      w.inFolder('Resource.cfg')
+    ]
+    for (const target of targets) {
+      for (const op of [
+        { op: 'write', path: target, data: 'x', mode: 'replace' },
+        { op: 'write', path: target, data: 'x', mode: 'create' },
+        { op: 'remove', path: target }
+      ] as WriteOp[]) {
+        await expectRefusal(w, () => w.run([op]), { reason: 'outside-allowed-area', path: target })
+      }
+    }
+  })
+
+  it('a Resource.cfg under saves or Tray is saves or Tray', async () => {
+    const w = await makeWorld()
+    for (const target of [w.inFolder('saves', 'Resource.cfg'), w.inFolder('Tray', 'Mods', 'Resource.cfg')]) {
+      await expectRefusal(w, () => w.run([replace(target)]), { reason: 'saves-or-tray', path: target })
+    }
+  })
+
+  it('is still read for a backup, with the game running and no backup yet', async () => {
+    const w = await makeWorld()
+    w.game = 'running'
+    w.backup = { state: 'none' }
+    const from = w.inFolder(...CFG)
+    const to = w.inData('backups', 'b1', 'files', 'Mods', 'Resource.cfg')
+    expect(await w.run([{ op: 'copy', from, to }], { reason: 'backup' })).toEqual({ status: 'done' })
+    expect(await sha256(to)).toBe(await sha256(from))
+    expect(w.asked).toEqual([])
+  })
+
+  it('an edit as runAction sends it, and its undo, leave the folder byte for byte as it was', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const saved = w.inData('holding', 'e1', 'edits', 'Resource.cfg')
+    const before = await snapshotTree(w.folder)
+    const original = await readFile(target)
+    expect(
+      await w.run([{ op: 'mkdir', path: dirname(saved) }, { op: 'copy', from: target, to: saved }, replace(target)])
+    ).toEqual({ status: 'done' })
+    expect(await readFile(target, 'utf8')).toBe(FRESH)
+    expect(Buffer.compare(await readFile(saved), original)).toBe(0)
+    expect(
+      await w.run([{ op: 'write', path: target, data: new Uint8Array(await readFile(saved)), mode: 'replace' }], {
+        reason: 'undo'
+      })
+    ).toEqual({ status: 'done' })
+    const after = await snapshotTree(w.folder)
+    // The file's date is new: a replace is a new file. Everything else is as it was.
+    for (const [name, line] of before) {
+      if (name === 'Mods/Resource.cfg') expect(await sha256(target)).toBe(line.split(' ')[3])
+      else if (name !== 'Mods') expect(after.get(name), name).toBe(line)
+    }
+    expect([...after.keys()]).toEqual([...before.keys()])
+  })
+
+  it('a missing Resource.cfg is staged in holding and moved in, and Undo moves it back out', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const staged = w.inData('holding', 'e1', 'Mods', 'Resource.cfg')
+    await rm(target)
+    const names = (await readdir(w.inFolder('Mods'))).sort()
+    expect(await w.run([{ op: 'write', path: staged, data: FRESH, mode: 'create' }])).toEqual({ status: 'done' })
+    expect(w.asked, 'staging in app data asks nothing').toEqual([])
+    expect(await w.run([{ op: 'mkdir', path: w.inFolder('Mods') }, { op: 'move', from: staged, to: target }])).toEqual({
+      status: 'done'
+    })
+    expect(await readFile(target, 'utf8')).toBe(FRESH)
+    expect(await exists(staged)).toBe(false)
+    expect(await w.run([{ op: 'move', from: target, to: staged }], { reason: 'undo' })).toEqual({ status: 'done' })
+    expect(await readFile(staged, 'utf8')).toBe(FRESH)
+    expect((await readdir(w.inFolder('Mods'))).sort()).toEqual(names)
+  })
+
+  it('never moves a staged copy over a Resource.cfg that is there', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const staged = w.inData('holding', 'e1', 'Mods', 'Resource.cfg')
+    await mkdir(dirname(staged), { recursive: true })
+    await writeFile(staged, FRESH)
+    const before = await snapshotTree(w.root)
+    expect(await w.run([{ op: 'move', from: staged, to: target }])).toMatchObject({ status: 'failed', opsDone: 0 })
+    expect(await snapshotTree(w.root)).toEqual(before)
+  })
+
+  it('a move in cut off after its copy: Undo removes the copy in holding, then moves the file back', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const staged = w.inData('holding', 'e1', 'Mods', 'Resource.cfg')
+    await mkdir(dirname(staged), { recursive: true })
+    await writeFile(target, FRESH)
+    await writeFile(staged, FRESH)
+    expect(await w.run([{ op: 'remove', path: staged }], { reason: 'undo' })).toEqual({ status: 'done' })
+    expect(await w.run([{ op: 'move', from: target, to: staged }], { reason: 'undo' })).toEqual({ status: 'done' })
+    expect(await exists(target)).toBe(false)
+    expect(await readFile(staged, 'utf8')).toBe(FRESH)
+  })
+
+  it('a move across drives into Mods/Resource.cfg keeps the bytes and removes the staged copy', async () => {
+    const w = await makeWorld()
+    const target = w.inFolder(...CFG)
+    const staged = w.inData('holding', 'e1', 'Mods', 'Resource.cfg')
+    await rm(target)
+    await mkdir(dirname(staged), { recursive: true })
+    await writeFile(staged, FRESH)
+    disk.crossDrive = { from: staged, hits: 0 }
+    expect(await w.run([{ op: 'move', from: staged, to: target }])).toEqual({ status: 'done' })
+    expect(disk.crossDrive.hits).toBeGreaterThan(0)
+    expect(await readFile(target, 'utf8')).toBe(FRESH)
+    expect(await exists(staged)).toBe(false)
+    expect(await readdir(w.inFolder('Mods'))).not.toContainEqual(expect.stringContaining('sims-helper-tmp'))
+  })
+
+  describe('links', () => {
+    /** Puts a file link where Resource.cfg was. False on Windows without the right to make file links. */
+    async function cfgLinkedTo(w: World, real: string): Promise<boolean> {
+      const target = w.inFolder(...CFG)
+      await rm(target)
+      try {
+        await symlink(real, target, 'file')
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    it('saves-or-tray: Resource.cfg is a link to a save or into Tray', async (ctx) => {
+      for (const parts of [SAVE, ['Tray', 'kept.trayitem']] as const) {
+        const w = await makeWorld()
+        const real = w.inFolder(...parts)
+        await mkdir(dirname(real), { recursive: true })
+        if (!(await exists(real))) await writeFile(real, 'her household')
+        if (!(await cfgLinkedTo(w, real))) return ctx.skip()
+        const target = w.inFolder(...CFG)
+        const kept = await sha256(real)
+        await expectRefusal(w, () => w.run([replace(target)]), { reason: 'saves-or-tray', path: target })
+        await expectRefusal(w, () => w.run([{ op: 'move', from: target, to: w.inData('holding', 'e1', 'x.cfg') }]), {
+          reason: 'saves-or-tray',
+          path: target
+        })
+        expect(await sha256(real)).toBe(kept)
+      }
+    })
+
+    it('link-escape: Resource.cfg is a link to a file outside Mods, to another file in Mods, or to nowhere', async (ctx) => {
+      const w = await makeWorld()
+      const elsewhere = join(w.root, 'pc', 'Users', 'Player', 'Documents', 'notes.cfg')
+      await writeFile(elsewhere, 'her notes')
+      const reals = [
+        elsewhere,
+        w.inFolder('Options.ini'),
+        w.inFolder('localthumbcache.package'),
+        w.inFolder(...MOD),
+        w.inData('holding', 'e1', 'Resource.cfg'),
+        w.inFolder('Mods', 'gone.cfg')
+      ]
+      await mkdir(w.inData('holding', 'e1'), { recursive: true })
+      await writeFile(w.inData('holding', 'e1', 'Resource.cfg'), 'held')
+      const target = w.inFolder(...CFG)
+      for (const real of reals) {
+        if (!(await cfgLinkedTo(w, real))) return ctx.skip()
+        await expectRefusal(w, () => w.run([replace(target)]), { reason: 'link-escape', path: target })
+        await rm(target)
+        await writeFile(target, 'put back for the next link')
+      }
+      expect(await readFile(elsewhere, 'utf8')).toBe('her notes')
+    })
+
+    it('link-escape: the Mods folder is a link to a folder outside the Sims folder', async () => {
+      const w = await makeWorld()
+      const outsideMods = join(w.root, 'pc', 'OtherDrive', 'Mods')
+      await mkdir(dirname(outsideMods), { recursive: true })
+      await rename(w.inFolder('Mods'), outsideMods)
+      await linkFolder(outsideMods, w.inFolder('Mods'))
+      const target = w.inFolder(...CFG)
+      await expectRefusal(w, () => w.run([replace(target)]), { reason: 'link-escape', path: target })
+    })
+
+    it('saves-or-tray: the Mods folder is a link to saves', async () => {
+      const w = await makeWorld()
+      await writeFile(w.inFolder('saves', 'Resource.cfg'), 'not a cfg')
+      await rename(w.inFolder('Mods'), w.inFolder('ModsAway'))
+      await linkFolder(w.inFolder('saves'), w.inFolder('Mods'))
+      const target = w.inFolder(...CFG)
+      await expectRefusal(w, () => w.run([replace(target)]), { reason: 'saves-or-tray', path: target })
+      await expectRefusal(w, () => w.run([{ op: 'move', from: target, to: w.inData('holding', 'e1', 'x.cfg') }]), {
+        reason: 'saves-or-tray',
+        path: target
+      })
+    })
+
+    it('link-escape: another name in Mods that leads to Resource.cfg is not Resource.cfg, and is not moved as a mod', async () => {
+      const w = await makeWorld()
+      const loop = w.inFolder('Mods', 'Loop')
+      await linkFolder(w.inFolder('Mods'), loop)
+      const through = join(loop, 'Resource.cfg')
+      await expectRefusal(w, () => w.run([replace(through)]), { reason: 'outside-allowed-area', path: through })
+      await expectRefusal(w, () => w.run([{ op: 'move', from: through, to: w.inData('holding', 'e1', 'x.cfg') }]), {
+        reason: 'link-escape',
+        path: through
+      })
+    })
+
+    it('saves-or-tray: Resource.cfg is a second name of a save or of a Tray file', async () => {
+      for (const parts of [SAVE, ['Tray', 'kept.trayitem']] as const) {
+        const w = await makeWorld()
+        const real = w.inFolder(...parts)
+        await mkdir(dirname(real), { recursive: true })
+        if (!(await exists(real))) await writeFile(real, 'her household')
+        const target = w.inFolder(...CFG)
+        await rm(target)
+        await link(real, target)
+        await expectRefusal(w, () => w.run([replace(target)]), { reason: 'saves-or-tray', path: target })
+        await expectRefusal(w, () => w.run([{ op: 'move', from: target, to: w.inData('holding', 'e1', 'x.cfg') }]), {
+          reason: 'saves-or-tray',
+          path: target
+        })
+      }
+    })
+
+    it('link-escape: a Resource.cfg that is a second name of a file anywhere else is never replaced', async () => {
+      const w = await makeWorld()
+      const elsewhere = join(w.root, 'pc', 'Users', 'Player', 'Documents', 'notes.cfg')
+      await writeFile(elsewhere, 'her notes')
+      const target = w.inFolder(...CFG)
+      await rm(target)
+      await link(elsewhere, target)
+      await expectRefusal(w, () => w.run([replace(target)]), { reason: 'link-escape', path: target })
+      expect(await readFile(elsewhere, 'utf8')).toBe('her notes')
+    })
+
+    it('TOCTOU: Resource.cfg swapped for a link to a save while the game is asked replaces nothing', async (ctx) => {
+      const w = await makeWorld()
+      const target = w.inFolder(...CFG)
+      const savesBefore = await snapshotTree(w.inFolder('saves'))
+      const realGame = w.deps.gameState
+      let swapped = true
+      w.deps.gameState = async () => {
+        swapped = await cfgLinkedTo(w, w.inFolder(...SAVE))
+        return await realGame()
+      }
+      const result = await w.run([replace(target)])
+      if (!swapped) return ctx.skip()
+      expect(result).toEqual(refusedWith({ reason: 'saves-or-tray', path: target }))
+      expect(await snapshotTree(w.inFolder('saves'))).toEqual(savesBefore)
+    })
+
+    it('TOCTOU: the Mods folder swapped for a link into saves while the game is asked moves nothing in', async () => {
+      const w = await makeWorld()
+      const target = w.inFolder(...CFG)
+      const staged = w.inData('holding', 'e1', 'Mods', 'Resource.cfg')
+      await rm(target)
+      await mkdir(dirname(staged), { recursive: true })
+      await writeFile(staged, FRESH)
+      const savesBefore = await snapshotTree(w.inFolder('saves'))
+      const realGame = w.deps.gameState
+      w.deps.gameState = async () => {
+        await rename(w.inFolder('Mods'), w.inFolder('ModsAway'))
+        await linkFolder(w.inFolder('saves'), w.inFolder('Mods'))
+        return await realGame()
+      }
+      const result = await w.run([{ op: 'move', from: staged, to: target }])
+      expect(result.status).toBe('refused')
+      expect(await snapshotTree(w.inFolder('saves'))).toEqual(savesBefore)
+      expect(await readFile(staged, 'utf8')).toBe(FRESH)
+    })
+  })
+
+  describe('sortPath, with Windows paths', () => {
+    const sims = 'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4'
+    const roots: GateRoots = {
+      folderPath: sims,
+      dataDir: 'C:\\Users\\Lila\\AppData\\Local\\SimsHelper',
+      desktopDir: 'C:\\Users\\Lila\\Desktop'
+    }
+    const sort = (target: string): string => {
+      const sorted = sortPath(win32, roots, target)
+      return `${sorted.zone}${sorted.atRoot ? ' root' : ''}${sorted.wellFormed ? '' : ' malformed'}`
+    }
+
+    it.each([
+      [`${sims}\\Mods\\Resource.cfg`, 'resource-cfg'],
+      [`${sims}\\mods\\resource.cfg`, 'resource-cfg'],
+      [`${sims}\\MODS\\RESOURCE.CFG`, 'resource-cfg'],
+      ['c:\\users\\lila\\documents\\electronic arts\\the sims 4\\Mods\\ReSoUrCe.CfG', 'resource-cfg'],
+      [`${sims}\\Mods\\Resource.cfg `, 'resource-cfg malformed'],
+      [`${sims}\\Mods\\Resource.cfg.`, 'resource-cfg malformed'],
+      [`${sims}\\Mods\\Resource.cfg:stream`, 'resource-cfg malformed'],
+      [`${sims}\\Mods\\Resource.cfg::$DATA`, 'resource-cfg malformed'],
+      [`\\\\?\\${sims}\\Mods\\Resource.cfg`, 'resource-cfg malformed'],
+      [`${sims}/Mods/Resource.cfg`, 'resource-cfg malformed'],
+      [`${sims}\\Mods\\Sub\\..\\Resource.cfg`, 'resource-cfg malformed'],
+      [`${sims}\\Mods\\Sub\\Resource.cfg`, 'mods'],
+      [`${sims}\\Mods\\Resource.cfg\\x`, 'mods'],
+      [`${sims}\\Mods\\Resource.cfg.bak`, 'mods'],
+      [`${sims}\\Mods\\Resource.cfgx`, 'mods'],
+      [`${sims}\\Mods\\xResource.cfg`, 'mods'],
+      [`${sims}\\Mods\\Resource`, 'mods'],
+      // Letters beyond A to Z are other names to Windows: a full-width R is not R.
+      [`${sims}\\Mods\\\uff32esource.cfg`, 'mods'],
+      [`${sims}\\Mods`, 'mods root'],
+      [`${sims}\\Resource.cfg`, 'sims-other'],
+      [`${sims}\\Modsx\\Resource.cfg`, 'sims-other'],
+      [`${sims}\\saves\\Resource.cfg`, 'forbidden'],
+      [`${sims}\\Tray\\Mods\\Resource.cfg`, 'forbidden'],
+      [`${sims}\\Mods\\..\\saves\\Resource.cfg`, 'forbidden malformed'],
+      ['C:\\Users\\Lila\\AppData\\Local\\SimsHelper\\holding\\e1\\Mods\\Resource.cfg', 'app-data'],
+      ['C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4x\\Mods\\Resource.cfg', 'none']
+    ])('%s is %s', (target, expected) => {
+      expect(sort(target)).toBe(expected)
+    })
+
+    it('with no Sims folder named there is no such zone', () => {
+      expect(sortPath(win32, { ...roots, folderPath: null }, `${sims}\\Mods\\Resource.cfg`).zone).toBe('none')
+    })
+  })
+})
+
 const PC_REPORT_FILE_NAME = 'pc-20261128-190000-a1b2.json'
 
 function sendPcReport(w: World, ops: WriteOp[], overrides: Partial<WriteRequest> = {}): Promise<GateResult> {

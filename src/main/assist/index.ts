@@ -31,6 +31,9 @@ const SYMPTOM_WORDS: Record<Symptom, string> = {
   closes: 'The game closes by itself',
   freezes: 'The game freezes',
   'wont-load': "The game won't load",
+  'broken-ui': 'Menus or buttons look broken',
+  'mods-not-showing': "Mods aren't showing up in-game",
+  'world-select-loop': 'Clicking a household kicks back to the world map',
   'one-save-or-lot': 'Only one save or lot has trouble',
   'not-sure': 'Not sure'
 }

@@ -19,7 +19,12 @@ afterEach(() => {
 
 function RouteProbe() {
   const { route } = useNav()
-  return <output data-testid="route">{route.screen}</output>
+  const folder = route.screen === 'send-to-tyler' ? (route.folderPath ?? '') : ''
+  return (
+    <output data-testid="route" data-folder={folder}>
+      {route.screen}
+    </output>
+  )
 }
 
 function setup(
@@ -1104,6 +1109,8 @@ describe('direct Send a report to Tyler button on the Ended card', () => {
 
     await user.click(screen.getByRole('button', { name: 'Send a report to Tyler' }))
     expect(screen.getByTestId('route')).toHaveTextContent('send-to-tyler')
+    // The test cleared the check-up, so the report screen is told which folder to check again.
+    expect(screen.getByTestId('route')).toHaveAttribute('data-folder', round().folderPath)
   })
 
   it('navigates straight to send-to-tyler from the not-mods Ended card', async () => {
@@ -1134,6 +1141,8 @@ describe('direct Send a report to Tyler button on the Ended card', () => {
 
     await user.click(screen.getByRole('button', { name: 'Send a report to Tyler' }))
     expect(screen.getByTestId('route')).toHaveTextContent('send-to-tyler')
+    // The test cleared the check-up, so the report screen is told which folder to check again.
+    expect(screen.getByTestId('route')).toHaveAttribute('data-folder', round().folderPath)
   })
 
   it('keeps the All done card clean when finishing after finding a culprit', async () => {

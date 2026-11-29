@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Handlers } from '../../shared/ipc.ts'
 import type { BackupStatus, DisabledGroup, FixCall, FixOutcome, StartupRecovery } from '../../shared/model.ts'
+import { ANY_FOLDER_KEY, beginFolderWrite, bumpFolderWriteEpoch, endFolderWrite, sameFolder } from '../autofix/index.ts'
 import type { AppContext } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { isStrictIsoTime, normalizeIsoTime } from '../safety/manifest.ts'
@@ -74,6 +75,7 @@ function sanitizeBackupStatus(status: BackupStatus): BackupStatus {
 
 const FIX_IDS: readonly string[] = [
   'turn-mods-on',
+  'repair-resource-cfg',
   'clear-caches',
   'move-script-up',
   'move-package-up',
@@ -181,6 +183,23 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
         }
         // PR 15: a copy of her saves before a change, at most once a day. It never throws and never blocks the fix.
         await copyBeforeChange(ctx, scan.folder.path)
+        // From the start of a change to her files until it returns, the folder counts as being written: a check-up
+        // of it waits, and one that ran across the change is never published. One published meanwhile is dropped.
+        const marked = async (run: () => Promise<FixOutcome>): Promise<FixOutcome> => {
+          let changedDisk = false
+          await beginFolderWrite(ctx, scan.folder.path)
+          try {
+            const outcome = await run()
+            changedDisk = outcome.status === 'done' || outcome.status === 'stopped-part-way'
+            return outcome
+          } finally {
+            endFolderWrite(ctx, scan.folder.path, changedDisk)
+            const current = ctx.session.scan
+            if (changedDisk && current && current.id !== scan.id && sameFolder(current.folder.path, scan.folder.path)) {
+              ctx.session.scan = null
+            }
+          }
+        }
 
         if (call.via === 'finding') {
           const finding = scan.findings.find((f) => f.id === call.findingId)
@@ -191,7 +210,7 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
           if (!request) {
             return { status: 'refused', refusal: { why: 'out-of-date', detail: 'unknown-finding' } }
           }
-          return applyCalmly(() => ctx.fixes.apply(scan, request, (progress) => ctx.emit(progress)))
+          return marked(() => applyCalmly(() => ctx.fixes.apply(scan, request, (progress) => ctx.emit(progress))))
         }
 
         if (call.fix === 'disable-group') {
@@ -199,8 +218,10 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
           if (!hasGroup) {
             return { status: 'refused', refusal: { why: 'out-of-date', detail: 'unknown-group' } }
           }
-          return applyCalmly(() =>
-            ctx.fixes.apply(scan, { fix: 'disable-group', groupId: call.groupId }, (progress) => ctx.emit(progress))
+          return marked(() =>
+            applyCalmly(() =>
+              ctx.fixes.apply(scan, { fix: 'disable-group', groupId: call.groupId }, (progress) => ctx.emit(progress))
+            )
           )
         }
 
@@ -209,10 +230,8 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
         if (!inScan && !disabled.some((d) => d.groupId === call.groupId)) {
           return { status: 'refused', refusal: { why: 'out-of-date', detail: 'unknown-group' } }
         }
-        return ctx.fixes.apply(
-          scan,
-          { fix: 'enable-group', groupId: call.groupId },
-          (progress) => ctx.emit(progress)
+        return marked(() =>
+          ctx.fixes.apply(scan, { fix: 'enable-group', groupId: call.groupId }, (progress) => ctx.emit(progress))
         )
       })
     },
@@ -239,7 +258,33 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
         if (!req || typeof req.entryId !== 'string' || req.entryId.length === 0) {
           return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
         }
-        return ctx.safety.undo(req.entryId, (progress) => ctx.emit(progress))
+        let targetFolder: string | null = null
+        try {
+          targetFolder = (await ctx.safety.listJournal()).find((e) => e.id === req.entryId)?.folderPath ?? null
+        } catch {
+          targetFolder = null
+        }
+        let changedDisk = false
+        let outcome: FixOutcome
+        // While files go back, the folder counts as being written: a check-up of it waits for the undo to end. When
+        // the history could not say which folder, every folder counts as being written until the undo ends.
+        const writerScope = targetFolder ?? ANY_FOLDER_KEY
+        await beginFolderWrite(ctx, writerScope)
+        try {
+          outcome = await ctx.safety.undo(req.entryId, (progress) => ctx.emit(progress))
+          changedDisk = outcome.status === 'done' || outcome.status === 'stopped-part-way'
+        } finally {
+          endFolderWrite(ctx, writerScope, changedDisk)
+        }
+        // Files went back, so a check-up of that folder from before no longer matches it. Another folder's stays.
+        if (outcome.status === 'done' || outcome.status === 'stopped-part-way') {
+          if (targetFolder === null || !sameFolder(targetFolder, outcome.entry.folderPath)) {
+            bumpFolderWriteEpoch(ctx, outcome.entry.folderPath)
+          }
+          const current = ctx.session.scan
+          if (current && sameFolder(outcome.entry.folderPath, current.folder.path)) ctx.session.scan = null
+        }
+        return outcome
       })
     },
 

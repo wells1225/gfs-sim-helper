@@ -26,7 +26,7 @@ type View =
   | { kind: 'loading' }
   | { kind: 'session'; state: FiftyFifty | null }
   | { kind: 'damaged' } // the progress file is there but cannot be read
-  | { kind: 'ended'; how: EndedHow; label: string; back: BackCheck }
+  | { kind: 'ended'; how: EndedHow; label: string; back: BackCheck; folderPath: string | null }
 
 interface Notice {
   text: string
@@ -142,9 +142,9 @@ export function FiftyFiftyScreen() {
   }
 
   /** The end card. It asks History first, so it only says every mod is back when that is so. */
-  const end = async (how: EndedHow, label: string, sessionId: string | null, keep: string | null) => {
+  const end = async (how: EndedHow, label: string, sessionId: string | null, keep: string | null, folderPath: string | null) => {
     const back = await checkBack(api, sessionId, keep)
-    setView({ kind: 'ended', how, label, back })
+    setView({ kind: 'ended', how, label, back, folderPath })
   }
 
   const show = (state: FiftyFifty | null) => {
@@ -169,7 +169,7 @@ export function FiftyFiftyScreen() {
         ? () => giveAnswer(answer, round)
         : beginRound
     void run(working, () => api.invoke('fifty:answer', { answer, round }), retryFor, (next) => {
-      if (next && isNotModsResult(next)) return end('not-mods', '', next.id, null)
+      if (next && isNotModsResult(next)) return end('not-mods', '', next.id, null, next.folderPath)
       show(next)
       // Main only hands the same round back unarranged when it found the files were not as the round set them.
       if (answer !== 'not-sure' && next?.phase === 'ready-to-test' && next.round === round && next.culprit === null) {
@@ -182,7 +182,7 @@ export function FiftyFiftyScreen() {
     // Close the question first, so a refusal (the game is still open) is not hidden behind it.
     setAsking(false)
     void run('Putting your mods back…', () => api.invoke('fifty:stop'), () => () => stopTest(session), (stopped) =>
-      end('stopped', '', stopped?.id ?? session.id, null)
+      end('stopped', '', stopped?.id ?? session.id, null, stopped?.folderPath ?? session.folderPath)
     )
   }
 
@@ -190,7 +190,7 @@ export function FiftyFiftyScreen() {
     const again = () => finish(keep, label, session)
     const kept = keep === 'keep-set-aside'
     void run('Putting your mods back…', () => api.invoke('fifty:finish', { keep }), () => again, (ended) =>
-      end(kept ? 'kept' : 'put-back', label, ended?.id ?? session.id, kept ? session.culprit : null)
+      end(kept ? 'kept' : 'put-back', label, ended?.id ?? session.id, kept ? session.culprit : null, ended?.folderPath ?? session.folderPath)
     )
   }
 
@@ -209,7 +209,7 @@ export function FiftyFiftyScreen() {
         label={view.label}
         back={view.back}
         onCheckAgain={checkAgain}
-        onSendReport={() => go({ screen: 'send-to-tyler' })}
+        onSendReport={() => go({ screen: 'send-to-tyler', ...(view.folderPath ? { folderPath: view.folderPath } : {}) })}
       />
     )
   }

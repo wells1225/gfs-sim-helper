@@ -2,8 +2,11 @@ import {
   ChevronRight,
   CircleX,
   FolderOpen,
+  FolderSearch,
   HelpCircle,
   Home,
+  LayoutGrid,
+  MapPinOff,
   MonitorOff,
   PauseCircle,
   RefreshCw,
@@ -39,6 +42,24 @@ const SYMPTOM_OPTIONS: readonly SymptomOption[] = [
     title: "It won't open or load at all",
     description: 'The game never reaches the main menu, or breaks right after patch day.',
     icon: MonitorOff
+  },
+  {
+    id: 'broken-ui',
+    title: 'My menus or buttons look broken',
+    description: 'Live Mode, CAS, Build/Buy, or the main menu looks blank, missing, or scrambled.',
+    icon: LayoutGrid
+  },
+  {
+    id: 'mods-not-showing',
+    title: "My mods aren't showing up",
+    description: 'Script mods or CC are missing in-game after an update or new download.',
+    icon: FolderSearch
+  },
+  {
+    id: 'world-select-loop',
+    title: 'Clicking a household kicks me back to the map',
+    description: 'Trying to load a family bounces back to Manage Worlds.',
+    icon: MapPinOff
   },
   {
     id: 'one-save-or-lot',

@@ -203,3 +203,44 @@ describe('answer', () => {
     expect(s0).toEqual(copy)
   })
 })
+
+describe('Smart 50/50 order', () => {
+  const groups: ModGroup[] = [
+    { ...makeGroups(1)[0]!, id: 'dir:b', label: 'Bravo' },
+    { ...makeGroups(1)[0]!, id: 'dir:a', label: 'Alpha' },
+    { ...makeGroups(1)[0]!, id: 'cf:1', label: 'Zed Script', hasScript: true },
+    { ...makeGroups(1)[0]!, id: 'dir:c', label: 'charlie' },
+    { ...makeGroups(1)[0]!, id: 'cf:2', label: 'Another Script', hasScript: true }
+  ]
+  const PLAIN = ['cf:2', 'cf:1', 'dir:a', 'dir:b', 'dir:c']
+
+  it('puts the priority groups first, in the order given, then the rest in the plain order', () => {
+    const state = begin(groups, { ...INIT, priorityGroupIds: ['dir:c', 'cf:1'] })
+    expect(state.suspects).toEqual(['dir:c', 'cf:1', 'cf:2', 'dir:a', 'dir:b'])
+    expect(state.parked).toEqual(state.suspects)
+  })
+
+  it('the first half set aside after the control round is the priority groups', () => {
+    let state = begin(groups, { ...INIT, priorityGroupIds: ['dir:c', 'cf:1'] })
+    // The control round: with every mod aside the game worked, so all five stay suspects and the split begins.
+    state = answer({ ...state, phase: 'awaiting-answer' }, 'worked')
+    expect(state.parked).toEqual(['dir:c', 'cf:1', 'cf:2'])
+    expect(state.inMods).toEqual(['dir:a', 'dir:b'])
+  })
+
+  it('is exactly the plain order with no priority, an empty one, or one naming no group here', () => {
+    expect(begin(groups, INIT).suspects).toEqual(PLAIN)
+    expect(begin(groups, { ...INIT, priorityGroupIds: [] }).suspects).toEqual(PLAIN)
+    expect(begin(groups, { ...INIT, priorityGroupIds: ['dir:gone'] }).suspects).toEqual(PLAIN)
+  })
+
+  it('skips ids that are not among the groups or come twice', () => {
+    expect(begin(groups, { ...INIT, priorityGroupIds: ['dir:gone', 'dir:b', 'dir:b'] }).suspects).toEqual(['dir:b', 'cf:2', 'cf:1', 'dir:a', 'dir:c'])
+  })
+
+  it('never saves the priority list in the state', () => {
+    const state = begin(groups, { ...INIT, priorityGroupIds: ['dir:c'] })
+    expect(state).not.toHaveProperty('priorityGroupIds')
+    expect(Object.keys(state).sort()).toEqual(Object.keys(begin(groups, INIT)).sort())
+  })
+})

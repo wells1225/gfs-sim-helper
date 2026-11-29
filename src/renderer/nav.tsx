@@ -6,7 +6,7 @@ export type Route =
   | { screen: 'pick-folder' }
   | { screen: 'what-happened' }
   | { screen: 'check-up' }
-  | { screen: 'send-to-tyler' }
+  | { screen: 'send-to-tyler'; folderPath?: string } // the folder to check again when the check-up was cleared
   | { screen: 'about' }
   | { screen: 'mods' }
   | { screen: 'history' }

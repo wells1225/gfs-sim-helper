@@ -7,6 +7,8 @@ import { normalizePathForCompare } from './index.ts'
 
 const SNAPSHOT_FORMAT = 1
 export const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
+/** A staged file holds a look and the accepted snapshot beside it, so it may be up to twice a snapshot's size. */
+const MAX_STAGED_BYTES = 2 * MAX_SNAPSHOT_BYTES
 const MAX_SNAPSHOT_GROUPS = 50_000
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const EMAIL_DELIMITER = /[\s@<>'"`()[\]{},;:]/
@@ -37,6 +39,27 @@ export interface ScanSnapshot {
 export interface RecordScanSnapshotOptions {
   redact?: (text: string) => string
   maxBytes?: number
+  /** Called with the saved snapshot read from disk, before anything is saved over it. */
+  onPreviousSnapshot?: (prev: ScanSnapshot | null) => void
+  /** Asked right before saving: false skips the save and gives back no changes. */
+  shouldWrite?: () => boolean
+  /**
+   * Save the look as staged: the file keeps the last accepted snapshot beside it, and reads give that one back until
+   * writeScanSnapshot saves the look as accepted. A look thrown away after its save then never becomes the baseline,
+   * even when putting the old one back fails and the app restarts.
+   */
+  staged?: boolean
+  /** Called once a snapshot was built: what it was compared against, and whether the gate really saved it. */
+  onRecordOutcome?: (outcome: RecordScanSnapshotOutcome) => void
+}
+
+export type SnapshotReadState = { state: 'ok'; snapshot: ScanSnapshot } | { state: 'missing' } | { state: 'unreadable' }
+
+export interface RecordScanSnapshotOutcome {
+  prevState: SnapshotReadState['state']
+  prevSnapshot: ScanSnapshot | null
+  wrote: boolean
+  nextSnapshot: ScanSnapshot | null
 }
 
 export function folderFingerprint(folderPath: string): string {
@@ -319,9 +342,13 @@ export function parseScanSnapshot(raw: string, expectedHash: string): ScanSnapsh
   } catch {
     return null
   }
+  return snapshotFromValue(parsed, expectedHash)
+}
 
+function snapshotFromValue(parsed: unknown, expectedHash: string): ScanSnapshot | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const obj = parsed as Record<string, unknown>
+  if (obj['pending'] !== undefined || obj['committed'] !== undefined) return null
 
   if (obj['format'] !== SNAPSHOT_FORMAT) return null
   if (typeof obj['folderHash'] !== 'string' || obj['folderHash'] !== expectedHash) return null
@@ -351,27 +378,59 @@ export function parseScanSnapshot(raw: string, expectedHash: string): ScanSnapsh
   }
 }
 
-export async function readScanSnapshot(stateDir: string, expectedHash: string): Promise<ScanSnapshot | null> {
+function isMissingError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/**
+ * Reads a folder's saved snapshot and says why there is none: 'missing' only when nothing is at its path (or the
+ * app-data folder itself is missing), 'unreadable' when something is there that is not a valid snapshot file.
+ */
+export async function readScanSnapshotState(stateDir: string, expectedHash: string): Promise<SnapshotReadState> {
   const snapshotPath = snapshotPathFor(stateDir, expectedHash)
   try {
     const dirInfo = await lstat(stateDir)
-    if (!dirInfo.isDirectory()) return null
-
+    if (!dirInfo.isDirectory()) return { state: 'unreadable' }
+  } catch (err) {
+    return isMissingError(err) ? { state: 'missing' } : { state: 'unreadable' }
+  }
+  try {
     const fileInfo = await lstat(snapshotPath)
-    if (!fileInfo.isFile() || fileInfo.size > MAX_SNAPSHOT_BYTES) return null
+    if (!fileInfo.isFile() || fileInfo.size > MAX_STAGED_BYTES) return { state: 'unreadable' }
 
     const [realFile, realDir] = await Promise.all([realpath(snapshotPath), realpath(stateDir)])
     if (normalizePathForCompare(realFile) !== normalizePathForCompare(join(realDir, basename(snapshotPath)))) {
-      return null
+      return { state: 'unreadable' }
     }
 
     const raw = await readFile(snapshotPath, 'utf8')
-    if (Buffer.byteLength(raw, 'utf8') > MAX_SNAPSHOT_BYTES) return null
+    const rawBytes = Buffer.byteLength(raw, 'utf8')
+    if (rawBytes > MAX_STAGED_BYTES) return { state: 'unreadable' }
 
-    return parseScanSnapshot(raw, expectedHash)
-  } catch {
-    return null
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return { state: 'unreadable' }
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>)['pending'] === true) {
+      // A staged look that was never accepted: it is never the baseline. The accepted one saved beside it is.
+      const committed = (parsed as Record<string, unknown>)['committed']
+      if (committed === null) return { state: 'missing' }
+      const snapshot = snapshotFromValue(committed, expectedHash)
+      return snapshot === null ? { state: 'unreadable' } : { state: 'ok', snapshot }
+    }
+    if (rawBytes > MAX_SNAPSHOT_BYTES) return { state: 'unreadable' }
+    const snapshot = snapshotFromValue(parsed, expectedHash)
+    return snapshot === null ? { state: 'unreadable' } : { state: 'ok', snapshot }
+  } catch (err) {
+    return isMissingError(err) ? { state: 'missing' } : { state: 'unreadable' }
   }
+}
+
+export async function readScanSnapshot(stateDir: string, expectedHash: string): Promise<ScanSnapshot | null> {
+  const res = await readScanSnapshotState(stateDir, expectedHash)
+  return res.state === 'ok' ? res.snapshot : null
 }
 
 function compareChangedMod(a: ChangedModItem, b: ChangedModItem): number {
@@ -460,7 +519,7 @@ export async function writeScanSnapshot(
     return false
   }
   const path = snapshotPathFor(stateDir, snapshot.folderHash)
-  await gate.run({
+  const res = await gate.run({
     reason: 'state',
     folderPath: null,
     ops: [
@@ -468,7 +527,56 @@ export async function writeScanSnapshot(
       { op: 'write', path, data, mode: 'replace' }
     ]
   })
-  return true
+  return res.status === 'done'
+}
+
+/**
+ * Saves a look that is not accepted yet, with the last accepted snapshot (or null, when there was none) beside it.
+ * Reads give back `committed` until writeScanSnapshot saves the look as accepted. True only when the gate saved it.
+ */
+export async function writeStagedScanSnapshot(
+  gate: Gate,
+  stateDir: string,
+  candidate: ScanSnapshot,
+  committed: ScanSnapshot | null,
+  opts?: { maxBytes?: number }
+): Promise<boolean> {
+  const maxBytes = opts?.maxBytes ?? MAX_SNAPSHOT_BYTES
+  if (
+    Buffer.byteLength(`${JSON.stringify(candidate)}\n`, 'utf8') > maxBytes ||
+    candidate.groups.length > MAX_SNAPSHOT_GROUPS
+  ) {
+    return false
+  }
+  const data = `${JSON.stringify({ ...candidate, pending: true, committed })}\n`
+  if (Buffer.byteLength(data, 'utf8') > Math.min(maxBytes * 2, MAX_STAGED_BYTES)) return false
+  const res = await gate.run({
+    reason: 'state',
+    folderPath: null,
+    ops: [
+      { op: 'mkdir', path: stateDir },
+      { op: 'write', path: snapshotPathFor(stateDir, candidate.folderHash), data, mode: 'replace' }
+    ]
+  })
+  return res.status === 'done'
+}
+
+/**
+ * Removes the saved snapshot of a folder (a first look that was thrown away). Best effort: a missing one is fine.
+ * True only when the gate removed it.
+ */
+export async function removeScanSnapshot(gate: Gate, stateDir: string, folderHash: string): Promise<boolean> {
+  try {
+    const res = await gate.run({
+      reason: 'state',
+      folderPath: null,
+      ops: [{ op: 'remove', path: snapshotPathFor(stateDir, folderHash) }]
+    })
+    return res.status === 'done'
+  } catch {
+    // Best effort, like every snapshot save.
+    return false
+  }
 }
 
 export async function recordScanSnapshot(
@@ -482,20 +590,34 @@ export async function recordScanSnapshot(
       return null
     }
     const next = buildScanSnapshot(scan, opts?.redact)
-    const prev = await readScanSnapshot(stateDir, next.folderHash)
+    const read = await readScanSnapshotState(stateDir, next.folderHash)
+    const prevState = read.state
+    const prev = read.state === 'ok' ? read.snapshot : null
+    opts?.onPreviousSnapshot?.(prev)
     if (prev !== null) {
       const prevMs = Date.parse(prev.at)
       const nextMs = Date.parse(next.at)
       if (Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs) {
+        // An older look than the saved one: nothing saved, and it never becomes the baseline.
+        opts?.onRecordOutcome?.({ prevState, prevSnapshot: prev, wrote: false, nextSnapshot: null })
         return null
       }
     }
     const changes = prev ? diffScanSnapshots(prev, next, scan.inventory.groups) : null
+    if (opts?.shouldWrite && !opts.shouldWrite()) {
+      opts?.onRecordOutcome?.({ prevState, prevSnapshot: prev, wrote: false, nextSnapshot: next })
+      return null
+    }
+    let wrote = false
     try {
-      await writeScanSnapshot(gate, stateDir, next, { maxBytes: opts?.maxBytes })
+      wrote = opts?.staged
+        ? // Damaged or missing, there is no accepted snapshot to keep beside the look.
+          await writeStagedScanSnapshot(gate, stateDir, next, prev, { maxBytes: opts.maxBytes })
+        : await writeScanSnapshot(gate, stateDir, next, { maxBytes: opts?.maxBytes })
     } catch {
       // Best-effort save: never fail a check-up if saving the snapshot fails or is refused.
     }
+    opts?.onRecordOutcome?.({ prevState, prevSnapshot: prev, wrote, nextSnapshot: next })
     return changes
   } catch {
     return null

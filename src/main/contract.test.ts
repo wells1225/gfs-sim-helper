@@ -53,6 +53,7 @@ import { STUDIO3D_READY } from '../shared/model.ts'
 import { sampleFiftyFifty, sampleJournalEntry, sampleScan, sampleShareView } from '../shared/testing/sample.ts'
 import { appPaths } from './app-paths.ts'
 import { assistHandlers } from './assist/handlers.ts'
+import { autoFixHandlers } from './autofix/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import type { IpcMainInvokeEvent } from 'electron'
@@ -60,6 +61,7 @@ import { CHANGING_CHANNELS, collectHandlers, registerIpc, sanitizeIpcError } fro
 import type { Host } from './locate/host.ts'
 import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, MakerVisionMessage, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
 import { makerHandlers } from './maker/handlers.ts'
+import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
 import { modFolderRoot } from './requests/mod-folder.ts'
@@ -149,6 +151,8 @@ describe('contract', () => {
       patchGuardHandlers(ctx),
       requestsHandlers(ctx),
       makerHandlers(ctx),
+      autoFixHandlers(ctx),
+      modStatusHandlers(ctx),
       studio3dHandlers(ctx),
       studio3dAddonHandlers(ctx),
       studio3dCreatorHandlers(ctx)
@@ -563,6 +567,8 @@ describe('auto-update contract (PR 13)', () => {
         'maker:build',
         'maker:install',
         'maker:fix',
+        'autofix:run',
+        'autofix:undo-run',
         'studio3d:pc-check',
         'studio3d:addon-install',
         'studio3d:addon-cancel',

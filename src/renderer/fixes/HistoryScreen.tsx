@@ -7,7 +7,8 @@ import {
   Info,
   Layers,
   ShieldAlert,
-  Undo2
+  Undo2,
+  Wand2
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -19,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { Separator } from '../components/ui/separator.tsx'
 import { useNav } from '../nav.tsx'
+import { useSession } from '../session.tsx'
 import { groupHistoryEntries, type HistoryRow } from './history-groups.ts'
 import { useOptionalApi } from './optional-api.ts'
 import { SafetyCopiesCard } from './SafetyCopiesCard.tsx'
@@ -31,9 +33,19 @@ import {
   refusalMessage
 } from './words.ts'
 
+/** One spelling for a Windows folder path: forward slashes, no trailing slash, any casing. */
+export function normalizeFolderPath(p: string): string {
+  return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+}
+
+export function sameFolder(a: string, b: string): boolean {
+  return normalizeFolderPath(a) === normalizeFolderPath(b)
+}
+
 export function HistoryScreen() {
   const api = useOptionalApi()
   const { go } = useNav()
+  const { setScan } = useSession()
 
   const [entries, setEntries] = useState<JournalEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -143,6 +155,12 @@ export function HistoryScreen() {
           }
           return
         }
+        // Anything put back makes a check-up of that folder stale, even if she left History meanwhile.
+        // A check-up of another folder that finished meanwhile stays.
+        if (outcome.status === 'done' || outcome.status === 'stopped-part-way') {
+          const restoredFolder = outcome.entry.folderPath
+          setScan((prev) => (prev && sameFolder(prev.folder.path, restoredFolder) ? null : prev))
+        }
         if (!mountedRef.current) return
 
         if (outcome.status === 'done') {
@@ -176,7 +194,49 @@ export function HistoryScreen() {
         }
       }
     },
-    [api, undoingId, pruningBackups]
+    [api, undoingId, pruningBackups, setScan]
+  )
+
+  const handleUndoAutoFixRun = useCallback(
+    async (runId: string) => {
+      if (!api || undoingId !== null || pruningBackups) return
+      setErrorState(null)
+      setPartWayMessage(null)
+      setProgress(null)
+      setUndoingId(`run:${runId}`)
+      try {
+        const outcome = await api.invoke('autofix:undo-run', { runId })
+        // Anything put back makes a check-up of that folder stale, even if she left History meanwhile.
+        // A check-up of another folder that finished meanwhile stays.
+        if (outcome.status === 'done' || (outcome.status === 'stopped-part-way' && outcome.entries.length > 0)) {
+          const restoredFolders = outcome.entries.map((e) => e.folderPath)
+          setScan((prev) => (prev && restoredFolders.some((fp) => sameFolder(prev.folder.path, fp)) ? null : prev))
+        }
+        if (!mountedRef.current) return
+        if (outcome.status === 'done') {
+          const updatedById = new Map(outcome.entries.map((e) => [e.id, e]))
+          setEntries((prev) => prev.map((e) => updatedById.get(e.id) ?? e))
+          setBackupRefreshKey((n) => n + 1)
+          toast('Auto-fix undone', { description: 'Put everything back from this guided fix run.' })
+          return
+        }
+        if (outcome.status === 'refused') {
+          setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: outcome.refusal })
+          return
+        }
+        const updatedById = new Map(outcome.entries.map((e) => [e.id, e]))
+        setEntries((prev) => prev.map((e) => updatedById.get(e.id) ?? e))
+        setBackupRefreshKey((n) => n + 1)
+        setPartWayMessage(outcome.detail || 'Undo stopped partway through.')
+      } catch {
+        if (mountedRef.current) {
+          setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: 'unexpected' })
+        }
+      } finally {
+        if (mountedRef.current) setUndoingId(null)
+      }
+    },
+    [api, undoingId, pruningBackups, setScan]
   )
 
   const toggleSession = (sessionId: string) => {
@@ -378,6 +438,98 @@ export function HistoryScreen() {
 
                     <div className="shrink-0">{renderEntryStatus(entry)}</div>
                   </div>
+                </Card>
+              )
+            }
+
+            if (row.kind === 'auto-fix') {
+              const expanded = Boolean(expandedSessions[`af:${row.runId}`])
+              const stepLabel = row.entries.length === 1 ? '1 step' : `${row.entries.length} steps`
+              return (
+                <Card key={`af-${row.runId}`} className="gap-3 px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Wand2 className="size-4 text-primary" aria-hidden="true" />
+                        <span className="text-[0.9375rem] font-semibold text-foreground">
+                          Guided auto-fix
+                        </span>
+                        <Badge variant="secondary" className="tabular-nums">
+                          {stepLabel}
+                        </Badge>
+                        {row.allUndone && (
+                          <Badge variant="secondary" className="text-muted-foreground">
+                            Undone
+                          </Badge>
+                        )}
+                        {row.needsAttention && <Badge variant="warn">Needs attention</Badge>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="size-3.5" aria-hidden="true" />
+                          {formatEntryTimestamp(row.latestAt)}
+                        </span>
+                        {row.hasCacheClear && <span>· Cache files rebuild automatically</span>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {!row.allUndone && row.canUndoCount > 0 && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={undoingId !== null || pruningBackups}
+                          onClick={() => void handleUndoAutoFixRun(row.runId)}
+                        >
+                          <Undo2 className="size-4" aria-hidden="true" />
+                          {undoingId === `run:${row.runId}` ? 'Undoing…' : 'Undo this fix'}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={expanded}
+                        onClick={() => toggleSession(`af:${row.runId}`)}
+                      >
+                        {expanded ? (
+                          <>
+                            Hide details
+                            <ChevronUp className="size-4" aria-hidden="true" />
+                          </>
+                        ) : (
+                          <>
+                            Show details
+                            <ChevronDown className="size-4" aria-hidden="true" />
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {expanded && (
+                    <>
+                      <Separator />
+                      <div className="flex flex-col gap-2.5">
+                        {row.entries.map((entry) => (
+                          <div
+                            key={entry.id}
+                            id={`history-entry-${entry.id}`}
+                            tabIndex={-1}
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-none"
+                          >
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-medium text-foreground">{entry.summary}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {formatEntryTimestamp(entry.at)}
+                              </span>
+                            </div>
+                            <div>{renderEntryStatus(entry)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </Card>
               )
             }

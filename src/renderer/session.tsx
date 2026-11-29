@@ -3,7 +3,8 @@ import type { Scan, Symptom } from '../shared/model.ts'
 
 export interface SessionContextValue {
   scan: Scan | null
-  setScan(scan: Scan | null): void
+  /** Takes the next check-up, or a function of the current one (so late results can check what is there now). */
+  setScan(scan: Scan | null | ((prev: Scan | null) => Scan | null)): void
   symptom: Symptom
   setSymptom(symptom: Symptom): void
 }

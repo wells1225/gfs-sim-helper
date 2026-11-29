@@ -1,7 +1,7 @@
 import type { FiftyAnswer, FiftyFifty, IsoTime, ModGroup } from '../../shared/model.ts'
 
 /** Script groups first, then by label; the id breaks ties so the order never depends on input order. */
-function suspectOrder(groups: ModGroup[]): string[] {
+function plainOrder(groups: ModGroup[]): string[] {
   return [...groups]
     .sort((a, b) => {
       if (a.hasScript !== b.hasScript) return a.hasScript ? -1 : 1
@@ -10,6 +10,22 @@ function suspectOrder(groups: ModGroup[]): string[] {
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
     .map((g) => g.id)
+}
+
+/**
+ * Smart 50/50: the priority groups first, in the order given, then the rest in the plain order. An id that is not
+ * one of these groups (set aside since the scan, say) or comes twice is skipped. No priority: the plain order.
+ */
+function suspectOrder(groups: ModGroup[], priorityGroupIds: readonly string[] = []): string[] {
+  const plain = plainOrder(groups)
+  const known = new Set(plain)
+  const first: string[] = []
+  for (const id of priorityGroupIds) {
+    if (known.has(id) && !first.includes(id)) first.push(id)
+  }
+  if (first.length === 0) return plain
+  const taken = new Set(first)
+  return [...first, ...plain.filter((id) => !taken.has(id))]
 }
 
 /** The first ceil(n/2) suspects go aside, the rest stay in Mods. One suspect left means it is named. */
@@ -23,11 +39,13 @@ function split(state: FiftyFifty, suspects: string[]): FiftyFifty {
 
 export function begin(
   groups: ModGroup[],
-  init: { id: string; startedAt: IsoTime; folderPath: string }
+  init: { id: string; startedAt: IsoTime; folderPath: string; priorityGroupIds?: readonly string[] }
 ): FiftyFifty {
-  const suspects = suspectOrder(groups)
+  // The priority only orders the suspects; it is never saved with the test.
+  const { priorityGroupIds, ...saved } = init
+  const suspects = suspectOrder(groups, priorityGroupIds)
   return {
-    ...init,
+    ...saved,
     phase: 'close-curseforge',
     round: 0,
     roundsAtMost: Math.ceil(Math.log2(Math.max(groups.length, 1))) + 1,

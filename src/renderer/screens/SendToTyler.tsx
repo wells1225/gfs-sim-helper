@@ -2,6 +2,7 @@ import { ArrowLeft, CheckCircle2, FileArchive, FolderOpen, ShieldCheck } from 'l
 import { useState } from 'react'
 import type { ReportResult } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
+import { sameFolder } from '../fixes/HistoryScreen.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
@@ -10,8 +11,11 @@ import { useSession } from '../session.tsx'
 
 export function SendToTyler() {
   const api = useApi()
-  const { go } = useNav()
-  const { scan } = useSession()
+  const { go, route } = useNav()
+  const { scan, setScan, symptom } = useSession()
+  // A 50/50 test clears the check-up when it moves mods, and says which folder it tested.
+  const reportFolderPath = route.screen === 'send-to-tyler' ? route.folderPath : undefined
+  const canBuild = scan !== null || Boolean(reportFolderPath)
 
   const [building, setBuilding] = useState(false)
   const [result, setResult] = useState<ReportResult | null>(null)
@@ -20,7 +24,29 @@ export function SendToTyler() {
     setBuilding(true)
     setResult(null)
     try {
-      const res = await api.invoke('report:build')
+      const targetFolder = reportFolderPath ?? scan?.folder.path
+      /** Checks the folder again so the report packs what is there now. False means the check-up failed and the screen says so. */
+      const rescan = async (folderPath: string): Promise<boolean> => {
+        const fresh = await api.invoke('scan:run', { folderPath, symptom })
+        if (fresh.status !== 'done') {
+          setResult({ status: 'failed', why: 'unexpected', detail: fresh.detail })
+          return false
+        }
+        setScan(fresh.scan)
+        return true
+      }
+      // The check-up must be of the tested folder (another folder's could be kept when the 50/50 test ended).
+      if (reportFolderPath && (!scan || !sameFolder(scan.folder.path, reportFolderPath))) {
+        if (!(await rescan(reportFolderPath))) return
+      }
+      // Bound to the folder on screen (the tested one, or this check-up's), so main never packs another folder's.
+      const buildArg = targetFolder ? { folderPath: targetFolder } : undefined
+      let res = await api.invoke('report:build', buildArg)
+      // Main cleared its check-up (a 50/50 test or a fix moved mods since): check again once, then retry.
+      if (res.status === 'failed' && res.why === 'no-scan' && targetFolder) {
+        if (!(await rescan(targetFolder))) return
+        res = await api.invoke('report:build', buildArg)
+      }
       setResult(res)
     } catch (err) {
       setResult({
@@ -85,7 +111,7 @@ export function SendToTyler() {
             </div>
           </div>
 
-          {!scan && (
+          {!canBuild && (
             <Alert variant="info">
               <AlertTitle>Run a check-up first</AlertTitle>
               <AlertDescription>
@@ -135,7 +161,7 @@ export function SendToTyler() {
         </CardContent>
 
         <CardFooter className="gap-2">
-          {scan ? (
+          {canBuild ? (
             <Button size="lg" disabled={building} onClick={() => void handleBuild()}>
               <FileArchive className="size-4" strokeWidth={1.75} />
               {building ? 'Creating report…' : result?.status === 'saved' ? 'Create another report zip' : 'Create report zip'}

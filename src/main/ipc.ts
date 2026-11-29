@@ -1,9 +1,11 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts'
 import { assistHandlers } from './assist/handlers.ts'
+import { autoFixHandlers } from './autofix/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import { makerHandlers } from './maker/handlers.ts'
+import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import type { AppContext } from './ports.ts'
 import { requestsHandlers } from './requests/handlers.ts'
@@ -30,6 +32,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     patchGuardHandlers(ctx),
     requestsHandlers(ctx),
     makerHandlers(ctx),
+    autoFixHandlers(ctx),
+    modStatusHandlers(ctx),
     studio3dHandlers(ctx),
     studio3dAddonHandlers(ctx),
     studio3dCreatorHandlers(ctx)
@@ -137,6 +141,11 @@ export const CHANGING_CHANNELS = {
   'maker:install': true,
   'maker:fix-preview': false,
   'maker:fix': true,
+  'autofix:preview': false,
+  'autofix:run': true,
+  'autofix:undo-run': true,
+  'modstatus:check': false,
+  'modstatus:open-link': false,
   'studio3d:pc-status': false,
   'studio3d:pc-check': true,
   'studio3d:addon-status': false,

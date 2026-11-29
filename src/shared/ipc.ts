@@ -2,6 +2,10 @@ import type {
   AssistAnswer,
   AssistPreview,
   AssistStatus,
+  AutoFixIssue,
+  AutoFixPlanPreview,
+  AutoFixRunOutcome,
+  AutoFixUndoOutcome,
   BackupPruneResult,
   BackupStatus,
   BackupSummary,
@@ -30,6 +34,7 @@ import type {
   ModFolderState,
   ModRequest,
   ModRequestSent,
+  ModStatusReport,
   OldSave,
   PlayAnswer,
   PcRole,
@@ -70,7 +75,7 @@ export interface IpcInvoke {
   'locate:run': { req: void; res: LocateView }
   'scan:run': { req: { folderPath: string; symptom: Symptom }; res: ScanResult } // same folderPath rule
   'game:check': { req: void; res: GameRunState }
-  'report:build': { req: void; res: ReportResult }
+  'report:build': { req: { folderPath?: string } | void; res: ReportResult }
   'report:reveal': { req: void; res: void } // shows the last report in Explorer
   // PR 10 owns this block
   'backup:status': { req: void; res: BackupStatus }
@@ -140,6 +145,12 @@ export interface IpcInvoke {
   'maker:install': { req: { projectId: string }; res: FixOutcome }
   'maker:fix-preview': { req: { projectId: string; logFile?: string }; res: MakerFixPreview | null }
   'maker:fix': { req: { previewId: string }; res: MakerBuildResult }
+  // v0.5.0 One-Click Auto-Fixer & Mod Status block
+  'autofix:preview': { req: { issue: AutoFixIssue; useAi?: boolean; aiPreviewId?: string; scanId?: string }; res: AutoFixPlanPreview }
+  'autofix:run': { req: { planId: string }; res: AutoFixRunOutcome }
+  'autofix:undo-run': { req: { runId: string }; res: AutoFixUndoOutcome }
+  'modstatus:check': { req: { includeOnline?: boolean; scanId?: string }; res: ModStatusReport }
+  'modstatus:open-link': { req: { url: string }; res: 'opened' | 'refused' }
   // 3D Creator PC Checker (Phase 1)
   'studio3d:pc-status': { req: void; res: Studio3dPcStatus }
   'studio3d:pc-check': { req: void; res: Studio3dPcCheckResult }
@@ -230,6 +241,11 @@ export const INVOKE_CHANNELS = [
   'maker:install',
   'maker:fix-preview',
   'maker:fix',
+  'autofix:preview',
+  'autofix:run',
+  'autofix:undo-run',
+  'modstatus:check',
+  'modstatus:open-link',
   'studio3d:pc-status',
   'studio3d:pc-check',
   'studio3d:addon-status',

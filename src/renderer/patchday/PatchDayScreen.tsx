@@ -268,7 +268,7 @@ export function PatchDayScreen() {
 
   const inMods = items.filter((i) => i.status === 'in-mods')
   const setAside = items.filter((i) => i.status === 'set-aside')
-  const canPutBack = setAside.filter((i) => i.origin === 'fix')
+  const canPutBack = setAside.filter((i) => i.origin === 'fix' || i.origin === 'auto-fix')
   const byFiftyFifty = setAside.filter((i) => i.origin === 'fifty-fifty')
   const needsAttention = items.filter((i) => i.status === 'needs-attention')
 

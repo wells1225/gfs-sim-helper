@@ -256,6 +256,29 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'maker:build': DEFAULT_BUILD_RESULT,
   'maker:fix-preview': null,
   'maker:fix': DEFAULT_BUILD_RESULT,
+  'autofix:preview': (req) => ({
+    planId: 'fake-plan',
+    issue: req?.issue ?? 'other',
+    headline: 'No automatic fixes are needed right now',
+    summary: 'Nothing in your Mods folder matched an automatic fix.',
+    steps: [],
+    advisories: [],
+    canOfferAi: false,
+    aiUsed: false,
+    aiVerdict: null,
+    aiExplanation: null,
+    recommendSmartFiftyFifty: false,
+    prioritizedFiftyGroupIds: []
+  }),
+  'modstatus:check': {
+    checkedAt: '2026-11-28T00:00:00.000Z',
+    gameVersion: null,
+    source: 'local-only',
+    onlineStatus: 'idle',
+    entries: [],
+    unknownCount: 0
+  },
+  'modstatus:open-link': 'opened',
   'studio3d:pc-status': { lastCheck: null },
   'studio3d:pc-check': sampleStudio3dPcCheck(),
   // v0.6.0 3D Creator: the same not-ready answers main's stubs give while STUDIO3D_READY is false

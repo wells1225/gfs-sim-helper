@@ -77,7 +77,7 @@ export interface ModGroup {
 }
 
 export type ResourceCfgRead =
-  | { status: 'ok'; maxPackageDepth: number }
+  | { status: 'ok'; maxPackageDepth: number; /** A PackedFile line loads a named folder; only set when true. */ hasNamedSubfolders?: boolean }
   | { status: 'missing' }
   | { status: 'unreadable'; detail: string }
 
@@ -144,9 +144,12 @@ export interface FolderFacts {
 
 export type RuleId =
   | 'mods-off'
+  | 'broken-resource-cfg'
   | 'folder-in-onedrive'
   | 'two-sims-folders'
   | 'log-names-mod'
+  | 'known-ui-mod'
+  | 'missing-dependency'
   | 'script-too-deep'
   | 'package-too-deep'
   | 'archive-in-mods'
@@ -162,6 +165,7 @@ export type Certainty = 'file-problem' | 'likely' | 'worth-testing' // badge: "F
 
 export type FixRequest =
   | { fix: 'turn-mods-on' }
+  | { fix: 'repair-resource-cfg' }
   | { fix: 'clear-caches' }
   | { fix: 'move-script-up'; files: RelPath[] }
   | { fix: 'move-package-up'; files: RelPath[] }
@@ -172,7 +176,7 @@ export type FixRequest =
 export type FixId = FixRequest['fix']
 
 export interface Finding {
-  id: string // the RuleId, or '<RuleId>:<groupId>' for 'log-names-mod'
+  id: string // the RuleId, or '<RuleId>:<groupId>' for per-group rules
   rule: RuleId
   severity: Severity
   certainty: Certainty
@@ -185,8 +189,32 @@ export interface Finding {
   next: 'none' | 'fifty-fifty' | 'pick-folder'
 }
 
-// ── Scan (PR 7)
-export type Symptom = 'closes' | 'freezes' | 'wont-load' | 'one-save-or-lot' | 'not-sure'
+// ── Scan (PR 7, extended v0.5.0)
+export type Symptom =
+  | 'closes'
+  | 'freezes'
+  | 'wont-load'
+  | 'broken-ui'
+  | 'mods-not-showing'
+  | 'world-select-loop'
+  | 'one-save-or-lot'
+  | 'not-sure'
+
+export type ExceptionVerdictKind =
+  | 'safe-to-ignore'
+  | 'update-mod'
+  | 'set-aside'
+  | 'likely-game-bug'
+  | 'run-fifty-fifty'
+
+export interface ExceptionVerdict {
+  kind: ExceptionVerdictKind
+  headline: string
+  summary: string
+  suspectGroupIds: string[]
+  suspectLabels: string[]
+  logFiles: string[]
+}
 
 export interface ChangedModItem {
   groupId: string
@@ -216,6 +244,7 @@ export interface Scan {
   logs: LogReport[]
   findings: Finding[]
   changes?: ScanChanges | null
+  exceptionVerdict?: ExceptionVerdict | null
 }
 
 export type ScanResult =
@@ -326,6 +355,7 @@ export type ActionKind = Exclude<FixId, 'enable-group'> | 'share-receive' | 'sha
 
 export type JournalOrigin =
   | { by: 'fix' }
+  | { by: 'auto-fix'; runId: string; issue: AutoFixIssue }
   | { by: 'fifty-fifty'; sessionId: string; round: number }
   | { by: 'share'; shareId: string; seq: number | null } // seq null: an old copy put back
 
@@ -739,6 +769,83 @@ export interface MakerFixPreview {
   text: string // redacted traceback + mod context that will be sent
   eligibility: MakerEligibility
   estimatedMaxCents: number
+}
+
+// ── v0.5.0 One-Click Auto-Fixer & Post-Patch Mod Status (docs/plan/v0.5.0-auto-fix.md)
+export type AutoFixIssue = 'crashing' | 'broken-ui' | 'mods-not-showing' | 'world-select-loop' | 'other'
+
+export interface AutoFixStepPreview {
+  id: string
+  fix: Exclude<FixId, 'enable-group'>
+  label: string
+  detail: string
+  undoable: boolean
+  source: 'deterministic' | 'ai'
+  findingId: string | null
+  groupId: string | null
+}
+
+export interface AutoFixPlanPreview {
+  planId: string
+  issue: AutoFixIssue
+  headline: string
+  summary: string
+  steps: AutoFixStepPreview[]
+  advisories: string[]
+  canOfferAi: boolean
+  aiPreviewText?: string | null
+  aiUsed: boolean
+  aiVerdict: ExceptionVerdictKind | null
+  aiExplanation: string | null
+  recommendSmartFiftyFifty: boolean
+  prioritizedFiftyGroupIds: string[]
+}
+
+export type AutoFixRunOutcome =
+  | {
+      status: 'done'
+      runId: string
+      issue: AutoFixIssue
+      entries: JournalEntry[]
+      skippedNotes: string[]
+      scan: Scan
+    }
+  | { status: 'refused'; refusal: FixRefusal }
+  | {
+      status: 'stopped-part-way'
+      runId: string
+      issue: AutoFixIssue
+      entries: JournalEntry[]
+      skippedNotes?: string[]
+      detail: string
+      scan: Scan | null
+    }
+
+export type AutoFixUndoOutcome =
+  | { status: 'done'; entries: JournalEntry[] }
+  | { status: 'refused'; refusal: FixRefusal }
+  | { status: 'stopped-part-way'; entries: JournalEntry[]; detail: string }
+
+export type ModPatchStatus = 'broken' | 'update-needed' | 'updated' | 'cleared' | 'unknown'
+
+export interface ModStatusEntry {
+  groupId: string
+  label: string
+  knownModId: string | null
+  category: 'ui' | 'script' | 'core-library' | 'other'
+  status: ModPatchStatus
+  source: 'local-rules' | 'scarlets-realm'
+  note: string
+  checkUrl: string | null
+}
+
+export interface ModStatusReport {
+  checkedAt: IsoTime
+  gameVersion: string | null
+  source: 'local-only' | 'scarlets-realm'
+  onlineStatus: 'idle' | 'ok' | 'offline' | 'unavailable'
+  entries: ModStatusEntry[]
+  unknownCount: number
 }
 
 // 3D Creator PC Checker (Phase 1)

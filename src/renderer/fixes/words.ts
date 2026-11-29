@@ -10,6 +10,7 @@ import type {
 
 export const FIX_BUTTON_LABEL: Record<FixId, string> = {
   'turn-mods-on': 'Turn mods back on',
+  'repair-resource-cfg': 'Repair Resource.cfg',
   'move-script-up': 'Move it up a folder',
   'move-package-up': 'Move it up a folder',
   'set-aside-files': 'Set aside',

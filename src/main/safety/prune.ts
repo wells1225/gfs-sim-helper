@@ -210,6 +210,11 @@ function isValidJournalStep(raw: unknown): raw is JournalStep {
   return false
 }
 
+/** True only for exactly <folderPath>/Mods/Resource.cfg, by its name and without letter case. */
+function isResourceCfgOf(folderPath: string, target: string): boolean {
+  return lexicalNormCase(target) === `${lexicalNormCase(folderPath)}/mods/resource.cfg`
+}
+
 function isValidJournalEntry(entry: JournalEntry, holdingDir: string, realHoldingDir: string): boolean {
   if (
     entry.status !== 'in-progress' &&
@@ -252,6 +257,12 @@ function isValidJournalEntry(entry: JournalEntry, holdingDir: string, realHoldin
       // An Ask Tyler install moves the checked copies from this entry's own holding folder into the Sims folder.
       if (entry.action === 'install-mod' && inEntryHolding(step.from)) {
         if (!inFolder(step.to) || inHolding(step.to)) return false
+        continue
+      }
+      // A repair of a missing Resource.cfg moves the fresh file from this entry's own holding folder to exactly
+      // <Sims folder>/Mods/Resource.cfg. To any other place it is not a repair, and the entry is not trusted.
+      if (entry.action === 'repair-resource-cfg' && inEntryHolding(step.from)) {
+        if (!isResourceCfgOf(entry.folderPath, step.to) || inHolding(step.to)) return false
         continue
       }
       if (!inFolder(step.from) || inHolding(step.from)) return false

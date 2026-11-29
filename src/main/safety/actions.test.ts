@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
@@ -2364,5 +2365,301 @@ describe('an install from Tyler cut off after its copy to another drive', () => 
     expect(await pathExists(to)).toBe(true)
     expect(ws.gate.requests.some((r) => r.ops.some((op) => op.op === 'move'))).toBe(false)
     expectNoRemoveInSimsFolder(ws)
+  })
+})
+
+describe('an edit that carries its exact bytes (newBytes)', () => {
+  const BOM = [0xff, 0xfe]
+  const utf16 = (text: string): Uint8Array => new Uint8Array([...BOM, ...Buffer.from(text, 'utf16le')])
+
+  /** A workspace whose Options.ini is UTF-16LE with a byte order mark, as the game writes it on some PCs. */
+  async function utf16Options(): Promise<{ ws: Workspace; path: string; original: Uint8Array }> {
+    const ws = await makeWorkspace(TOOLS)
+    const path = join(ws.simsFolder, 'Options.ini')
+    const original = utf16('[options]\r\nmodsdisabled = 1\r\nscriptmodsenabled = 0\r\nnom = été\r\n')
+    await writeFile(path, original)
+    const result = await createBackup(ws.deps, ws.simsFolder)
+    if (result.status !== 'verified') throw new Error(`backup ${result.status}`)
+    return { ws, path, original }
+  }
+
+  it('writes exactly those bytes, records their hash, and undo puts the exact original bytes back', async () => {
+    const { ws, path, original } = await utf16Options()
+    const newText = '[options]\r\nmodsdisabled = 0\r\nscriptmodsenabled = 1\r\nnom = été\r\n'
+    const newBytes = utf16(newText)
+    const plan = await editPlan(ws, newText)
+    plan.steps = [{ kind: 'edit', path, newText, newBytes, beforeSha256: await sha256File(path) }]
+
+    const edited = await runAction(ws.deps, plan)
+
+    expect(edited.status).toBe('done')
+    if (edited.status !== 'done') return
+    const onDisk = await readFile(path)
+    expect(Buffer.compare(onDisk, Buffer.from(newBytes))).toBe(0)
+    expect(Buffer.compare(onDisk, Buffer.from(newText, 'utf8'))).not.toBe(0)
+    const step = edited.entry.steps[0]!
+    if (step.kind !== 'edit') throw new Error('expected an edit')
+    expect(step.afterSha256).toBe(createHash('sha256').update(newBytes).digest('hex'))
+    expect(step.afterSha256).toBe(await sha256File(path))
+    expect(Buffer.compare(await readFile(step.savedCopy), Buffer.from(original))).toBe(0)
+
+    const undone = await undo(ws.deps, edited.entry.id)
+
+    expect(undone.status).toBe('done')
+    if (undone.status === 'done') expect(undone.entry.status).toBe('undone')
+    expect(Buffer.compare(await readFile(path), Buffer.from(original))).toBe(0)
+  })
+
+  it('writes the bytes it was handed, not what the caller turns them into afterwards', async () => {
+    const { ws, path } = await utf16Options()
+    const newBytes = utf16('[options]\r\nmodsdisabled = 0\r\n')
+    const wanted = Buffer.from(newBytes)
+    const plan = await editPlan(ws, 'unused')
+    plan.steps = [{ kind: 'edit', path, newText: 'unused', newBytes, beforeSha256: await sha256File(path) }]
+    ws.gate.hooks.beforeRequest = async (request) => {
+      if (request.reason === 'fix') newBytes.fill(0x41)
+      return undefined
+    }
+
+    const edited = await runAction(ws.deps, plan)
+
+    expect(edited.status).toBe('done')
+    expect(Buffer.compare(await readFile(path), wanted)).toBe(0)
+  })
+
+  it('without newBytes the text is written as UTF-8, as before', async () => {
+    const ws = await backedUp()
+    const edited = await runAction(ws.deps, await editPlan(ws, 'modsdisabled = 0 é\n'))
+    expect(edited.status).toBe('done')
+    expect(Buffer.compare(await readFile(join(ws.simsFolder, 'Options.ini')), Buffer.from('modsdisabled = 0 é\n', 'utf8'))).toBe(0)
+  })
+
+  it('refuses, with nothing changed, bytes that are not bytes', async () => {
+    const { ws, path, original } = await utf16Options()
+    for (const bad of [[0xff, 0xfe, 0x41], 'text', { 0: 65, length: 1 }, null]) {
+      const plan = await editPlan(ws, 'modsdisabled = 0\n')
+      plan.steps = [
+        { kind: 'edit', path, newText: 'modsdisabled = 0\n', newBytes: bad as unknown as Uint8Array, beforeSha256: await sha256File(path) }
+      ]
+      const outcome = await runAction(ws.deps, plan)
+      expect(outcome.status, JSON.stringify(bad)).toBe('refused')
+      expect(Buffer.compare(await readFile(path), Buffer.from(original))).toBe(0)
+      expect(await journalFiles(ws)).toEqual([])
+    }
+  })
+})
+
+describe('repair-resource-cfg', () => {
+  const BROKEN = 'Priority 500\nPackedFile *.package\n'
+  const FRESH = 'Priority 500\nPackedFile *.package\nPackedFile */*.package\nPackedFile */*/*.package\n'
+
+  /** A backed-up workspace whose Mods/Resource.cfg holds `text`, or has none when `text` is null. */
+  async function withCfg(text: string | null): Promise<{ ws: Workspace; cfg: string }> {
+    const ws = await makeWorkspace(TOOLS)
+    const cfg = join(ws.mods, 'Resource.cfg')
+    await rm(cfg, { recursive: true, force: true })
+    if (text !== null) await writeFile(cfg, text)
+    const result = await createBackup(ws.deps, ws.simsFolder)
+    if (result.status !== 'verified') throw new Error(`backup ${result.status}`)
+    return { ws, cfg }
+  }
+
+  function repairPlan(ws: Workspace, id: string, steps: ActionPlan['steps']): ActionPlan {
+    return {
+      entryId: id,
+      action: 'repair-resource-cfg',
+      summary: 'Repaired Resource.cfg',
+      origin: { by: 'fix' },
+      folderPath: ws.simsFolder,
+      groupId: null,
+      groupLabel: null,
+      hasScript: false,
+      steps
+    }
+  }
+
+  /** Stages a fresh Resource.cfg in this entry's own holding folder, as the fix does when the file is missing. */
+  async function stage(ws: Workspace, id: string): Promise<string> {
+    const staged = held(ws, id, 'Resource.cfg')
+    await mkdir(dirname(staged), { recursive: true })
+    await writeFile(staged, FRESH)
+    return staged
+  }
+
+  function removes(ws: Workspace): string[] {
+    return ws.gate.requests.flatMap((r) => r.ops.flatMap((op) => (op.op === 'remove' ? [op.path] : [])))
+  }
+
+  it('a broken Resource.cfg is edited in place, and undo puts the exact old bytes back', async () => {
+    const { ws, cfg } = await withCfg(BROKEN)
+    const before = await snapshotTree(ws.simsFolder)
+    const plan = repairPlan(ws, 'cfg-1', [{ kind: 'edit', path: cfg, newText: FRESH, beforeSha256: await sha256File(cfg) }])
+
+    const repaired = await runAction(ws.deps, plan)
+
+    expect(repaired.status).toBe('done')
+    if (repaired.status !== 'done') return
+    expect(repaired.entry).toMatchObject({ action: 'repair-resource-cfg', status: 'done', undo: 'can-undo' })
+    expect(await readFile(cfg, 'utf8')).toBe(FRESH)
+    const step = repaired.entry.steps[0]!
+    expect(step.kind === 'edit' && step.savedCopy).toBe(join(ws.paths.holdingDir, 'cfg-1', 'edits', 'Resource.cfg'))
+    // The ops, in the order the write gate gets them: the copy of the old file first, then the one replace.
+    const fix = ws.gate.requests.find((r) => r.reason === 'fix')!
+    expect(fix.ops.filter((op) => op.op !== 'mkdir').map((op) => op.op)).toEqual(['copy', 'write'])
+    expect(fix.ops.at(-1)).toMatchObject({ op: 'write', path: cfg, mode: 'replace' })
+
+    const undone = await undo(ws.deps, 'cfg-1')
+
+    expect(undone.status).toBe('done')
+    if (undone.status === 'done') expect(undone.entry.status).toBe('undone')
+    expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+    expect(removes(ws)).toEqual([])
+  })
+
+  it('a missing Resource.cfg is moved in from holding, and undo moves it back out', async () => {
+    const { ws, cfg } = await withCfg(null)
+    const before = await snapshotTree(ws.simsFolder)
+    const staged = await stage(ws, 'cfg-2')
+
+    const repaired = await runAction(ws.deps, repairPlan(ws, 'cfg-2', [{ kind: 'move', from: staged, to: cfg }]))
+
+    expect(repaired.status).toBe('done')
+    if (repaired.status !== 'done') return
+    expect(repaired.entry).toMatchObject({ action: 'repair-resource-cfg', status: 'done', undo: 'can-undo' })
+    expect(await readFile(cfg, 'utf8')).toBe(FRESH)
+    expect(await pathExists(staged)).toBe(false)
+    const fix = ws.gate.requests.find((r) => r.reason === 'fix')!
+    expect(fix.ops.every((op) => op.op === 'move' || op.op === 'mkdir')).toBe(true)
+
+    const undone = await undo(ws.deps, 'cfg-2')
+
+    expect(undone.status).toBe('done')
+    if (undone.status === 'done') expect(undone.entry.status).toBe('undone')
+    expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+    expect(await readFile(staged, 'utf8')).toBe(FRESH)
+    expect(removes(ws)).toEqual([])
+  })
+
+  it('refuses, with nothing changed, when a Resource.cfg appeared since the scan', async () => {
+    const { ws, cfg } = await withCfg(null)
+    const staged = await stage(ws, 'cfg-3')
+    await writeFile(cfg, 'hers, made since')
+
+    const outcome = await runAction(ws.deps, repairPlan(ws, 'cfg-3', [{ kind: 'move', from: staged, to: cfg }]))
+
+    expect(outcome).toMatchObject({ status: 'refused', refusal: { why: 'out-of-date' } })
+    expect(await readFile(cfg, 'utf8')).toBe('hers, made since')
+    expect(await readFile(staged, 'utf8')).toBe(FRESH)
+  })
+
+  /** Runs the move in with it cut off after the copy: the same bytes in holding and in Mods. */
+  async function cutOff(ws: Workspace, id: string, to: string): Promise<JournalEntry> {
+    const staged = await stage(ws, id)
+    ws.gate.hooks.beforeOp = async (op, _i, request) => {
+      if (request.reason !== 'fix' || op.op !== 'move') return undefined
+      await mkdir(dirname(op.to), { recursive: true })
+      await copyFile(op.from, op.to)
+      return 'the move stopped'
+    }
+    const stopped = await runAction(ws.deps, repairPlan(ws, id, [{ kind: 'move', from: staged, to }]))
+    ws.gate.hooks.beforeOp = undefined
+    if (stopped.status !== 'stopped-part-way') throw new Error(stopped.status)
+    return stopped.entry
+  }
+
+  it('a move in cut off after its copy: undo removes only the identical copy in holding, then moves the file back', async () => {
+    const { ws, cfg } = await withCfg(null)
+    const entry = await cutOff(ws, 'cfg-4', cfg)
+    const step = entry.steps[0]!
+    if (step.kind !== 'move') throw new Error('expected a move')
+
+    const undone = await undo(ws.deps, entry.id)
+
+    expect(undone.status).toBe('done')
+    if (undone.status === 'done') expect(undone.entry.status).toBe('undone')
+    expect(await pathExists(cfg)).toBe(false)
+    expect(await sha256File(step.from)).toBe(step.sha256)
+    expect(removes(ws)).toEqual([step.from])
+  })
+
+  it('the next start puts back a move in that a crash cut off after its copy', async () => {
+    const { ws, cfg } = await withCfg(null)
+    const staged = await stage(ws, 'cfg-5')
+    ws.gate.hooks.beforeOp = async (op, _i, request) => {
+      if (request.reason !== 'fix' || op.op !== 'move') return undefined
+      await copyFile(op.from, op.to)
+      throw new Error('power cut')
+    }
+    await runAction(ws.deps, repairPlan(ws, 'cfg-5', [{ kind: 'move', from: staged, to: cfg }])).catch(() => undefined)
+    ws.gate.hooks.beforeOp = undefined
+    // As a crash leaves it: in progress, every step pending.
+    const file = join(ws.paths.journalDir, 'cfg-5.json')
+    const left = JSON.parse(await readFile(file, 'utf8')) as JournalEntry
+    left.status = 'in-progress'
+    for (const step of left.steps) step.state = 'pending'
+    await writeFile(file, JSON.stringify(left))
+
+    const touched = await recover(ws.deps)
+
+    expect(touched.map((e) => [e.id, e.status])).toEqual([['cfg-5', 'undone']])
+    expect(await pathExists(cfg)).toBe(false)
+    expect(await readFile(staged, 'utf8')).toBe(FRESH)
+    expect(removes(ws)).toEqual([staged])
+  })
+
+  it('keeps both files when the copy in Mods differs', async () => {
+    const { ws, cfg } = await withCfg(null)
+    const entry = await cutOff(ws, 'cfg-6', cfg)
+    await writeFile(cfg, 'changed in Mods since')
+
+    const undone = await undo(ws.deps, entry.id)
+
+    expect(undone).toMatchObject({ status: 'stopped-part-way', entry: { status: 'needs-attention' } })
+    expect(await readFile(cfg, 'utf8')).toBe('changed in Mods since')
+    expect(await readFile(held(ws, 'cfg-6', 'Resource.cfg'), 'utf8')).toBe(FRESH)
+    expect(removes(ws)).toEqual([])
+  })
+
+  it.each([
+    ['another file in Mods', ['other.cfg']],
+    ['a Resource.cfg in a folder in Mods', ['Sub', 'Resource.cfg']],
+    ['a longer name', ['Resource.cfg.bak']],
+    ['a mod', ['From Tyler', 'gift.package']]
+  ])('never removes the copy in holding when the file moved in is %s: a repair is not an install', async (_name, rel) => {
+    const { ws } = await withCfg(null)
+    const to = join(ws.mods, ...rel)
+    const entry = await cutOff(ws, 'cfg-7', to)
+    const step = entry.steps[0]!
+    if (step.kind !== 'move') throw new Error('expected a move')
+
+    await undo(ws.deps, entry.id)
+
+    expect(await pathExists(step.from)).toBe(true)
+    expect(await pathExists(to)).toBe(true)
+    expect(removes(ws)).toEqual([])
+  })
+
+  it("never removes a copy in another entry's holding folder", async () => {
+    const { ws, cfg } = await withCfg(null)
+    const status = await backupStatus(ws.deps, ws.simsFolder)
+    if (status.state !== 'verified') throw new Error('expected verified backup')
+    const from = held(ws, 'other-id', 'Resource.cfg')
+    await mkdir(dirname(from), { recursive: true })
+    await writeFile(from, FRESH)
+    await writeFile(cfg, FRESH)
+    await writeEntry(
+      ws,
+      'cfg-8',
+      status.backupId,
+      [{ kind: 'move', from, to: cfg, bytes: FRESH.length, sha256: await sha256File(from), state: 'applied' }],
+      'repair-resource-cfg'
+    )
+
+    const undone = await undo(ws.deps, 'cfg-8')
+
+    expect(undone).toMatchObject({ status: 'stopped-part-way', entry: { status: 'needs-attention' } })
+    expect(await pathExists(from)).toBe(true)
+    expect(await pathExists(cfg)).toBe(true)
+    expect(removes(ws)).toEqual([])
   })
 })
