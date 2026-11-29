@@ -1,0 +1,283 @@
+import { Box, ImagePlus, LoaderCircle, Square } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { Progress as ProgressEvent, Studio3dProject } from '../../../shared/model.ts'
+import { useApi } from '../../api.tsx'
+import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
+import { Button } from '../../components/ui/button.tsx'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
+import { Input } from '../../components/ui/input.tsx'
+import { Progress } from '../../components/ui/progress.tsx'
+import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
+import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
+import { pickedProblem, TITLE_CHARS_AT_MOST, UNREADABLE_PICTURE } from '../words.ts'
+import { adjustPng } from './adjust.ts'
+import {
+  eligibilityProblem,
+  failureText,
+  KEEP_CLOSED,
+  PHOTO_KINDS,
+  PHOTO_STEPS,
+  PHOTO_TIP,
+  PHOTO_TONES,
+  STOPPED,
+  stepOf,
+  toneFilter,
+  TRY_AGAIN,
+  type PhotoKind,
+  type PhotoTone
+} from './words.ts'
+
+type Picked = ReencodedPicture & { name: string }
+type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean }
+type Running = { jobId: string | null; progress: ProgressEvent | null; stopping: boolean }
+
+const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
+
+/**
+ * Photo to 3D: pick a photo, touch up its colors, say what it is, name it, make it. The local model, Blender and
+ * the package step all run on her PC; she sees three plain steps and can cancel at any time.
+ */
+export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject) => void }) {
+  const api = useApi()
+  const titleId = useId()
+  const [picked, setPicked] = useState<Picked | null>(null)
+  const [kind, setKind] = useState<PhotoKind>('tabletop-decor')
+  const [tone, setTone] = useState<PhotoTone>('natural')
+  const [title, setTitle] = useState('')
+  const [working, setWorking] = useState<'pick' | 'make' | null>(null)
+  const [running, setRunning] = useState<Running | null>(null)
+  const [problem, setProblem] = useState<Problem | null>(null)
+  // Set before the first await, so a second click that lands before the button greys out is ignored.
+  const busy = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    const stop = api.onProgress((event) => {
+      if (event.task !== 'studio3d-job') return
+      setRunning((current) => (current === null ? current : { ...current, progress: event }))
+    })
+    return () => {
+      mounted.current = false
+      stop()
+    }
+  }, [api])
+
+  async function pick() {
+    if (busy.current) return
+    busy.current = true
+    setWorking('pick')
+    setProblem(null)
+    try {
+      const answer = await api.invoke('studio3d:pick-image')
+      if (answer.status === 'cancelled') return
+      if (answer.status === 'refused') {
+        setProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
+        return
+      }
+      let picture: ReencodedPicture
+      try {
+        picture = await reencodeToPng(answer.bytes)
+      } catch {
+        setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        return
+      }
+      setPicked({ ...picture, name: answer.name })
+      setTone('natural')
+      setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
+    } catch {
+      setProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
+    } finally {
+      busy.current = false
+      if (mounted.current) setWorking(null)
+    }
+  }
+
+  async function make() {
+    if (picked === null || busy.current) return
+    busy.current = true
+    setWorking('make')
+    setProblem(null)
+    try {
+      let imagePng: Uint8Array
+      try {
+        imagePng = await adjustPng(picked.png, tone)
+      } catch {
+        setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        return
+      }
+      const preview = await api.invoke('studio3d:create-preview', { mode: 'photo', archetype: kind, title, imagePng })
+      const blocked = eligibilityProblem(preview.eligibility)
+      if (blocked !== null) {
+        setProblem(blocked)
+        return
+      }
+      setRunning({ jobId: preview.id, progress: null, stopping: false })
+      const result = await api.invoke('studio3d:create', { previewId: preview.id })
+      if (!mounted.current) return
+      if (result.status === 'ready') {
+        setPicked(null)
+        setTitle('')
+        setTone('natural')
+        onCreated(result.project)
+      } else if (result.status === 'needs-qa') {
+        setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+      } else {
+        const text = failureText(result)
+        setProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false })
+      }
+    } catch {
+      if (mounted.current) setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+    } finally {
+      busy.current = false
+      if (mounted.current) {
+        setWorking(null)
+        setRunning(null)
+      }
+    }
+  }
+
+  async function stop() {
+    const jobId = running?.jobId
+    if (jobId === null || jobId === undefined || running?.stopping) return
+    setRunning((current) => (current === null ? current : { ...current, stopping: true }))
+    try {
+      await api.invoke('studio3d:job-cancel', { jobId })
+    } catch {
+      // The create call still answers with how it ended.
+    }
+  }
+
+  const step = stepOf(running?.progress ?? null)
+
+  return (
+    <Card data-testid="studio3d-photo">
+      <CardHeader>
+        <CardTitle>Make something from a photo</CardTitle>
+        <CardDescription>
+          Take a photo of a real thing, like a vase or a chair, and turn it into a 3D object for your game. Your photo stays on this PC.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <section aria-label="Step 1: your photo" className="space-y-2">
+          <h3 className="font-medium">1. Pick a photo</h3>
+          <p className="text-sm text-muted-foreground">{PHOTO_TIP}</p>
+          <div className="flex flex-wrap items-center gap-4">
+            {picked !== null && (
+              <img
+                src={picked.thumbnail}
+                alt={`Your photo: ${picked.name}`}
+                className="h-24 w-auto rounded-md border object-contain"
+                style={{ filter: toneFilter(tone) }}
+              />
+            )}
+            <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={working !== null}>
+              {working === 'pick' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
+              {picked === null ? 'Choose a photo' : 'Choose a different photo'}
+            </Button>
+          </div>
+          {picked !== null && (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Colors</p>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Colors">
+                {PHOTO_TONES.map((option) => (
+                  <Button
+                    key={option.id}
+                    size="sm"
+                    variant={tone === option.id ? 'default' : 'outline'}
+                    aria-pressed={tone === option.id}
+                    disabled={working !== null}
+                    onClick={() => setTone(option.id)}
+                  >
+                    {option.name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section aria-label="Step 2: what it is" className="space-y-2">
+          <h3 className="font-medium">2. What is it?</h3>
+          <RadioGroup
+            value={kind}
+            onValueChange={(value) => setKind(value as PhotoKind)}
+            className="grid gap-3 sm:grid-cols-2"
+            disabled={working !== null}
+          >
+            {PHOTO_KINDS.map((option) => (
+              <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
+                <RadioGroupItem value={option.archetype} aria-label={option.name} className="mt-0.5" />
+                <span>
+                  <span className="block font-medium">{option.name}</span>
+                  <span className="block text-sm text-muted-foreground">{option.detail}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+        </section>
+
+        <section aria-label="Step 3: its name" className="space-y-2">
+          <label htmlFor={titleId} className="block font-medium">
+            3. Name your creation
+          </label>
+          <Input
+            id={titleId}
+            value={title}
+            maxLength={TITLE_CHARS_AT_MOST}
+            placeholder="My creation"
+            disabled={working !== null}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <p className="text-sm text-muted-foreground">This is the name you’ll see in Buy mode.</p>
+        </section>
+
+        {running !== null && (
+          <section aria-label="Making it" className="space-y-2 rounded-lg border p-4" data-testid="studio3d-photo-progress">
+            <p className="font-medium" aria-live="polite">
+              {running.stopping ? 'Stopping…' : `Step ${step.step + 1} of ${PHOTO_STEPS.length}: ${PHOTO_STEPS[step.step]}`}
+            </p>
+            <Progress value={step.percent} aria-label="How far along it is" />
+            <ol className="space-y-0.5 text-sm text-muted-foreground">
+              {PHOTO_STEPS.map((label, index) => (
+                <li key={label} className={index === step.step ? 'font-medium text-foreground' : undefined}>
+                  {index < step.step ? '✓ ' : ''}
+                  {label}
+                </li>
+              ))}
+            </ol>
+            <p className="text-sm text-muted-foreground">{KEEP_CLOSED}</p>
+            <Button variant="outline" onClick={() => void stop()} disabled={running.stopping || running.jobId === null}>
+              <Square className="size-4" aria-hidden="true" /> Cancel
+            </Button>
+          </section>
+        )}
+
+        {problem !== null && (
+          <Alert variant={problem.tone}>
+            <AlertDescription>{problem.text}</AlertDescription>
+            {problem.setup && (
+              <div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2"
+                  onClick={() => document.querySelector(SETUP_CARD)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })}
+                >
+                  Go to setup
+                </Button>
+              </div>
+            )}
+          </Alert>
+        )}
+
+        {running === null && (
+          <Button size="lg" onClick={() => void make()} disabled={picked === null || working !== null}>
+            {working === 'make' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Box className="size-4" aria-hidden="true" />}
+            Make it in 3D
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
