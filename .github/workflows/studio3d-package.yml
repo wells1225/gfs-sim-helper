@@ -1,0 +1,115 @@
+name: Studio3D package check
+
+# PR 3D-4: an outside reader checks the packages Sims Helper makes. infinition/sims-package2glb, pinned to one
+# commit, turns the K1 cube, a wall painting and a rug into GLB files, and
+# src/main/studio3d/projects/package-check.test.ts checks that the vertex counts, bounds and texture coordinates it
+# reads back are the ones Sims Helper built. The reader is outside code: it runs here only, with read-only
+# permissions and no secrets, and never ships in the app.
+on:
+  pull_request:
+    paths:
+      - 'src/main/studio3d/package/**'
+      - 'src/main/studio3d/projects/**'
+      - '.github/workflows/studio3d-package.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/main/studio3d/package/**'
+      - 'src/main/studio3d/projects/**'
+      - '.github/workflows/studio3d-package.yml'
+
+permissions:
+  contents: read
+
+env:
+  READER_REPO: infinition/sims-package2glb
+  READER_COMMIT: 907c3d4c2cabac133e00520eb9a78a2516beca23
+
+jobs:
+  package2glb:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the check packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'studio3d-check'
+          $env:STUDIO3D_FIXTURE_OUT = $dir
+          npx vitest run src/main/studio3d/projects/package-check.test.ts
+          if ($LASTEXITCODE -ne 0) { throw "building the check packages failed: $LASTEXITCODE" }
+          Get-ChildItem $dir | Format-Table Name, Length
+
+      - name: Checkout the pinned reader
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.READER_REPO }}
+          ref: ${{ env.READER_COMMIT }}
+          path: reader
+          persist-credentials: false
+
+      - name: Confirm the reader commit
+        shell: pwsh
+        working-directory: reader
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = git rev-parse HEAD
+          if ($head -ne $env:READER_COMMIT) { throw "reader is at $head, expected $env:READER_COMMIT" }
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache the reader build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: reader/src-tauri
+          key: ${{ env.READER_COMMIT }}
+
+      # tauri-build looks for the reader's web page at build time, so it is built first. A debug build keeps the
+      # console, which the reader's headless mode prints to.
+      - name: Build the reader
+        shell: pwsh
+        working-directory: reader
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "reader page build failed: $LASTEXITCODE" }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
+
+      # Given package paths, the reader writes <name>/<name>.glb beside each package and opens no window.
+      - name: Convert the packages to GLB
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'studio3d-check'
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'reader/src-tauri/target/debug/sims-package2glb.exe'
+          $packages = Get-ChildItem $dir -Filter '*.package' | ForEach-Object { $_.FullName }
+          & $exe @packages
+          if ($LASTEXITCODE -ne 0) { throw "sims-package2glb failed: $LASTEXITCODE" }
+          Get-ChildItem $dir -Recurse -Filter '*.glb' | Format-Table FullName, Length
+
+      - name: Compare the reader's shapes with Sims Helper's
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:STUDIO3D_GLB_DIR = Join-Path $env:RUNNER_TEMP 'studio3d-check'
+          npx vitest run src/main/studio3d/projects/package-check.test.ts
+          if ($LASTEXITCODE -ne 0) { throw "the reader's shapes differ from Sims Helper's: $LASTEXITCODE" }

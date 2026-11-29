@@ -1,12 +1,53 @@
-// PR 3D-4 owns this file and replaces this placeholder with the 3D Creator screen. The nav item stays hidden while
-// STUDIO3D_READY is false, so she never sees this.
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Studio3dProject } from '../../shared/model.ts'
+import { useApi } from '../api.tsx'
+import { Creations } from './creations/Creations.tsx'
+import { PictureMode } from './picture/PictureMode.tsx'
+import { AddonSetup } from './setup/AddonSetup.tsx'
+
+/** The 3D Creator: Picture mode works with no download; the add-on card sets up the other ways to make things. */
 export function Studio3dScreen(_props: { initialPrompt?: string }) {
+  const api = useApi()
+  const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const asked = useRef(0)
+
+  const refresh = useCallback(async () => {
+    const ticket = ++asked.current
+    try {
+      const list = await api.invoke('studio3d:projects')
+      if (ticket === asked.current) setProjects(list)
+    } catch {
+      if (ticket === asked.current) setProjects('failed')
+    }
+  }, [api])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
   return (
-    <section aria-labelledby="studio3d-title" className="space-y-2">
-      <h1 id="studio3d-title" className="text-2xl font-semibold">
-        Make furniture
-      </h1>
-      <p>This part of Sims Helper is not ready yet.</p>
+    <section aria-labelledby="studio3d-title" className="space-y-6">
+      <header className="space-y-1">
+        <h1 id="studio3d-title" className="text-2xl font-semibold">
+          Make furniture
+        </h1>
+        <p className="text-muted-foreground">Make your own decor for The Sims 4. You choose when anything goes into your game.</p>
+      </header>
+      <PictureMode
+        onCreated={(project) => {
+          setOpenId(project.id)
+          void refresh()
+        }}
+      />
+      <Creations projects={projects} openId={openId} onOpen={setOpenId} onChanged={() => void refresh()} />
+      <section aria-labelledby="studio3d-more" className="space-y-3">
+        <h2 id="studio3d-more" className="text-xl font-semibold">
+          More ways to make things
+        </h2>
+        <p className="text-sm text-muted-foreground">Making things from your words or a photo needs a one-time download. Pictures don’t.</p>
+        <AddonSetup />
+      </section>
     </section>
   )
 }
