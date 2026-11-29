@@ -168,16 +168,28 @@ export function resolveArchetypeSpec(
   overrides?: ArchetypeOverrides
 ): BlenderArchetypeSpec {
   const base = BLENDER_ARCHETYPES[archetype]
-  if (overrides === undefined) return base
-  return {
-    ...base,
-    envelope: overrides.envelope ?? base.envelope,
-    minDimensions: overrides.minDimensions ?? base.minDimensions,
-    groundTolerance: overrides.groundTolerance ?? base.groundTolerance,
-    horizontalAlign: overrides.horizontalAlign ?? base.horizontalAlign,
-    contactPlane: overrides.contactPlane !== undefined ? overrides.contactPlane : base.contactPlane,
-    keepOutBoxes: overrides.keepOutBoxes ?? base.keepOutBoxes,
-    slots: overrides.slots ?? base.slots,
-    doesNotFitMessage: overrides.doesNotFitMessage ?? base.doesNotFitMessage
+  const spec: BlenderArchetypeSpec =
+    overrides === undefined
+      ? base
+      : {
+          ...base,
+          envelope: overrides.envelope ?? base.envelope,
+          minDimensions: overrides.minDimensions ?? base.minDimensions,
+          groundTolerance: overrides.groundTolerance ?? base.groundTolerance,
+          horizontalAlign: overrides.horizontalAlign ?? base.horizontalAlign,
+          contactPlane: overrides.contactPlane !== undefined ? overrides.contactPlane : base.contactPlane,
+          keepOutBoxes: overrides.keepOutBoxes ?? base.keepOutBoxes,
+          slots: overrides.slots ?? base.slots,
+          doesNotFitMessage: overrides.doesNotFitMessage ?? base.doesNotFitMessage
+        }
+
+  // Ensure every keep-out box is thicker than twice the 2 mm inset so checks are never silently disabled.
+  for (const box of spec.keepOutBoxes) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      if (box.max[axis]! - box.min[axis]! <= 0.004) {
+        throw new Error(`Keep-out box "${box.id}" must be thicker than 4 mm on every axis`)
+      }
+    }
   }
+  return spec
 }

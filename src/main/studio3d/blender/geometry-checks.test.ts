@@ -93,20 +93,24 @@ function buildValidDiningChair(): MeshLodInput {
 }
 
 describe('independent TS geometry checks', () => {
-  it('validates clean UVs and rejects out-of-range or NaN UVs', () => {
+  it('validates clean UVs and rejects out-of-range, all-zero, or NaN UVs', () => {
     const cube = buildCubeGeometry(0.4)
-    expect(checkUvBounds(cube.uvs, 0)).toBeNull()
+    expect(checkUvBounds(cube.uvs, cube.indices, 0)).toBeNull()
 
     const outOfRange = Float32Array.from(cube.uvs)
     outOfRange[0] = 1.5
-    expect(checkUvBounds(outOfRange, 0)?.kind).toBe('invalid')
+    expect(checkUvBounds(outOfRange, cube.indices, 0)?.kind).toBe('invalid')
 
     const nanUv = Float32Array.from(cube.uvs)
     nanUv[1] = Number.NaN
-    expect(checkUvBounds(nanUv, 0)?.kind).toBe('invalid')
+    expect(checkUvBounds(nanUv, cube.indices, 0)?.kind).toBe('invalid')
+
+    // All-zero UVs (as filled by parseGlb when TEXCOORD_0 is missing) must be rejected.
+    const zeroUvs = new Float32Array(cube.uvs.length)
+    expect(checkUvBounds(zeroUvs, cube.indices, 0)?.detail).toContain('UV area')
   })
 
-  it('validates outward CCW normals and catches inverted winding or non-unit normals', () => {
+  it('validates outward CCW normals and catches inverted winding, partial flips, inside-out shells, or non-unit normals', () => {
     const cube: MeshLodInput = { lod: 0, ...buildCubeGeometry(0.4) }
     expect(checkNormalsAndWinding(cube)).toBeNull()
 
@@ -118,6 +122,19 @@ describe('independent TS geometry checks', () => {
       flippedIdx[i + 2] = tmp
     }
     expect(checkNormalsAndWinding({ ...cube, indices: flippedIdx })?.detail).toContain('inverted')
+
+    // Flip winding of 2 of 6 faces (33% flipped) -> must fail (> 5% cap)!
+    const partialFlippedIdx = Uint32Array.from(cube.indices)
+    for (let i = 0; i < 12; i += 3) {
+      const tmp = partialFlippedIdx[i + 1]!
+      partialFlippedIdx[i + 1] = partialFlippedIdx[i + 2]!
+      partialFlippedIdx[i + 2] = tmp
+    }
+    expect(checkNormalsAndWinding({ ...cube, indices: partialFlippedIdx })?.detail).toContain('inverted')
+
+    // Inside-out cube: BOTH winding AND normals negated -> closed signed volume < 0 -> must fail!
+    const negatedNorms = Float32Array.from(cube.normals, (n) => -n)
+    expect(checkNormalsAndWinding({ ...cube, indices: flippedIdx, normals: negatedNorms })?.detail).toContain('inside-out')
 
     const badNorm = Float32Array.from(cube.normals)
     badNorm[0] = 0
@@ -192,5 +209,41 @@ describe('independent TS geometry checks', () => {
     // Only a rim around x in [0.15, 0.3], missing center slot (0, 0.65, 0).
     const hollow = mergeParts([makeBox([0.15, 0.6, -0.3], [0.3, 0.65, 0.3])])
     expect(checkSurfaceSlots(hollow, spec.slots)?.reason).toBe('slot-unsupported')
+  })
+
+  it('rejects a 25-degree sloped ramp spanning 0.35 m to 0.55 m as a flat seat', () => {
+    const spec = BLENDER_ARCHETYPES['dining-chair']
+    // Build a 20-strip ramp from y=0.35 to y=0.55 over z in [-0.22, 0.22] (~24.4 deg slope, 1 cm per strip).
+    const strips = 20
+    const positions: number[] = []
+    const normals: number[] = []
+    const uvs: number[] = []
+    const indices: number[] = []
+    for (let s = 0; s < strips; s += 1) {
+      const t0 = s / strips
+      const t1 = (s + 1) / strips
+      const z0 = -0.22 + 0.44 * t0
+      const z1 = -0.22 + 0.44 * t1
+      const y0 = 0.35 + 0.2 * t0
+      const y1 = 0.35 + 0.2 * t1
+      const base = s * 4
+      // CCW upward-tilted quad (cross product points +Y/+Z, ny ~ 0.91 >= 0.85, spanning 0.35..0.55 m)
+      positions.push(-0.22, y0, z0, 0.22, y0, z0, 0.22, y1, z1, -0.22, y1, z1)
+      const ny = 0.44 / Math.hypot(0.44, 0.2)
+      const nz = -0.2 / Math.hypot(0.44, 0.2)
+      for (let k = 0; k < 4; k += 1) {
+        normals.push(0, ny, nz)
+        uvs.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0)
+      }
+      indices.push(base, base + 2, base + 1, base, base + 3, base + 2)
+    }
+    const ramp: MeshLodInput = {
+      lod: 0,
+      positions: Float32Array.from(positions),
+      normals: Float32Array.from(normals),
+      uvs: Float32Array.from(uvs),
+      indices: Uint32Array.from(indices)
+    }
+    expect(measureContactPlaneHeight(ramp, spec.contactPlane!)).toBeNull()
   })
 })

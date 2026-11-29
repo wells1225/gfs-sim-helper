@@ -3,11 +3,14 @@
 // contact planes, keep-out boxes (exact 3D triangle-AABB SAT), and surface slot coverage directly from vertices.
 import type { Vec3 } from '../../../shared/model.ts'
 import type { BoundingBox3D, MeshLodInput } from '../package/types.ts'
-import type { ContactPlaneRule, KeepOutBox, SurfaceSlotPoint } from './types.ts'
+import type { BlenderArchetypeSpec, ContactPlaneRule, KeepOutBox, SurfaceSlotPoint } from './types.ts'
 
 const UV_EPSILON = 0.01
+const MIN_UV_AREA = 1e-5
 const NORMAL_LEN_EPSILON = 0.08
-const UPWARD_NORMAL_MIN_Y = 0.85
+const MAX_INVERTED_AREA_FRACTION = 0.05
+const FLAT_UPWARD_NORMAL_MIN_Y = 0.95 // within ~18 deg of horizontal (rejects sloped ramps)
+const SLOT_UPWARD_NORMAL_MIN_Y = 0.85
 const KEEP_OUT_INSET = 0.002 // 2 mm inset so faces sitting flush on a box boundary do not false-trigger
 
 export interface GeometryCheckFailure {
@@ -16,8 +19,27 @@ export interface GeometryCheckFailure {
   detail: string
 }
 
-/** Checks that all UV coordinates are finite and stay inside [0, 1] (within epsilon). */
-export function checkUvBounds(uvs: Float32Array, lod: number): GeometryCheckFailure | null {
+/** Computes total 2D UV triangle area across all triangles in the mesh. */
+export function computeUvArea(uvs: Float32Array, indices: Uint16Array | Uint32Array): number {
+  let area = 0
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t]!
+    const i1 = indices[t + 1]!
+    const i2 = indices[t + 2]!
+    const u0 = uvs[i0 * 2]!, v0 = uvs[i0 * 2 + 1]!
+    const u1 = uvs[i1 * 2]!, v1 = uvs[i1 * 2 + 1]!
+    const u2 = uvs[i2 * 2]!, v2 = uvs[i2 * 2 + 1]!
+    area += 0.5 * Math.abs((u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0))
+  }
+  return area
+}
+
+/** Checks that all UV coordinates are finite, inside [0, 1] (within epsilon), and cover non-zero UV area. */
+export function checkUvBounds(
+  uvs: Float32Array,
+  indices: Uint16Array | Uint32Array,
+  lod: number
+): GeometryCheckFailure | null {
   for (let i = 0; i < uvs.length; i += 2) {
     const u = uvs[i]!
     const v = uvs[i + 1]!
@@ -31,12 +53,24 @@ export function checkUvBounds(uvs: Float32Array, lod: number): GeometryCheckFail
       }
     }
   }
+  const area = computeUvArea(uvs, indices)
+  if (!Number.isFinite(area) || area <= MIN_UV_AREA) {
+    return {
+      kind: 'invalid',
+      detail: `LOD${lod} UV area (${area.toFixed(6)}) is zero or collapsed (missing or degenerate TEXCOORD_0)`
+    }
+  }
   return null
 }
 
+/** Quantizes a vertex position to a 0.1 mm key so UV/normal-split seams share geometric edges. */
+function posKey(x: number, y: number, z: number): string {
+  return `${Math.round(x * 10_000)},${Math.round(y * 10_000)},${Math.round(z * 10_000)}`
+}
+
 /**
- * Checks that vertex normals are unit length and align with CCW triangle face winding.
- * Rejects meshes whose normals are inverted inside-out relative to triangle winding.
+ * Checks that vertex normals are unit length, agree with CCW triangle winding (<= 5% inverted area),
+ * and face outward (positive signed volume on closed shells; positive centroid alignment on open 3D shells).
  */
 export function checkNormalsAndWinding(mesh: MeshLodInput): GeometryCheckFailure | null {
   const { positions, normals, indices, lod } = mesh
@@ -49,31 +83,40 @@ export function checkNormalsAndWinding(mesh: MeshLodInput): GeometryCheckFailure
 
   let positiveArea = 0
   let negativeArea = 0
+  let signedVol6 = 0
+  const directedEdges = new Map<string, number>()
+
   for (let t = 0; t + 2 < indices.length; t += 3) {
     const i0 = indices[t]!
     const i1 = indices[t + 1]!
     const i2 = indices[t + 2]!
-    const ax = positions[i0 * 3]!
-    const ay = positions[i0 * 3 + 1]!
-    const az = positions[i0 * 3 + 2]!
-    const ex1 = positions[i1 * 3]! - ax
-    const ey1 = positions[i1 * 3 + 1]! - ay
-    const ez1 = positions[i1 * 3 + 2]! - az
-    const ex2 = positions[i2 * 3]! - ax
-    const ey2 = positions[i2 * 3 + 1]! - ay
-    const ez2 = positions[i2 * 3 + 2]! - az
-    // CCW geometric normal (unnormalized; length = 2 * triangle area)
-    const cx = ey1 * ez2 - ez1 * ey2
-    const cy = ez1 * ex2 - ex1 * ez2
-    const cz = ex1 * ey2 - ey1 * ex2
-    const area2 = Math.hypot(cx, cy, cz)
+    const ax = positions[i0 * 3]!, ay = positions[i0 * 3 + 1]!, az = positions[i0 * 3 + 2]!
+    const bx = positions[i1 * 3]!, by = positions[i1 * 3 + 1]!, bz = positions[i1 * 3 + 2]!
+    const cx = positions[i2 * 3]!, cy = positions[i2 * 3 + 1]!, cz = positions[i2 * 3 + 2]!
+    const ex1 = bx - ax, ey1 = by - ay, ez1 = bz - az
+    const ex2 = cx - ax, ey2 = cy - ay, ez2 = cz - az
+    // CCW geometric normal (length = 2 * triangle area)
+    const gnx = ey1 * ez2 - ez1 * ey2
+    const gny = ez1 * ex2 - ex1 * ez2
+    const gnz = ex1 * ey2 - ey1 * ex2
+    const area2 = Math.hypot(gnx, gny, gnz)
     if (area2 < 1e-10) continue
 
-    // Average vertex normal on the triangle
+    // 6 * signed tetrahedron volume relative to origin
+    signedVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+
+    // Track quantized directed edges to detect closed manifold shells.
+    const k0 = posKey(ax, ay, az)
+    const k1 = posKey(bx, by, bz)
+    const k2 = posKey(cx, cy, cz)
+    for (const edge of [`${k0}>${k1}`, `${k1}>${k2}`, `${k2}>${k0}`]) {
+      directedEdges.set(edge, (directedEdges.get(edge) ?? 0) + 1)
+    }
+
     const nx = normals[i0 * 3]! + normals[i1 * 3]! + normals[i2 * 3]!
     const ny = normals[i0 * 3 + 1]! + normals[i1 * 3 + 1]! + normals[i2 * 3 + 1]!
     const nz = normals[i0 * 3 + 2]! + normals[i1 * 3 + 2]! + normals[i2 * 3 + 2]!
-    const dot = cx * nx + cy * ny + cz * nz
+    const dot = gnx * nx + gny * ny + gnz * nz
     if (dot >= 0) positiveArea += area2
     else negativeArea += area2
   }
@@ -82,12 +125,31 @@ export function checkNormalsAndWinding(mesh: MeshLodInput): GeometryCheckFailure
   if (totalArea <= 1e-10) {
     return { kind: 'invalid', detail: `LOD${lod} has zero total surface area` }
   }
-  if (negativeArea > positiveArea) {
+  const invertedFraction = negativeArea / totalArea
+  if (invertedFraction > MAX_INVERTED_AREA_FRACTION) {
     return {
       kind: 'invalid',
-      detail: `LOD${lod} face winding is inverted relative to vertex normals (${Math.round((negativeArea / totalArea) * 100)}% inverted)`
+      detail: `LOD${lod} face winding is inverted relative to vertex normals (${Math.round(invertedFraction * 100)}% inverted)`
     }
   }
+
+  // If every directed edge has an exact opposite directed edge, the mesh is a closed shell: signed volume must be positive.
+  let isClosedShell = directedEdges.size > 0
+  for (const [edge, count] of directedEdges) {
+    const sep = edge.indexOf('>')
+    const rev = `${edge.slice(sep + 1)}>${edge.slice(0, sep)}`
+    if (directedEdges.get(rev) !== count) {
+      isClosedShell = false
+      break
+    }
+  }
+  if (isClosedShell && signedVol6 < -1e-7) {
+    return {
+      kind: 'invalid',
+      detail: `LOD${lod} closed shell is inside-out (negative signed volume ${(signedVol6 / 6).toFixed(6)})`
+    }
+  }
+
   return null
 }
 
@@ -95,12 +157,13 @@ export function checkNormalsAndWinding(mesh: MeshLodInput): GeometryCheckFailure
 export function checkGroundingAndSize(
   bounds: BoundingBox3D,
   minDimensions: Vec3,
-  groundTolerance: number
+  groundTolerance: number,
+  lodLabel = 'Mesh'
 ): GeometryCheckFailure | null {
   if (Math.abs(bounds.min[1]) > groundTolerance) {
     return {
       kind: 'invalid',
-      detail: `Mesh is not grounded on y = 0 (min Y is ${bounds.min[1].toFixed(4)} m, tolerance ${groundTolerance} m)`
+      detail: `${lodLabel} is not grounded on y = 0 (min Y is ${bounds.min[1].toFixed(4)} m, tolerance ${groundTolerance} m)`
     }
   }
   const dx = bounds.max[0] - bounds.min[0]
@@ -110,15 +173,53 @@ export function checkGroundingAndSize(
     return {
       kind: 'does-not-fit',
       reason: 'too-small',
-      detail: `Mesh size (${dx.toFixed(3)} x ${dy.toFixed(3)} x ${dz.toFixed(3)} m) is smaller than minimum (${minDimensions.join(' x ')} m)`
+      detail: `${lodLabel} size (${dx.toFixed(3)} x ${dy.toFixed(3)} x ${dz.toFixed(3)} m) is smaller than minimum (${minDimensions.join(' x ')} m)`
+    }
+  }
+  return null
+}
+
+/** For back-to-wall archetypes, checks that the mesh back rests against envelope.min[2] within groundTolerance. */
+export function checkWallAlignment(
+  bounds: BoundingBox3D,
+  spec: Pick<BlenderArchetypeSpec, 'horizontalAlign' | 'envelope' | 'groundTolerance'>,
+  lodLabel = 'Mesh'
+): GeometryCheckFailure | null {
+  if (spec.horizontalAlign !== 'back-to-wall') return null
+  const wallZ = spec.envelope.min[2]
+  if (Math.abs(bounds.min[2] - wallZ) > spec.groundTolerance) {
+    return {
+      kind: 'invalid',
+      detail: `${lodLabel} back Z (${bounds.min[2].toFixed(4)} m) does not sit on wall plane ${wallZ.toFixed(4)} m`
+    }
+  }
+  return null
+}
+
+/** Checks that a lower LOD's bounding box did not drift far from LOD0 (e.g. collapsed legs or swapped mesh). */
+export function checkLodBoundsDrift(
+  lod0Bounds: BoundingBox3D,
+  lodBounds: BoundingBox3D,
+  lod: number,
+  maxDriftMeters = 0.05
+): GeometryCheckFailure | null {
+  for (let axis = 0; axis < 3; axis += 1) {
+    const dMin = Math.abs(lodBounds.min[axis]! - lod0Bounds.min[axis]!)
+    const dMax = Math.abs(lodBounds.max[axis]! - lod0Bounds.max[axis]!)
+    if (dMin > maxDriftMeters || dMax > maxDriftMeters) {
+      return {
+        kind: 'invalid',
+        detail: `LOD${lod} bounds drifted more than ${maxDriftMeters} m from LOD0 (axis ${axis})`
+      }
     }
   }
   return null
 }
 
 /**
- * Finds the largest upward-facing flat region inside [rule.bandMin, rule.bandMax] (Y-up)
- * by grouping triangles into 1 cm height bins and merging adjacent bins within 1.5 cm.
+ * Finds the largest flat upward-facing region inside [rule.bandMin, rule.bandMax] (Y-up).
+ * Uses a strict horizontal normal threshold (>= 0.95) and a bounded 3-bin window ([k-1, k+1], max ~2-3 cm span)
+ * so sloped ramps or staircases cannot chain across the height band.
  */
 export function measureContactPlaneHeight(
   mesh: MeshLodInput,
@@ -145,7 +246,7 @@ export function measureContactPlaneHeight(
     if (area2 < 1e-10) continue
 
     const unitNy = ny / area2
-    if (unitNy < UPWARD_NORMAL_MIN_Y) continue
+    if (unitNy < FLAT_UPWARD_NORMAL_MIN_Y) continue
 
     const meanY = (ay + by + cy) / 3
     if (meanY < rule.bandMin || meanY > rule.bandMax) continue
@@ -162,31 +263,22 @@ export function measureContactPlaneHeight(
 
   if (bins.size === 0) return null
 
-  const sortedKeys = [...bins.keys()].sort((a, b) => a - b)
   let bestHeight = 0
   let bestArea = 0
-
-  // Merge contiguous bins (step <= 1, i.e., within ~1.5 cm) to form flat regions.
-  let clusterWeightedY = 0
-  let clusterArea = 0
-  let prevKey: number | null = null
-  for (const key of sortedKeys) {
-    const bin = bins.get(key)!
-    if (prevKey !== null && key - prevKey > 1) {
-      if (clusterArea > bestArea) {
-        bestArea = clusterArea
-        bestHeight = clusterWeightedY / clusterArea
+  for (const centerKey of bins.keys()) {
+    let winWeightedY = 0
+    let winArea = 0
+    for (let k = centerKey - 1; k <= centerKey + 1; k += 1) {
+      const bin = bins.get(k)
+      if (bin !== undefined) {
+        winWeightedY += bin.weightedY
+        winArea += bin.area
       }
-      clusterWeightedY = 0
-      clusterArea = 0
     }
-    clusterWeightedY += bin.weightedY
-    clusterArea += bin.area
-    prevKey = key
-  }
-  if (clusterArea > bestArea) {
-    bestArea = clusterArea
-    bestHeight = clusterWeightedY / clusterArea
+    if (winArea > bestArea) {
+      bestArea = winArea
+      bestHeight = winWeightedY / winArea
+    }
   }
 
   if (bestArea < rule.minFlatArea) return null
@@ -203,7 +295,6 @@ export function checkContactPlane(mesh: MeshLodInput, rule: ContactPlaneRule): G
       detail: `No usable ${rule.label} surface found between ${rule.bandMin.toFixed(2)} m and ${rule.bandMax.toFixed(2)} m`
     }
   }
-  // Allow tiny 2 mm float tolerance on top of rule.tolerance after GLB quantization/export.
   if (Math.abs(found.height - rule.targetHeight) > rule.tolerance + 0.002) {
     return {
       kind: 'does-not-fit',
@@ -230,22 +321,18 @@ export function triangleIntersectsAabb(
   const hz = (boxMax[2] - boxMin[2]) * 0.5
   if (hx <= 0 || hy <= 0 || hz <= 0) return false
 
-  // Translate triangle into box-centered coordinates.
   const a0 = v0[0] - cx, a1 = v0[1] - cy, a2 = v0[2] - cz
   const b0 = v1[0] - cx, b1 = v1[1] - cy, b2 = v1[2] - cz
   const c0 = v2[0] - cx, c1 = v2[1] - cy, c2 = v2[2] - cz
 
-  // 1. Box face normals (X, Y, Z axes).
   if (Math.min(a0, b0, c0) > hx || Math.max(a0, b0, c0) < -hx) return false
   if (Math.min(a1, b1, c1) > hy || Math.max(a1, b1, c1) < -hy) return false
   if (Math.min(a2, b2, c2) > hz || Math.max(a2, b2, c2) < -hz) return false
 
-  // Triangle edges.
   const e0x = b0 - a0, e0y = b1 - a1, e0z = b2 - a2
   const e1x = c0 - b0, e1y = c1 - b1, e1z = c2 - b2
   const e2x = a0 - c0, e2y = a1 - c1, e2z = a2 - c2
 
-  // 2. Triangle plane vs box.
   const nx = e0y * e1z - e0z * e1y
   const ny = e0z * e1x - e0x * e1z
   const nz = e0x * e1y - e0y * e1x
@@ -253,14 +340,12 @@ export function triangleIntersectsAabb(
   const planeRadius = hx * Math.abs(nx) + hy * Math.abs(ny) + hz * Math.abs(nz)
   if (Math.abs(planeDist) > planeRadius) return false
 
-  // 3. Nine cross-product axes (edge x box-axis).
   const edges: readonly Vec3[] = [
     [e0x, e0y, e0z],
     [e1x, e1y, e1z],
     [e2x, e2y, e2z]
   ]
   for (const [ex, ey, ez] of edges) {
-    // Axis = (1,0,0) x e = (0, -ez, ey)
     {
       const p0 = -ez * a1 + ey * a2
       const p1 = -ez * b1 + ey * b2
@@ -268,7 +353,6 @@ export function triangleIntersectsAabb(
       const rad = hy * Math.abs(ez) + hz * Math.abs(ey)
       if (Math.min(p0, p1, p2) > rad || Math.max(p0, p1, p2) < -rad) return false
     }
-    // Axis = (0,1,0) x e = (ez, 0, -ex)
     {
       const p0 = ez * a0 - ex * a2
       const p1 = ez * b0 - ex * b2
@@ -276,7 +360,6 @@ export function triangleIntersectsAabb(
       const rad = hx * Math.abs(ez) + hz * Math.abs(ex)
       if (Math.min(p0, p1, p2) > rad || Math.max(p0, p1, p2) < -rad) return false
     }
-    // Axis = (0,0,1) x e = (-ey, ex, 0)
     {
       const p0 = -ey * a0 + ex * a1
       const p1 = -ey * b0 + ex * b1
@@ -326,7 +409,6 @@ export function checkKeepOutBoxes(
   return null
 }
 
-/** Returns interpolated Y at (px, pz) inside a 2D XZ triangle, or null if outside. */
 function interpolateYInTriangleXZ(
   px: number,
   pz: number,
@@ -385,7 +467,7 @@ export function checkSurfaceSlots(
       const ny = ez1 * ex2 - ex1 * ez2
       const nz = ex1 * ey2 - ey1 * ex2
       const area2 = Math.hypot(nx, ny, nz)
-      if (area2 < 1e-10 || ny / area2 < UPWARD_NORMAL_MIN_Y) continue
+      if (area2 < 1e-10 || ny / area2 < SLOT_UPWARD_NORMAL_MIN_Y) continue
 
       const hitY = interpolateYInTriangleXZ(sx, sz, ax, ay, az, bx, by, bz, cx, cy, cz)
       if (hitY !== null && Math.abs(hitY - sy) <= slot.tolerance + 0.002) {

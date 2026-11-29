@@ -75,21 +75,24 @@ def _duplicate_mesh_object(source_obj, name):
     return obj_copy
 
 
-def _decimate_to_cap(obj, max_tris, max_verts):
-    """Adaptively decimates obj until triangle count <= max_tris and vertex count <= max_verts."""
+def _decimate_to_cap(obj, target_tris, hard_max_tris, max_verts):
+    """
+    Adaptively decimates obj toward target_tris; raises only if final count exceeds hard_max_tris or max_verts.
+    Separating target_tris from hard_max_tris prevents heuristic lower-LOD reductions from failing valid models.
+    """
     _triangulate_and_clean(obj)
     current_tris = count_triangles(obj)
-    if current_tris <= max_tris and len(obj.data.vertices) <= max_verts:
+    if current_tris <= target_tris and len(obj.data.vertices) <= max_verts:
         return
 
     # Pass 1-4: UV-preserving collapse decimation.
     for _ in range(4):
         current_tris = count_triangles(obj)
-        if current_tris <= max_tris and len(obj.data.vertices) <= max_verts:
+        if current_tris <= target_tris and len(obj.data.vertices) <= max_verts:
             return
         if current_tris <= 4:
             break
-        target_ratio = min(0.90, (float(max_tris) / float(current_tris)) * 0.92)
+        target_ratio = min(0.90, (float(target_tris) / float(current_tris)) * 0.92)
         before_tris = current_tris
         _apply_decimate_modifier(obj, target_ratio, delimit_uv=True)
         _triangulate_and_clean(obj)
@@ -99,11 +102,11 @@ def _decimate_to_cap(obj, max_tris, max_verts):
     # Pass 5-8: unrestricted collapse decimation if UV seams blocked further reduction.
     for _ in range(4):
         current_tris = count_triangles(obj)
-        if current_tris <= max_tris and len(obj.data.vertices) <= max_verts:
+        if current_tris <= target_tris and len(obj.data.vertices) <= max_verts:
             return
         if current_tris <= 4:
             break
-        target_ratio = min(0.85, (float(max_tris) / float(current_tris)) * 0.88)
+        target_ratio = min(0.85, (float(target_tris) / float(current_tris)) * 0.88)
         before_tris = current_tris
         _apply_decimate_modifier(obj, target_ratio, delimit_uv=False)
         _triangulate_and_clean(obj)
@@ -118,9 +121,9 @@ def _decimate_to_cap(obj, max_tris, max_verts):
 
     final_tris = count_triangles(obj)
     final_verts = len(obj.data.vertices)
-    if final_tris > max_tris or final_verts > max_verts:
+    if final_tris > hard_max_tris or final_verts > max_verts:
         raise RuntimeError(
-            f"Could not simplify mesh within caps: {final_tris} tris (max {max_tris}), {final_verts} verts (max {max_verts})."
+            f"Could not simplify mesh within caps: {final_tris} tris (max {hard_max_tris}), {final_verts} verts (max {max_verts})."
         )
 
 
@@ -135,22 +138,19 @@ def generate_lods(source_obj, lod_caps):
     cap2 = int(lod_caps["lod2"])
 
     lod0 = _duplicate_mesh_object(source_obj, "studio3d_lod0")
-    _decimate_to_cap(lod0, cap0, max_verts)
+    _decimate_to_cap(lod0, cap0, cap0, max_verts)
     tris0 = count_triangles(lod0)
 
-    # LOD1 starts from LOD0 and targets min(cap1, tris0) — or ~50% of LOD0 when LOD0 is already below cap1
-    # (skipping unnecessary reduction on tiny low-poly shapes <= 64 tris).
-    target1 = min(cap1, tris0)
-    if tris0 > 64 and target1 == tris0:
-        target1 = max(32, int(round(tris0 * 0.55)))
+    # LOD1 hard cap is min(cap1, tris0); heuristically aim for ~55% when LOD0 is already under cap1.
+    hard1 = min(cap1, tris0)
+    target1 = max(32, int(round(tris0 * 0.55))) if (tris0 > 64 and hard1 == tris0) else hard1
     lod1 = _duplicate_mesh_object(lod0, "studio3d_lod1")
-    _decimate_to_cap(lod1, target1, max_verts)
+    _decimate_to_cap(lod1, target1, hard1, max_verts)
     tris1 = count_triangles(lod1)
 
-    target2 = min(cap2, tris1)
-    if tris1 > 32 and target2 == tris1:
-        target2 = max(12, int(round(tris1 * 0.50)))
+    hard2 = min(cap2, tris1)
+    target2 = max(12, int(round(tris1 * 0.50))) if (tris1 > 32 and hard2 == tris1) else hard2
     lod2 = _duplicate_mesh_object(lod1, "studio3d_lod2")
-    _decimate_to_cap(lod2, target2, max_verts)
+    _decimate_to_cap(lod2, target2, hard2, max_verts)
 
     return [lod0, lod1, lod2]

@@ -51,4 +51,12 @@ describe('Blender archetype physical specifications', () => {
     expect(BLENDER_ARCHETYPES['dining-chair'].contactPlane).not.toBeNull()
     expect(BLENDER_ARCHETYPES['dining-chair'].keepOutBoxes.length).toBe(1)
   })
+
+  it('rejects degenerate keep-out boxes thinner than 4 mm on any axis', () => {
+    expect(() =>
+      resolveArchetypeSpec('dining-chair', {
+        keepOutBoxes: [{ id: 'thin', label: 'paper thin', min: [-0.1, 0.5, 0.0], max: [0.1, 0.502, 0.1] }]
+      })
+    ).toThrow(/keep-out/i)
+  })
 })

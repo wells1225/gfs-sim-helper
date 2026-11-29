@@ -6,7 +6,8 @@ import bpy
 from mathutils import Matrix, Vector
 
 
-UPWARD_NORMAL_MIN_Z = 0.85
+FLAT_UPWARD_NORMAL_MIN_Z = 0.95
+SLOT_UPWARD_NORMAL_MIN_Z = 0.85
 KEEP_OUT_INSET = 0.002
 ENVELOPE_EPS = 1e-3
 
@@ -164,12 +165,8 @@ def ground_and_align(obj, envelope_yup, horizontal_align):
     env_by_min = -env_max[2]
     env_by_max = -env_min[2]
     if horizontal_align == "back-to-wall":
-        thickness = bmax[1] - bmin[1]
-        if thickness <= env_max[2] + 1e-4:
-            # Place back face (Blender max Y = Y-up min Z) at wall plane y = 0.
-            dy = 0.0 - bmax[1]
-        else:
-            dy = 0.5 * (env_by_min + env_by_max) - 0.5 * (bmin[1] + bmax[1])
+        # Place back face (Blender max Y = Y-up min Z) flush against wall plane env_min[2].
+        dy = env_by_max - bmax[1]
     else:
         dy = 0.5 * (env_by_min + env_by_max) - 0.5 * (bmin[1] + bmax[1])
 
@@ -197,7 +194,7 @@ def measure_contact_plane(obj, rule):
         area = f.calc_area()
         if area <= 1e-10:
             continue
-        if f.normal.z < UPWARD_NORMAL_MIN_Z:
+        if f.normal.z < FLAT_UPWARD_NORMAL_MIN_Z:
             continue
         mean_z = (f.verts[0].co.z + f.verts[1].co.z + f.verts[2].co.z) / 3.0
         if mean_z < band_min or mean_z > band_max:
@@ -215,28 +212,20 @@ def measure_contact_plane(obj, rule):
     if not bins:
         return None
 
-    sorted_keys = sorted(bins.keys())
+    # Bounded 3-bin window ([k-1, k+1], ~2-3 cm max span) prevents sloped ramps from chaining across the band.
     best_height = 0.0
     best_area = 0.0
-    cluster_wz = 0.0
-    cluster_area = 0.0
-    prev_key = None
-
-    for key in sorted_keys:
-        wz, area = bins[key]
-        if prev_key is not None and key - prev_key > 1:
-            if cluster_area > best_area:
-                best_area = cluster_area
-                best_height = cluster_wz / cluster_area
-            cluster_wz = 0.0
-            cluster_area = 0.0
-        cluster_wz += wz
-        cluster_area += area
-        prev_key = key
-
-    if cluster_area > best_area:
-        best_area = cluster_area
-        best_height = cluster_wz / cluster_area
+    for center_key in bins:
+        win_wz = 0.0
+        win_area = 0.0
+        for k in (center_key - 1, center_key, center_key + 1):
+            pair = bins.get(k)
+            if pair is not None:
+                win_wz += pair[0]
+                win_area += pair[1]
+        if win_area > best_area:
+            best_area = win_area
+            best_height = win_wz / win_area
 
     if best_area < min_area:
         return None
@@ -377,7 +366,7 @@ def check_surface_slots(obj, slots):
             blender_point_to_yup(f.verts[2].co),
         )
         for f in bm.faces
-        if len(f.verts) == 3 and f.normal.z >= UPWARD_NORMAL_MIN_Z and f.calc_area() > 1e-10
+        if len(f.verts) == 3 and f.normal.z >= SLOT_UPWARD_NORMAL_MIN_Z and f.calc_area() > 1e-10
     ]
     bm.free()
 

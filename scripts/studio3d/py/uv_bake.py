@@ -8,31 +8,31 @@ import bpy
 
 DEFAULT_BASE_COLOR = (0.72, 0.67, 0.61, 1.0)
 MAX_TEXTURE_DIM = 1024
+BAKE_UV_NAME = "Studio3DBakeUV"
 
 
-def _uv_stats(mesh):
-    """Returns (has_uv, all_valid, uv_area) for the active UV layer."""
-    uv_layer = mesh.uv_layers.active
-    if uv_layer is None or len(uv_layer.data) == 0:
+def _uv_stats(mesh, uv_layer=None):
+    """Returns (has_uv, all_valid, uv_area) for the given (or active) UV layer."""
+    layer = uv_layer if uv_layer is not None else mesh.uv_layers.active
+    if layer is None or len(layer.data) == 0:
         return (False, False, 0.0)
 
-    for item in uv_layer.data:
+    for item in layer.data:
         u, v = item.uv.x, item.uv.y
         if not (math.isfinite(u) and math.isfinite(v)):
             return (True, False, 0.0)
         if u < -0.01 or u > 1.01 or v < -0.01 or v > 1.01:
             return (True, False, 0.0)
 
-    # Compute total 2D UV triangle area across polygons.
     area = 0.0
     for poly in mesh.polygons:
         loops = poly.loop_indices
         if len(loops) < 3:
             continue
-        u0 = uv_layer.data[loops[0]].uv
+        u0 = layer.data[loops[0]].uv
         for i in range(1, len(loops) - 1):
-            u1 = uv_layer.data[loops[i]].uv
-            u2 = uv_layer.data[loops[i + 1]].uv
+            u1 = layer.data[loops[i]].uv
+            u2 = layer.data[loops[i + 1]].uv
             cross = (u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)
             area += 0.5 * abs(cross)
 
@@ -56,7 +56,10 @@ def _clamp_uvs(mesh):
 
 
 def _box_project_uvs(obj):
-    """Deterministic pure-bmesh tri-planar box UV fallback packed cleanly inside [0.02, 0.98]."""
+    """
+    Deterministic pure-bmesh tri-planar box UV fallback packed into 3 non-overlapping quadrants
+    inside [0.02, 0.98] so faces along different axes never overlap during baking.
+    """
     mesh = obj.data
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -64,7 +67,6 @@ def _box_project_uvs(obj):
     if uv_layer is None:
         uv_layer = bm.loops.layers.uv.new("UVMap")
 
-    # Compute mesh bounding box so coordinates normalize to [0, 1].
     xs = [v.co.x for v in bm.verts]
     ys = [v.co.y for v in bm.verts]
     zs = [v.co.z for v in bm.verts]
@@ -85,13 +87,18 @@ def _box_project_uvs(obj):
             if az >= ax and az >= ay:
                 u = (co.x - min_x) / span_x
                 v = (co.y - min_y) / span_y
+                ox, oy = 0.02, 0.02
             elif ax >= ay:
                 u = (co.y - min_y) / span_y
                 v = (co.z - min_z) / span_z
+                ox, oy = 0.52, 0.02
             else:
                 u = (co.x - min_x) / span_x
                 v = (co.z - min_z) / span_z
-            loop[uv_layer].uv = (0.02 + 0.96 * min(1.0, max(0.0, u)), 0.02 + 0.96 * min(1.0, max(0.0, v)))
+                ox, oy = 0.02, 0.52
+            u = min(1.0, max(0.0, u))
+            v = min(1.0, max(0.0, v))
+            loop[uv_layer].uv = (ox + 0.46 * u, oy + 0.46 * v)
 
     bm.to_mesh(mesh)
     bm.free()
@@ -101,18 +108,23 @@ def _box_project_uvs(obj):
 def ensure_clean_uvs(obj, force_unwrap=False):
     """
     Ensures obj has a clean active UV map with all UVs in [0, 1].
-    Returns True if a new UV unwrap was generated, False if existing UVs were kept.
+    When an existing UV layer is replaced (e.g. tiled UVs outside [0, 1]), preserves the original
+    UV layer so image textures can still be sampled during baking, and returns (True, original_uv_name).
+    Returns (reunwrapped_bool, source_uv_name_or_none).
     """
     mesh = obj.data
-    has_uv, all_valid, _area = _uv_stats(mesh)
+    orig_layer = mesh.uv_layers.active
+    orig_name = orig_layer.name if orig_layer is not None else None
+    has_uv, all_valid, _area = _uv_stats(mesh, orig_layer)
     if has_uv and all_valid and not force_unwrap:
         _clamp_uvs(mesh)
-        return False
+        return (False, orig_name)
 
-    if mesh.uv_layers.active is None:
-        mesh.uv_layers.new(name="UVMap")
+    # Create a dedicated target UV layer so original UVs stay intact for source texture sampling.
+    target_layer = mesh.uv_layers.new(name=BAKE_UV_NAME)
+    mesh.uv_layers.active = target_layer
+    target_layer.active_render = True
 
-    # Attempt Blender Smart UV Project first for clean non-overlapping islands.
     smart_ok = False
     try:
         bpy.ops.object.select_all(action="DESELECT")
@@ -128,7 +140,7 @@ def ensure_clean_uvs(obj, force_unwrap=False):
         )
         bpy.ops.object.mode_set(mode="OBJECT")
         _clamp_uvs(mesh)
-        _has2, valid2, _area2 = _uv_stats(mesh)
+        _has2, valid2, _area2 = _uv_stats(mesh, target_layer)
         smart_ok = valid2
     except Exception:
         if bpy.context.mode != "OBJECT":
@@ -142,7 +154,19 @@ def ensure_clean_uvs(obj, force_unwrap=False):
         _box_project_uvs(obj)
         _clamp_uvs(mesh)
 
-    return True
+    return (True, orig_name)
+
+
+def _prune_extra_uv_layers(obj, keep_name):
+    """Deletes all UV layers except keep_name so exported GLBs carry only the clean [0, 1] UV map."""
+    mesh = obj.data
+    for layer in list(mesh.uv_layers):
+        if layer.name != keep_name:
+            mesh.uv_layers.remove(layer)
+    kept = mesh.uv_layers.get(keep_name)
+    if kept is not None:
+        mesh.uv_layers.active = kept
+        kept.active_render = True
 
 
 def _ensure_node_tree(mat):
@@ -183,7 +207,11 @@ def _ensure_bakeable_materials(obj):
     mesh = obj.data
     color_attr_name = None
     if hasattr(mesh, "color_attributes") and len(mesh.color_attributes) > 0:
-        color_attr_name = mesh.color_attributes.active_color.name if mesh.color_attributes.active_color else mesh.color_attributes[0].name
+        color_attr_name = (
+            mesh.color_attributes.active_color.name
+            if mesh.color_attributes.active_color
+            else mesh.color_attributes[0].name
+        )
 
     if len(mesh.materials) == 0:
         mat = bpy.data.materials.new(name="Studio3DDefaultMat")
@@ -217,7 +245,10 @@ def _ensure_bakeable_materials(obj):
 
 
 def _save_image_as_png(image, out_path, max_dim):
-    """Resizes image if needed (<= max_dim) and writes an 8-bit RGBA PNG to out_path."""
+    """
+    Resizes image if needed (<= max_dim) and writes an 8-bit sRGB RGBA PNG to out_path.
+    Uses Standard view transform so Blender's AgX default never desaturates baked albedo.
+    """
     w, h = int(image.size[0]), int(image.size[1])
     if w <= 0 or h <= 0:
         raise RuntimeError("Texture image has zero dimensions.")
@@ -229,6 +260,12 @@ def _save_image_as_png(image, out_path, max_dim):
         w, h = new_w, new_h
 
     scene = bpy.context.scene
+    scene.display_settings.display_device = "sRGB"
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.look = "None"
+    scene.view_settings.exposure = 0.0
+    scene.view_settings.gamma = 1.0
+
     img_settings = scene.render.image_settings
     img_settings.file_format = "PNG"
     img_settings.color_mode = "RGBA"
@@ -243,17 +280,37 @@ def _save_image_as_png(image, out_path, max_dim):
     return (w, h)
 
 
-def _bake_diffuse_cycles(obj, out_path, tex_size):
+def _bake_diffuse_cycles(obj, out_path, tex_size, source_uv_name=None):
     """Bakes the object's diffuse albedo (COLOR pass only) to an 8-bit RGBA PNG on CPU Cycles."""
     _ensure_bakeable_materials(obj)
     bake_img = bpy.data.images.new(name="Studio3DBakeDiffuse", width=tex_size, height=tex_size, alpha=True)
     bake_img.generated_color = DEFAULT_BASE_COLOR
 
+    active_uv = obj.data.uv_layers.active
+    need_source_uv = source_uv_name is not None and active_uv is not None and source_uv_name != active_uv.name
+
     temp_nodes = []
+    temp_links = []
     for mat in obj.data.materials:
         if mat is None or mat.node_tree is None:
             continue
-        nodes = mat.node_tree.nodes
+        tree = mat.node_tree
+        nodes = tree.nodes
+
+        # If we unwrapped into a new UV layer, point existing image texture nodes at the original UV layer.
+        if need_source_uv:
+            uv_node = None
+            for node in list(nodes):
+                if node.type == "TEX_IMAGE" and node.image is not None and node.image != bake_img:
+                    vec_in = node.inputs.get("Vector")
+                    if vec_in is not None and not vec_in.is_linked:
+                        if uv_node is None:
+                            uv_node = nodes.new("ShaderNodeUVMap")
+                            uv_node.uv_map = source_uv_name
+                            temp_nodes.append((nodes, uv_node))
+                        link = tree.links.new(uv_node.outputs["UV"], vec_in)
+                        temp_links.append((tree, link))
+
         tex_node = nodes.new("ShaderNodeTexImage")
         tex_node.image = bake_img
         tex_node.select = True
@@ -279,9 +336,14 @@ def _bake_diffuse_cycles(obj, out_path, tex_size):
     try:
         bpy.ops.object.bake(type="DIFFUSE", pass_filter={"COLOR"}, margin=8)
     finally:
-        for nodes, tex_node in temp_nodes:
+        for tree, link in temp_links:
             try:
-                nodes.remove(tex_node)
+                tree.links.remove(link)
+            except Exception:
+                pass
+        for nodes, node in temp_nodes:
+            try:
+                nodes.remove(node)
             except Exception:
                 pass
 
@@ -299,13 +361,15 @@ def prepare_uv_and_diffuse(obj, work_dir, texture_size=512, bake_diffuse=True):
     out_path = os.path.join(work_dir, "diffuse.png")
 
     existing_img = _find_single_base_color_image(obj)
-    reunwrapped = ensure_clean_uvs(obj, force_unwrap=False)
+    reunwrapped, source_uv_name = ensure_clean_uvs(obj, force_unwrap=False)
+    active_uv_name = obj.data.uv_layers.active.name if obj.data.uv_layers.active is not None else "UVMap"
 
-    # Reuse the single base-color image directly only when UVs were kept intact and baking was not requested.
     if existing_img is not None and not reunwrapped and not bake_diffuse:
         w, h = _save_image_as_png(existing_img, out_path, tex_size)
+        _prune_extra_uv_layers(obj, active_uv_name)
         return {"file": "diffuse.png", "width": w, "height": h, "baked": False}
 
-    # Bake diffuse albedo with Cycles CPU so procedural shaders, multi-materials, or freshly unwrapped UVs unify cleanly.
-    w, h = _bake_diffuse_cycles(obj, out_path, tex_size)
+    # Bake diffuse albedo with Cycles CPU so procedural shaders, multi-materials, or newly unwrapped UVs unify cleanly.
+    w, h = _bake_diffuse_cycles(obj, out_path, tex_size, source_uv_name=source_uv_name if reunwrapped else None)
+    _prune_extra_uv_layers(obj, active_uv_name)
     return {"file": "diffuse.png", "width": w, "height": h, "baked": True}

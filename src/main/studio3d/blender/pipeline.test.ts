@@ -137,6 +137,58 @@ describe('Blender pipeline orchestrator', () => {
         BLENDER_ARCHETYPES['tabletop-decor']
       )
     ).toThrow(/Invalid mesh/)
+
+    // Rejects .py or executable files in extraFiles (prevents shadowing stdlib before guard loads).
+    expect(() =>
+      prepareBlenderJob(
+        {
+          archetype: 'tabletop-decor',
+          input: {
+            kind: 'bpy-script',
+            script: 'import bpy\n',
+            extraFiles: [{ name: 'fnmatch.py', data: 'x = 1\n' }]
+          }
+        },
+        BLENDER_ARCHETYPES['tabletop-decor']
+      )
+    ).toThrow(/extra input file/i)
+
+    // Rejects out-of-range memoryMb and timeSec.
+    expect(() =>
+      prepareBlenderJob(
+        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n' }, memoryMb: 16 },
+        BLENDER_ARCHETYPES['tabletop-decor']
+      )
+    ).toThrow(/memoryMb/)
+    expect(() =>
+      prepareBlenderJob(
+        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n' }, timeSec: 99999 },
+        BLENDER_ARCHETYPES['tabletop-decor']
+      )
+    ).toThrow(/timeSec/)
+  })
+
+  it('BLENDER_OFFLINE_ENV uses only names allowed by sandbox-run.exe (never PYTHONDONTWRITEBYTECODE or PYTHONNOUSERSITE)', () => {
+    const allowedBySandbox = new Set([
+      'CUDA_VISIBLE_DEVICES',
+      'DO_NOT_TRACK',
+      'HF_DATASETS_OFFLINE',
+      'HF_HUB_DISABLE_TELEMETRY',
+      'HF_HUB_OFFLINE',
+      'MKL_NUM_THREADS',
+      'NUMEXPR_NUM_THREADS',
+      'OMP_NUM_THREADS',
+      'OPENBLAS_NUM_THREADS',
+      'PYTHONHASHSEED',
+      'PYTHONIOENCODING',
+      'PYTHONUNBUFFERED',
+      'PYTHONUTF8',
+      'TRANSFORMERS_OFFLINE'
+    ])
+    for (const [key, value] of Object.entries(BLENDER_OFFLINE_ENV)) {
+      expect(allowedBySandbox.has(key), `env var ${key} is refused by sandbox-run.exe`).toBe(true)
+      expect(value).toMatch(/^[A-Za-z0-9_.,:=-]{0,128}$/)
+    }
   })
 
   it('runs Blender inside AppContainer, validates outputs, and always cleans up workDir', async () => {

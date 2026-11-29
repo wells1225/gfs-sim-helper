@@ -3,9 +3,12 @@ export {
   checkContactPlane,
   checkGroundingAndSize,
   checkKeepOutBoxes,
+  checkLodBoundsDrift,
   checkNormalsAndWinding,
   checkSurfaceSlots,
   checkUvBounds,
+  checkWallAlignment,
+  computeUvArea,
   measureContactPlaneHeight,
   triangleIntersectsAabb,
   type GeometryCheckFailure
@@ -19,6 +22,7 @@ export {
   type GeneratedHarnessFile
 } from './harness.generated.ts'
 export {
+  ALLOWED_EXTRA_EXTENSIONS,
   BLENDER_OFFLINE_ENV,
   buildBlenderArgs,
   DEFAULT_MEMORY_MB,

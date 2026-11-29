@@ -202,4 +202,54 @@ describe('untrusted Blender output validator', () => {
     const res = await validateBlenderOutput(missingDir, BLENDER_ARCHETYPES['tabletop-decor'])
     expect(res.status).toBe('invalid')
   })
+
+  it('rejects floating LOD2 even when LOD0 is properly grounded', async () => {
+    await writeValidDecorWorkDir(root)
+    const cube = buildCubeGeometry(0.4)
+    const liftedPositions = Float32Array.from(cube.positions)
+    for (let i = 1; i < liftedPositions.length; i += 3) {
+      liftedPositions[i] = liftedPositions[i]! + 0.12 // floats 12 cm above y = 0, still inside envelope y <= 0.55!
+    }
+    await writeFile(join(root, OUTPUT_FILES.lod2), encodeGlb({ ...cube, positions: liftedPositions }))
+    const res = await validateBlenderOutput(root, BLENDER_ARCHETYPES['tabletop-decor'])
+    expect(res.status).toBe('invalid')
+    if (res.status === 'invalid') {
+      expect(res.detail).toContain('grounded')
+    }
+  })
+
+  it('rejects unknown does-not-fit reason as invalid instead of mislabeling', async () => {
+    await writeFile(
+      join(root, OUTPUT_FILES.result),
+      JSON.stringify({ status: 'does-not-fit', reason: 'made-up-reason', detail: 'bad' })
+    )
+    const res = await validateBlenderOutput(root, BLENDER_ARCHETYPES['dining-chair'])
+    expect(res.status).toBe('invalid')
+  })
+
+  it('sanitizes and bounds untrusted GLB error text (bidi controls, C1, huge extension names)', async () => {
+    await writeValidDecorWorkDir(root)
+    // Craft a minimal GLB whose extensionsRequired has a 2 KB string with bidi override \u202e and C1 control \u0085.
+    const maliciousExt = `BAD_\u202e\u0085\u200b_${'X'.repeat(2000)}`
+    const doc = JSON.stringify({ asset: { version: '2.0' }, extensionsRequired: [maliciousExt] })
+    const rawJson = new TextEncoder().encode(doc)
+    const jsonLen = (rawJson.length + 3) & ~3
+    const glb = new Uint8Array(12 + 8 + jsonLen)
+    const view = new DataView(glb.buffer)
+    view.setUint32(0, 0x46546c67, true)
+    view.setUint32(4, 2, true)
+    view.setUint32(8, glb.length, true)
+    view.setUint32(12, jsonLen, true)
+    view.setUint32(16, 0x4e4f534a, true)
+    glb.set(rawJson, 20)
+    for (let i = rawJson.length; i < jsonLen; i += 1) glb[20 + i] = 0x20
+
+    await writeFile(join(root, OUTPUT_FILES.lod0), glb)
+    const res = await validateBlenderOutput(root, BLENDER_ARCHETYPES['tabletop-decor'])
+    expect(res.status).toBe('invalid')
+    if (res.status === 'invalid') {
+      expect(res.detail.length).toBeLessThanOrEqual(400)
+      expect(res.detail).not.toMatch(/[\u0080-\u009f\u202a-\u202e\u200b-\u200d]/)
+    }
+  })
 })

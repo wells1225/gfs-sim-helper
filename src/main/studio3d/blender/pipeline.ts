@@ -38,9 +38,32 @@ export const SUPPORTED_MESH_EXTENSIONS: ReadonlySet<string> = new Set([
   '.fbx'
 ])
 
+/** Only non-code asset extensions may be passed as extraFiles (never .py/.pyc/.pyd/.pth/.dll/.exe). */
+export const ALLOWED_EXTRA_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.glb',
+  '.gltf',
+  '.obj',
+  '.ply',
+  '.stl',
+  '.fbx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.json',
+  '.mtl',
+  '.bin'
+])
+
+/**
+ * Env flags allowed by sandbox-run.exe (native/sandbox-run/src/Security.cs AllowedEnvNames).
+ * Note: sandbox-run.exe already sets PYTHONDONTWRITEBYTECODE=1, PYTHONNOUSERSITE=1, and BLENDER_USER_* itself
+ * and refuses --env calls that attempt to set them.
+ */
 export const BLENDER_OFFLINE_ENV: Readonly<Record<string, string>> = {
-  PYTHONDONTWRITEBYTECODE: '1',
-  PYTHONNOUSERSITE: '1'
+  PYTHONUTF8: '1',
+  PYTHONIOENCODING: 'utf-8',
+  PYTHONUNBUFFERED: '1',
+  PYTHONHASHSEED: '0'
 }
 
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -116,6 +139,14 @@ export function prepareBlenderJob(
   if (textureSize !== 256 && textureSize !== 512 && textureSize !== 1024) {
     throw new Error(`Unsupported textureSize: ${String(textureSize)}`)
   }
+  const memoryMb = request.memoryMb ?? DEFAULT_MEMORY_MB
+  if (!Number.isInteger(memoryMb) || memoryMb < 64 || memoryMb > 65536) {
+    throw new Error(`Invalid memoryMb: ${String(memoryMb)}`)
+  }
+  const timeSec = request.timeSec ?? DEFAULT_TIME_SEC
+  if (!Number.isInteger(timeSec) || timeSec < 1 || timeSec > 7200) {
+    throw new Error(`Invalid timeSec: ${String(timeSec)}`)
+  }
   const bakeDiffuse = request.bakeDiffuse ?? true
 
   const inputs: OutboxFile[] = [...harnessOutboxFiles()]
@@ -147,6 +178,7 @@ export function prepareBlenderJob(
     normalizeScale = request.input.normalizeScale ?? false
     inputs.push({ name: USER_SCRIPT_FILE, data: request.input.script })
 
+    // TODO(3D-8): make guardModule mandatory for 'bpy-script' once PR 3D-8 lands guard.py.
     if (request.input.guardModule !== undefined) {
       const guard = request.input.guardModule
       if (!isPlainSafeName(guard.name) || fileExtension(guard.name) !== '.py' || RESERVED_NAMES.has(guard.name.toLowerCase())) {
@@ -161,7 +193,8 @@ export function prepareBlenderJob(
       const used = new Set(inputs.map((item) => item.name.toLowerCase()))
       used.add(JOB_CONFIG_FILE.toLowerCase())
       for (const extra of request.input.extraFiles) {
-        if (!isPlainSafeName(extra.name) || used.has(extra.name.toLowerCase())) {
+        const ext = fileExtension(extra.name)
+        if (!isPlainSafeName(extra.name) || !ALLOWED_EXTRA_EXTENSIONS.has(ext) || used.has(extra.name.toLowerCase())) {
           throw new Error(`Invalid or colliding extra input file: ${extra.name}`)
         }
         used.add(extra.name.toLowerCase())
@@ -271,6 +304,19 @@ export async function runBlenderPipeline(
 
   try {
     const validated = await validateBlenderOutput(outcome.workDir, spec)
+    if (outcome.exitCode !== 0) {
+      const detail =
+        validated.status === 'invalid' || validated.status === 'does-not-fit'
+          ? `Blender exited with code ${outcome.exitCode}; ${validated.detail}`
+          : `Blender exited with non-zero code ${outcome.exitCode}`
+      return {
+        status: 'failed',
+        jobId: outcome.jobId,
+        why: 'invalid-output',
+        message: "Sims Helper couldn't prepare that 3D model cleanly. Nothing was changed.",
+        detail
+      }
+    }
     if (validated.status === 'does-not-fit') {
       return {
         status: 'does-not-fit',
@@ -286,19 +332,7 @@ export async function runBlenderPipeline(
         jobId: outcome.jobId,
         why: 'invalid-output',
         message: validated.message,
-        detail:
-          outcome.exitCode !== 0
-            ? `Blender exited with code ${outcome.exitCode}; ${validated.detail}`
-            : validated.detail
-      }
-    }
-    if (outcome.exitCode !== 0) {
-      return {
-        status: 'failed',
-        jobId: outcome.jobId,
-        why: 'invalid-output',
-        message: "Sims Helper couldn't prepare that 3D model cleanly. Nothing was changed.",
-        detail: `Blender exited with non-zero code ${outcome.exitCode}`
+        detail: validated.detail
       }
     }
     return { status: 'ok', jobId: outcome.jobId, output: validated.output }

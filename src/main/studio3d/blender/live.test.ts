@@ -16,6 +16,7 @@ import { createJobManager } from '../run/jobs.ts'
 import type { SandboxLauncher } from '../run/protocol.ts'
 import { probeVram } from '../run/vram.ts'
 import { BLENDER_ARCHETYPES } from './archetypes.ts'
+import { computeUvArea } from './geometry-checks.ts'
 import { runBlenderPipeline } from './pipeline.ts'
 
 const launcherDir = process.env.SANDBOX_RUN_LIVE_DIR
@@ -216,6 +217,11 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     expect(res.output.lods[0].triangles).toBeLessThanOrEqual(10_000)
     expect(res.output.lods[1].triangles).toBeLessThanOrEqual(2_500)
     expect(res.output.lods[2].triangles).toBeLessThanOrEqual(800)
+    // I1 & I2: every LOD must stay grounded on y = 0 and preserve non-zero UV area.
+    for (const lod of res.output.lods) {
+      expect(Math.abs(lod.bounds.min[1])).toBeLessThanOrEqual(0.015)
+      expect(computeUvArea(lod.mesh.uvs, lod.mesh.indices)).toBeGreaterThan(0.01)
+    }
     expect(existsSync(join(paths.workDir, res.jobId))).toBe(false)
   }, 240_000)
 
@@ -314,5 +320,100 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     expect(res.status, res.status !== 'ok' ? JSON.stringify(res) : '').toBe('ok')
     if (res.status !== 'ok') return
     expect(res.output.fit.measuredContactHeight).toBeCloseTo(0.65, 2)
+  }, 240_000)
+
+  it('fails closed when a guardModule does not define install() (B1)', async () => {
+    const { deps } = await makeDeps()
+    const brokenGuard = 'x = 1\n'
+    const res = await runBlenderPipeline(
+      {
+        archetype: 'tabletop-decor',
+        input: {
+          kind: 'bpy-script',
+          script: 'import bpy\nbpy.ops.mesh.primitive_cube_add(size=0.3)\n',
+          guardModule: {
+            name: 'broken_guard.py',
+            source: brokenGuard,
+            bytes: Buffer.byteLength(brokenGuard, 'utf8'),
+            sha256: createHash('sha256').update(brokenGuard, 'utf8').digest('hex')
+          }
+        },
+        textureSize: 256
+      },
+      deps
+    )
+    expect(res.status).toBe('failed')
+    if (res.status === 'failed') {
+      expect(res.why).toBe('invalid-output')
+      expect(res.detail).toContain('install()')
+    }
+  }, 240_000)
+
+  it('preserves parent empty rotation & scale when baking transforms (B2) and bakes accurate Standard sRGB albedo (I4)', async () => {
+    const { deps } = await makeDeps()
+    // Build a tall post along local Z (0.2 x 0.2 x 0.8), parented under an Empty rotated 90 deg on X and scaled 0.5.
+    // Wait: in Blender Z-up, rotating (0.2 x 0.8 x 0.2) lying along Y by +90 deg on X stands it upright along Z,
+    // and scaling by 0.5 makes it 0.10 x 0.10 x 0.40 (tall!). If parent empty were deleted before baking, it would stay flat (0.20 tall)!
+    const script = `
+import bpy, math
+
+empty = bpy.data.objects.new("ParentRoot", None)
+bpy.context.collection.objects.link(empty)
+empty.rotation_euler = (math.radians(90.0), 0.0, 0.0)
+empty.scale = (0.5, 0.5, 0.5)
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
+cube = bpy.context.active_object
+cube.scale = (0.2, 0.8, 0.2)
+cube.parent = empty
+
+# Linear RGB (0.8, 0.2, 0.2) -> sRGB approx (231, 124, 124). Under AgX this would be desaturated!
+mat = bpy.data.materials.new("RedMat")
+bsdf = mat.node_tree.nodes.get("Principled BSDF")
+if bsdf is not None:
+    bsdf.inputs["Base Color"].default_value = (0.8, 0.2, 0.2, 1.0)
+cube.data.materials.append(mat)
+`
+    const res = await runBlenderPipeline(
+      {
+        archetype: 'tabletop-decor',
+        input: { kind: 'bpy-script', script },
+        textureSize: 256,
+        bakeDiffuse: true
+      },
+      deps
+    )
+    expect(res.status, res.status !== 'ok' ? JSON.stringify(res) : '').toBe('ok')
+    if (res.status !== 'ok') return
+
+    // Parent transform baked: height (Y) ~ 0.40 m, width (X) ~ 0.10 m, depth (Z) ~ 0.10 m.
+    const { min, max } = res.output.bounds
+    expect(max[1] - min[1]).toBeCloseTo(0.4, 2)
+    expect(max[0] - min[0]).toBeCloseTo(0.1, 2)
+    expect(max[2] - min[2]).toBeCloseTo(0.1, 2)
+
+    // Check baked diffuse PNG matches Standard sRGB(0.8, 0.2, 0.2) ~= (231, 124, 124) on lit texels!
+    const { rgba, width, height } = res.output.diffuse
+    let rSum = 0
+    let gSum = 0
+    let bSum = 0
+    let count = 0
+    for (let i = 0; i < width * height; i += 1) {
+      const r = rgba[i * 4]!
+      const g = rgba[i * 4 + 1]!
+      const b = rgba[i * 4 + 2]!
+      const a = rgba[i * 4 + 3]!
+      // Sample baked face texels (skip transparent/unpainted background if any).
+      if (a > 240 && r > g + 40) {
+        rSum += r
+        gSum += g
+        bSum += b
+        count += 1
+      }
+    }
+    expect(count).toBeGreaterThan(1000)
+    expect(Math.abs(rSum / count - 231)).toBeLessThanOrEqual(8)
+    expect(Math.abs(gSum / count - 124)).toBeLessThanOrEqual(8)
+    expect(Math.abs(bSum / count - 124)).toBeLessThanOrEqual(8)
   }, 240_000)
 })

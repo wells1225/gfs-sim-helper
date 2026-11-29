@@ -6,17 +6,22 @@ import os
 import sys
 import traceback
 
+import bmesh
 import bpy
+from mathutils import Matrix
 
-# Ensure sibling harness modules in the read-only outbox directory are importable.
+# Temporarily add our read-only outbox directory to import pinned sibling harness modules,
+# then remove it from sys.path before loading any guard or user script (prevents stdlib shadowing).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from export_glb import export_lod_glb, write_result_json
-from fit import FitRefusal, fit_mesh_to_archetype
+from fit import FitRefusal, check_keep_out_boxes, check_surface_slots, fit_mesh_to_archetype, measure_contact_plane
 from lods import count_triangles, generate_lods
 from uv_bake import prepare_uv_and_diffuse
+
+sys.path[:] = [p for p in sys.path if os.path.abspath(p) != _HERE]
 
 
 def _parse_cli_args(argv):
@@ -50,7 +55,7 @@ def _import_mesh_file(mesh_path):
 
 
 def _install_optional_guard(input_dir, guard_name, work_dir):
-    """Loads optional pinned in-process audit guard module (PR 3D-8) before executing generated bpy."""
+    """Loads pinned in-process audit guard module (PR 3D-8) and fails closed if install() is missing."""
     if not guard_name:
         return
     guard_path = os.path.join(input_dir, guard_name)
@@ -59,8 +64,10 @@ def _install_optional_guard(input_dir, guard_name, work_dir):
         raise RuntimeError(f"Could not load guard file: {guard_name}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    if hasattr(mod, "install"):
-        mod.install(input_dir=input_dir, work_dir=work_dir)
+    install_fn = getattr(mod, "install", None)
+    if not callable(install_fn):
+        raise RuntimeError(f"Guard file {guard_name} does not define a callable install().")
+    install_fn(input_dir=input_dir, work_dir=work_dir)
 
 
 def _run_bpy_script(input_dir, script_name, guard_name, work_dir):
@@ -75,8 +82,10 @@ def _run_bpy_script(input_dir, script_name, guard_name, work_dir):
 
 
 def _collect_and_merge_meshes():
-    """Converts curves/surfaces if present, removes non-meshes, and joins all meshes into one object."""
-    # Remove cameras, lights, empties, armatures before processing.
+    """
+    Converts curves/surfaces, bakes world transforms (preserving parent empty/armature rotation & scale)
+    BEFORE deleting non-mesh objects, and joins all meshes into one clean working object.
+    """
     for obj in list(bpy.context.scene.objects):
         if obj.type in ("CURVE", "SURFACE", "META", "FONT"):
             bpy.ops.object.select_all(action="DESELECT")
@@ -84,17 +93,15 @@ def _collect_and_merge_meshes():
             bpy.context.view_layer.objects.active = obj
             bpy.ops.object.convert(target="MESH")
 
+    bpy.context.view_layer.update()
     mesh_objs = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
-    for obj in list(bpy.context.scene.objects):
-        if obj.type != "MESH":
-            bpy.data.objects.remove(obj, do_unlink=True)
-
     if not mesh_objs:
         raise FitRefusal("empty-mesh", "No mesh geometry was produced or imported.")
 
-    # Apply modifiers on each object before joining.
-    bpy.ops.object.select_all(action="DESELECT")
+    # Apply modifiers and bake each mesh's world transform BEFORE removing parent empties or armatures.
     for obj in mesh_objs:
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
         if obj.modifiers:
             bpy.ops.object.select_all(action="DESELECT")
             obj.select_set(True)
@@ -104,6 +111,25 @@ def _collect_and_merge_meshes():
                     bpy.ops.object.modifier_apply(modifier=mod.name)
                 except Exception:
                     obj.modifiers.remove(mod)
+        bpy.context.view_layer.update()
+        world_mat = obj.matrix_world.copy()
+        obj.parent = None
+        obj.matrix_world = Matrix.Identity(4)
+        if world_mat != Matrix.Identity(4):
+            obj.data.transform(world_mat)
+            if world_mat.determinant() < 0.0:
+                bm = bmesh.new()
+                bm.from_mesh(obj.data)
+                bmesh.ops.reverse_faces(bm, faces=list(bm.faces))
+                bm.normal_update()
+                bm.to_mesh(obj.data)
+                bm.free()
+            obj.data.update()
+
+    # Now safely remove non-mesh objects (cameras, lights, parent empties, armatures).
+    for obj in list(bpy.context.scene.objects):
+        if obj.type != "MESH":
+            bpy.data.objects.remove(obj, do_unlink=True)
 
     if len(mesh_objs) == 1:
         merged = mesh_objs[0]
@@ -117,6 +143,25 @@ def _collect_and_merge_meshes():
 
     merged.name = "studio3d_working"
     return merged
+
+
+def _verify_post_decimation_fit(lod0_obj, config):
+    """Re-checks contact plane, keep-out boxes, and surface slots on LOD0 after decimation."""
+    contact_rule = config.get("contactPlane")
+    if contact_rule is not None:
+        found = measure_contact_plane(lod0_obj, contact_rule)
+        target = float(contact_rule["targetHeight"])
+        tol = float(contact_rule["tolerance"])
+        label = str(contact_rule.get("label", "contact surface"))
+        if found is None:
+            raise FitRefusal("no-contact-surface", f"After LOD0 simplification, no flat {label} surface remained.")
+        if abs(found[0] - target) > tol + 0.002:
+            raise FitRefusal(
+                "contact-height-mismatch",
+                f"After LOD0 simplification, {label} height {found[0]:.3f} m drifted beyond {tol:.3f} m of {target:.3f} m.",
+            )
+    check_keep_out_boxes(lod0_obj, config.get("keepOutBoxes", []))
+    check_surface_slots(lod0_obj, config.get("slots", []))
 
 
 def run_pipeline(job_path, work_dir):
@@ -148,6 +193,8 @@ def run_pipeline(job_path, work_dir):
     )
 
     lod_objs = generate_lods(working, config["lodCaps"])
+    _verify_post_decimation_fit(lod_objs[0], config)
+
     lod_reports = []
     for idx, lod_obj in enumerate(lod_objs):
         file_name = f"lod{idx}.glb"

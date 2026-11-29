@@ -13,9 +13,11 @@ import {
   checkContactPlane,
   checkGroundingAndSize,
   checkKeepOutBoxes,
+  checkLodBoundsDrift,
   checkNormalsAndWinding,
   checkSurfaceSlots,
-  checkUvBounds
+  checkUvBounds,
+  checkWallAlignment
 } from './geometry-checks.ts'
 import type {
   BlenderArchetypeSpec,
@@ -57,8 +59,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function sanitizeText(value: unknown, maxChars = 400): string {
   if (typeof value !== 'string') return ''
-  // Strip ASCII control chars except space, collapse whitespace, and cap length.
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, maxChars)
+  // Strip C0, DEL, C1, bidi override/isolate controls, and zero-width characters, then cap length.
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g, ' ')
+    .trim()
+    .slice(0, maxChars)
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -185,10 +190,14 @@ export async function validateBlenderOutput(
 
   if (parsedResult.status === 'does-not-fit') {
     const rawReason = parsedResult.reason
-    const reason: FitRefusalReason =
-      typeof rawReason === 'string' && FIT_REFUSAL_REASONS.has(rawReason as FitRefusalReason)
-        ? (rawReason as FitRefusalReason)
-        : 'exceeds-envelope'
+    if (typeof rawReason !== 'string' || !FIT_REFUSAL_REASONS.has(rawReason as FitRefusalReason)) {
+      return {
+        status: 'invalid',
+        message: INVALID_OUTPUT_MESSAGE,
+        detail: `result.json reported unknown does-not-fit reason: ${sanitizeText(rawReason, 40)}`
+      }
+    }
+    const reason = rawReason as FitRefusalReason
     const detail = sanitizeText(parsedResult.detail) || `Mesh refused during fit (${reason})`
     // Always surface our vetted archetype refusal suggestion to her.
     return { status: 'does-not-fit', reason, message: spec.doesNotFitMessage, detail }
@@ -233,7 +242,7 @@ export async function validateBlenderOutput(
       return {
         status: 'invalid',
         message: INVALID_OUTPUT_MESSAGE,
-        detail: `${entry.file} failed GLB parsing: ${err instanceof Error ? err.message : String(err)}`
+        detail: sanitizeText(`${entry.file} failed GLB parsing: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
 
@@ -254,24 +263,42 @@ export async function validateBlenderOutput(
           status: 'does-not-fit',
           reason: 'exceeds-envelope',
           message: spec.doesNotFitMessage,
-          detail: first.detail
+          detail: sanitizeText(first.detail)
         }
       }
       return {
         status: 'invalid',
         message: INVALID_OUTPUT_MESSAGE,
-        detail: first?.detail ?? `${entry.file} failed mesh validation`
+        detail: sanitizeText(first?.detail ?? `${entry.file} failed mesh validation`)
       }
     }
 
-    const uvFailure = checkUvBounds(mesh.uvs, entry.lod)
+    const uvFailure = checkUvBounds(mesh.uvs, mesh.indices, entry.lod)
     if (uvFailure !== null) {
-      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: uvFailure.detail }
+      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(uvFailure.detail) }
     }
 
     const normalFailure = checkNormalsAndWinding(mesh)
     if (normalFailure !== null) {
-      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: normalFailure.detail }
+      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(normalFailure.detail) }
+    }
+
+    const groundFailure = checkGroundingAndSize(lodCheck.bounds, spec.minDimensions, spec.groundTolerance, `LOD${entry.lod}`)
+    if (groundFailure !== null) {
+      if (groundFailure.kind === 'does-not-fit') {
+        return {
+          status: 'does-not-fit',
+          reason: groundFailure.reason ?? 'too-small',
+          message: spec.doesNotFitMessage,
+          detail: sanitizeText(groundFailure.detail)
+        }
+      }
+      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(groundFailure.detail) }
+    }
+
+    const wallFailure = checkWallAlignment(lodCheck.bounds, spec, `LOD${entry.lod}`)
+    if (wallFailure !== null) {
+      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(wallFailure.detail) }
     }
 
     validatedLods.push({
@@ -286,7 +313,7 @@ export async function validateBlenderOutput(
 
   const [lod0, lod1, lod2] = validatedLods as [ValidatedBlenderLod, ValidatedBlenderLod, ValidatedBlenderLod]
 
-  // Monotonic LOD simplification check.
+  // Monotonic LOD simplification and bounds consistency checks.
   if (lod1.triangles > lod0.triangles || lod2.triangles > lod1.triangles) {
     return {
       status: 'invalid',
@@ -294,19 +321,11 @@ export async function validateBlenderOutput(
       detail: `LOD triangle counts are not monotonically decreasing (${lod0.triangles}, ${lod1.triangles}, ${lod2.triangles})`
     }
   }
-
-  // Independent LOD0 physical fit verification.
-  const groundFailure = checkGroundingAndSize(lod0.bounds, spec.minDimensions, spec.groundTolerance)
-  if (groundFailure !== null) {
-    if (groundFailure.kind === 'does-not-fit') {
-      return {
-        status: 'does-not-fit',
-        reason: groundFailure.reason ?? 'too-small',
-        message: spec.doesNotFitMessage,
-        detail: groundFailure.detail
-      }
+  for (const lower of [lod1, lod2]) {
+    const drift = checkLodBoundsDrift(lod0.bounds, lower.bounds, lower.lod)
+    if (drift !== null) {
+      return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(drift.detail) }
     }
-    return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: groundFailure.detail }
   }
 
   if (spec.contactPlane !== null) {
@@ -316,7 +335,7 @@ export async function validateBlenderOutput(
         status: 'does-not-fit',
         reason: contactFailure.reason ?? 'contact-height-mismatch',
         message: spec.doesNotFitMessage,
-        detail: contactFailure.detail
+        detail: sanitizeText(contactFailure.detail)
       }
     }
   }
@@ -327,7 +346,7 @@ export async function validateBlenderOutput(
       status: 'does-not-fit',
       reason: 'keep-out-intrusion',
       message: spec.doesNotFitMessage,
-      detail: keepOutFailure.detail
+      detail: sanitizeText(keepOutFailure.detail)
     }
   }
 
@@ -337,14 +356,14 @@ export async function validateBlenderOutput(
       status: 'does-not-fit',
       reason: 'slot-unsupported',
       message: spec.doesNotFitMessage,
-      detail: slotFailure.detail
+      detail: sanitizeText(slotFailure.detail)
     }
   }
 
   // Validate diffuse PNG texture.
   const pngRead = await readPlainBoundedFile(workDir, OUTPUT_FILES.diffuse, MAX_DIFFUSE_PNG_BYTES)
   if (!pngRead.ok) {
-    return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: pngRead.detail }
+    return { status: 'invalid', message: INVALID_OUTPUT_MESSAGE, detail: sanitizeText(pngRead.detail) }
   }
 
   let diffuse
@@ -357,7 +376,7 @@ export async function validateBlenderOutput(
     return {
       status: 'invalid',
       message: INVALID_OUTPUT_MESSAGE,
-      detail: `${OUTPUT_FILES.diffuse} failed PNG decoding: ${err instanceof Error ? err.message : String(err)}`
+      detail: sanitizeText(`${OUTPUT_FILES.diffuse} failed PNG decoding: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
