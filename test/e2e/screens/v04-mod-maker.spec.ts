@@ -207,6 +207,15 @@ test('shot: compose-ready', async () => {
 
     expect(running.consoleErrors).toEqual([])
     await shoot(running.page, PR_SLUG, 'compose-ready')
+
+    const guideTrigger = running.page.getByRole('button', { name: 'What kinds of mods can I make here?' })
+    await guideTrigger.click()
+    await expect(running.page.getByText('Great to make here')).toBeVisible()
+    await expect(running.page.getByText('Better to Ask Tyler instead')).toBeVisible()
+    await guideTrigger.scrollIntoViewIfNeeded()
+
+    expect(running.consoleErrors).toEqual([])
+    await shoot(running.page, PR_SLUG, 'compose-guide-open')
   } finally {
     await running.close()
   }

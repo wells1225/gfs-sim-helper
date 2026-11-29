@@ -82,6 +82,24 @@ describe('ModMakerScreen', () => {
     expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
   })
 
+  it('offers a collapsed slide-down guide showing what mods can and cannot be made here', async () => {
+    const user = userEvent.setup()
+    renderMaker()
+
+    const trigger = await screen.findByRole('button', { name: 'What kinds of mods can I make here?' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Great to make here')).toBeNull()
+
+    await user.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Great to make here')).toBeVisible()
+    expect(screen.getByText('Better to Ask Tyler instead')).toBeVisible()
+    expect(screen.getByText(/Speed and balance tweaks/i)).toBeVisible()
+    expect(screen.getByText(/Clothes, hair, and makeup/i)).toBeVisible()
+    expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
   it('handles not-set, encryption-unavailable, monthlyCapReached, and damaged budget header states', async () => {
     const user = userEvent.setup()
 

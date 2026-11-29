@@ -32,6 +32,44 @@ export const EXAMPLE_IDEAS: readonly { label: string; prompt: string }[] = [
   }
 ]
 
+export const CAN_MAKE_EXAMPLES: readonly { title: string; detail: string }[] = [
+  {
+    title: 'Speed and balance tweaks',
+    detail: 'Faster homework, quicker skill gain, slower needs decay, easier bills, or faster gardening.'
+  },
+  {
+    title: 'Moodlets and traits',
+    detail: 'Custom happy or cozy moodlets after activities, or custom traits with helpful bonuses.'
+  },
+  {
+    title: 'Everyday gameplay rules',
+    detail: 'Stop annoying habits (like grabbing water nonstop), or tweak friendships, clubs, holidays, and lot traits.'
+  },
+  {
+    title: 'Cheat bar commands and pop-ups',
+    detail: 'Fun commands you can type in the cheat bar or custom in-game notifications.'
+  }
+]
+
+export const CANNOT_MAKE_EXAMPLES: readonly { title: string; detail: string }[] = [
+  {
+    title: 'Clothes, hair, and makeup',
+    detail: 'New outfits, shoes, hairstyles, eyelashes, skin overlays, or body presets.'
+  },
+  {
+    title: 'Furniture and color swatches',
+    detail: 'New Build/Buy items, wallpaper, flooring, or recolors of existing items.'
+  },
+  {
+    title: 'Custom poses and animations',
+    detail: 'Pose packs or brand-new Sim animations.'
+  },
+  {
+    title: 'Huge multi-system overhauls',
+    detail: 'Very large mods that change dozens of game systems at once.'
+  }
+]
+
 export function countChars(text: string): number {
   let n = 0
   for (const _ of text) n += 1

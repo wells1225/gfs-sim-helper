@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   Eye,
   Info,
@@ -19,11 +20,14 @@ import type {
   MakerBuildPreview,
   MakerProject
 } from '../../shared/model.ts'
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import {
+  CANNOT_MAKE_EXAMPLES,
+  CAN_MAKE_EXAMPLES,
   EXAMPLE_IDEAS,
   MAX_MOD_PROMPT_CHARS,
   SCRIPT_MOD_NOTE,
@@ -186,6 +190,49 @@ export function BuildModCard({
               </Button>
             ))}
           </div>
+
+          <Accordion type="single" collapsible>
+            <AccordionItem value="mod-examples-guide" className="border-t border-border border-b-0">
+              <AccordionTrigger className="py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+                What kinds of mods can I make here?
+              </AccordionTrigger>
+              <AccordionContent className="pt-1 pb-2">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-2 rounded-lg border border-severity-ok-border/70 bg-severity-ok-bg/40 p-3">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-severity-ok">
+                      <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                      Great to make here
+                    </p>
+                    <ul className="space-y-1.5 text-xs leading-relaxed text-foreground/90">
+                      {CAN_MAKE_EXAMPLES.map((item) => (
+                        <li key={item.title}>
+                          <span className="font-medium text-foreground">{item.title}:</span> {item.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/45 p-3">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Send className="size-3.5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                      Better to Ask Tyler instead
+                    </p>
+                    <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+                      {CANNOT_MAKE_EXAMPLES.map((item) => (
+                        <li key={item.title}>
+                          <span className="font-medium text-foreground">{item.title}:</span> {item.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xs text-muted-foreground">
+                  Not sure which one your idea is? Type it in anyway. Sims Helper checks it before anything is sent and
+                  offers to send it to Tyler if it needs visual tools.
+                </p>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
 
           {previewError && (
             <Alert variant="warn">
