@@ -192,7 +192,7 @@ def run_pipeline(job_path, work_dir):
         bake_diffuse=bool(config.get("bakeDiffuse", True)),
     )
 
-    lod_objs = generate_lods(working, config["lodCaps"])
+    lod_objs = generate_lods(working, config["lodCaps"], config["envelope"])
     _verify_post_decimation_fit(lod_objs[0], config)
 
     lod_reports = []

@@ -2,6 +2,10 @@
 
 import bmesh
 import bpy
+from mathutils import Matrix
+
+
+QEM_CLAMP_EPS = 0.005  # absorb tiny <= 5 mm QEM quadric overshoot on curved surfaces without hiding real drift
 
 
 def _triangulate_and_clean(obj):
@@ -127,7 +131,55 @@ def _decimate_to_cap(obj, target_tris, hard_max_tris, max_verts):
         )
 
 
-def generate_lods(source_obj, lod_caps):
+def _stabilize_lod_bounds(obj, envelope_yup):
+    """
+    Re-grounds tiny <= 5 mm QEM collapse dip below z = 0 and clamps tiny <= 5 mm QEM overshoot
+    strictly inside the archetype envelope so curved bottoms never trip 0.1 mm compiler bounds.
+    Larger drifts are left untouched so downstream validation catches them loudly.
+    """
+    if envelope_yup is None or len(obj.data.vertices) == 0:
+        return
+
+    env_min = envelope_yup["min"]
+    env_max = envelope_yup["max"]
+    # Y-up (x, y, z) -> Blender Z-up (x, -z, y)
+    bx_min, bx_max = float(env_min[0]), float(env_max[0])
+    by_min, by_max = -float(env_max[2]), -float(env_min[2])
+    bz_min, bz_max = float(env_min[1]), float(env_max[1])
+
+    min_z = min(v.co.z for v in obj.data.vertices)
+    if bz_min - QEM_CLAMP_EPS <= min_z < bz_min:
+        obj.data.transform(Matrix.Translation((0.0, 0.0, bz_min - min_z)))
+
+    clamped = False
+    for v in obj.data.vertices:
+        co = v.co
+        if bx_min - QEM_CLAMP_EPS <= co.x < bx_min:
+            co.x = bx_min
+            clamped = True
+        elif bx_max < co.x <= bx_max + QEM_CLAMP_EPS:
+            co.x = bx_max
+            clamped = True
+
+        if by_min - QEM_CLAMP_EPS <= co.y < by_min:
+            co.y = by_min
+            clamped = True
+        elif by_max < co.y <= by_max + QEM_CLAMP_EPS:
+            co.y = by_max
+            clamped = True
+
+        if bz_min - QEM_CLAMP_EPS <= co.z < bz_min:
+            co.z = bz_min
+            clamped = True
+        elif bz_max < co.z <= bz_max + QEM_CLAMP_EPS:
+            co.z = bz_max
+            clamped = True
+
+    if clamped:
+        obj.data.update()
+
+
+def generate_lods(source_obj, lod_caps, envelope_yup=None):
     """
     Produces three independent, triangulated LOD mesh objects [lod0, lod1, lod2]
     satisfying compiler triangle and vertex caps and monotonic simplification.
@@ -139,6 +191,7 @@ def generate_lods(source_obj, lod_caps):
 
     lod0 = _duplicate_mesh_object(source_obj, "studio3d_lod0")
     _decimate_to_cap(lod0, cap0, cap0, max_verts)
+    _stabilize_lod_bounds(lod0, envelope_yup)
     tris0 = count_triangles(lod0)
 
     # LOD1 hard cap is min(cap1, tris0); heuristically aim for ~55% when LOD0 is already under cap1.
@@ -146,11 +199,13 @@ def generate_lods(source_obj, lod_caps):
     target1 = max(32, int(round(tris0 * 0.55))) if (tris0 > 64 and hard1 == tris0) else hard1
     lod1 = _duplicate_mesh_object(lod0, "studio3d_lod1")
     _decimate_to_cap(lod1, target1, hard1, max_verts)
+    _stabilize_lod_bounds(lod1, envelope_yup)
     tris1 = count_triangles(lod1)
 
     hard2 = min(cap2, tris1)
     target2 = max(12, int(round(tris1 * 0.50))) if (tris1 > 32 and hard2 == tris1) else hard2
     lod2 = _duplicate_mesh_object(lod1, "studio3d_lod2")
     _decimate_to_cap(lod2, target2, hard2, max_verts)
+    _stabilize_lod_bounds(lod2, envelope_yup)
 
     return [lod0, lod1, lod2]
