@@ -143,8 +143,8 @@ describe('Picture mode, end to end', () => {
     expect(mesh.indices.length).toBe(36)
     expect(mesh.texture).toMatchObject({ width: 256, height: 256 })
     expect(mesh.texture!.rgba.slice(0, 4)).toEqual(new Uint8Array([30, 120, 220, 255]))
-    expect(mesh.bounds.max[0] - mesh.bounds.min[0]).toBeCloseTo(0.8, 5)
-    expect(mesh.bounds.max[1] - mesh.bounds.min[1]).toBeCloseTo(0.8 / 1.5, 5)
+    expect(mesh.bounds.max[0] - mesh.bounds.min[0]).toBeCloseTo(1.2, 5)
+    expect(mesh.bounds.max[1] - mesh.bounds.min[1]).toBeCloseTo(1.2 / 1.5, 5)
   })
 
   it('installs into Mods one folder deep through History, and Undo takes it back out', async () => {

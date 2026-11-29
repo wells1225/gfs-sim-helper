@@ -44,22 +44,26 @@ describe('picture geometry', () => {
     expect(isBoundsWithinEnvelope(g.bounds, PICTURE_TEMPLATES[archetype].donor.envelope)).toBe(true)
   })
 
-  it('keeps her picture shape: a wide painting is 0.8 m wide, a tall one 0.8 m tall', () => {
+  it('keeps her picture shape: a wide painting is 1.2 m wide, a tall one 1.2 m tall, both within the measured donor', () => {
     const wide = buildPictureGeometry('wall-painting', { width: 1600, height: 800 })
-    expect(wide.bounds.max[0] - wide.bounds.min[0]).toBeCloseTo(0.8, 5)
-    expect(wide.bounds.max[1] - wide.bounds.min[1]).toBeCloseTo(0.4, 5)
+    expect(wide.bounds.max[0] - wide.bounds.min[0]).toBeCloseTo(1.2, 5)
+    expect(wide.bounds.max[1] - wide.bounds.min[1]).toBeCloseTo(0.6, 5)
     expect(wide.bounds.max[2] - wide.bounds.min[2]).toBeCloseTo(0.03, 5)
+    expect((wide.bounds.max[1] + wide.bounds.min[1]) / 2).toBeCloseTo(0.75, 5)
     const tall = buildPictureGeometry('wall-painting', { width: 500, height: 1000 })
-    expect(tall.bounds.max[1] - tall.bounds.min[1]).toBeCloseTo(0.8, 5)
-    expect(tall.bounds.max[0] - tall.bounds.min[0]).toBeCloseTo(0.4, 5)
+    expect(tall.bounds.max[1] - tall.bounds.min[1]).toBeCloseTo(1.2, 5)
+    expect(tall.bounds.max[0] - tall.bounds.min[0]).toBeCloseTo(0.6, 5)
+    expect(isBoundsWithinEnvelope(tall.bounds, PICTURE_TEMPLATES['wall-painting'].donor.envelope)).toBe(true)
   })
 
-  it('lays a rug flat on the floor', () => {
+  it('lays a rug flat on the floor, inside the measured 1.85 m donor rug', () => {
     const rug = buildPictureGeometry('rug', { width: 2, height: 1 })
     expect(rug.bounds.min[1]).toBe(0)
-    expect(rug.bounds.max[1]).toBeCloseTo(0.01, 5)
-    expect(rug.bounds.max[0] - rug.bounds.min[0]).toBeCloseTo(2, 5)
-    expect(rug.bounds.max[2] - rug.bounds.min[2]).toBeCloseTo(1, 5)
+    expect(rug.bounds.max[1]).toBeCloseTo(0.005, 5)
+    expect(rug.bounds.max[0] - rug.bounds.min[0]).toBeCloseTo(1.8, 5)
+    expect(rug.bounds.max[2] - rug.bounds.min[2]).toBeCloseTo(0.9, 5)
+    const square = buildPictureGeometry('rug', { width: 1, height: 1 })
+    expect(isBoundsWithinEnvelope(square.bounds, PICTURE_TEMPLATES.rug.donor.envelope)).toBe(true)
   })
 })
 
@@ -77,7 +81,7 @@ describe('texture fitting', () => {
 })
 
 describe('donors', () => {
-  it('ships both archetypes as placeholders until their donors are measured, so neither installs', () => {
+  it('ships both archetypes as placeholders while fields the compiler writes are still borrowed from K1, so neither installs', () => {
     expect(isInstallable(shippedDonorFor('wall-painting'))).toBe(false)
     expect(isInstallable(shippedDonorFor('rug'))).toBe(false)
   })
@@ -87,8 +91,29 @@ describe('donors', () => {
       const { cobj, rcol, gameVersion } = shippedDonorFor(archetype)
       expect(gameVersion).toBe('1.129.39.1030')
       expect([cobj.version, cobj.commonBlockVersion, cobj.auralPropertiesVersion]).toEqual([0x18, 9, 2])
-      expect([rcol.modlVersion, rcol.mlodVersion, rcol.ibufVersion, rcol.matdVersion, rcol.matdTag]).toEqual([0x300, 0x205, 2, 0x103, 'MTRL'])
+      expect([rcol.modlVersion, rcol.mlodVersion, rcol.ibufVersion, rcol.matdVersion, rcol.matdTag]).toEqual([0x300, 0x204, 2, 0x103, 'MTRL'])
     }
+  })
+
+  it('uses the measured base-game donors (donor-archetypes-1.129.json) for keys, tuning, shader and envelope', () => {
+    const painting = shippedDonorFor('wall-painting')
+    expect(painting.tuningName).toBe('object_painting')
+    expect(painting.tuningId).toBe(0x3a69n)
+    expect(painting.rigKey).toEqual({ type: 0x8eaf13de, group: 0, instance: 0xde6f093068c5c614n })
+    expect(painting.slotKey).toEqual({ type: 0, group: 0, instance: 0n })
+    expect(painting.footprintKey).toEqual({ type: 0xd382bf57, group: 0, instance: 0xde6f093068c5c614n })
+    expect(painting.rcol.shaderHash).toBe(0xb9105a6d)
+    expect(painting.rcol.meshFlags).toBe(0x850)
+    expect(painting.cobj.placementFlagsLow).toBe(6)
+    expect(painting.cobj.tags).toEqual([446, 201, 95, 107, 484, 894])
+    expect(painting.envelope).toEqual({ min: [-0.7143, -0.1585, 0], max: [0.7143, 1.6556, 0.0681] })
+    const rug = shippedDonorFor('rug')
+    expect(rug.tuningName).toBe('object_rug')
+    expect(rug.tuningId).toBe(0x3a6en)
+    expect(rug.slotKey).toEqual({ type: 0xd3044521, group: 0, instance: 0x67980e6e0dc13db6n })
+    expect(rug.rcol.shaderHash).toBe(0x2a72b9a1)
+    expect(rug.components).toHaveLength(8)
+    expect(rug.envelope).toEqual({ min: [-0.925, 0, -0.925], max: [0.925, 0.006, 0.925] })
   })
 
   it('refuses to compile with a placeholder donor', () => {
