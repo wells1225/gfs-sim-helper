@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  appendFile,
   link,
   lstat,
   mkdir,
@@ -23,7 +24,7 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import type { BackupStatus, GameRunState, GateRefusal } from '../../shared/model.ts'
-import { appPaths } from '../app-paths.ts'
+import { appPaths, studio3dPaths } from '../app-paths.ts'
 import type { AppPaths, GateDeps, GateResult, WriteOp, WriteRequest } from '../ports.ts'
 import { runGate, sortPath } from './gate.ts'
 import type { GateRoots } from './gate.ts'
@@ -45,6 +46,13 @@ const disk = vi.hoisted(() => ({
   noHardLinks: null as null | { code: string; hits: number },
   atTheLastMoment: null as null | (() => Promise<void>),
   flushFails: null as null | { code: string; folders: boolean; hits: number },
+  // An append opens its part file with number flags, and nothing else in the gate does.
+  part: null as null | {
+    opened?: () => Promise<void>
+    beforeMeasure?: () => Promise<void>
+    beforeWrite?: () => Promise<void>
+    stopAfter?: { bytes: number; code: string }
+  },
   log: null as null | string[]
 }))
 
@@ -184,6 +192,31 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           return await write(...args)
         }) as unknown as typeof handle.write
       }
+      if (disk.part && typeof flags === 'number') {
+        const faults = disk.part
+        disk.part = null
+        await faults.opened?.()
+        // Runs once, right before the gate first measures the open file.
+        const measure = handle.stat.bind(handle) as unknown as (...args: unknown[]) => Promise<unknown>
+        let measured = false
+        handle.stat = (async (...args: unknown[]) => {
+          if (!measured) {
+            measured = true
+            await faults.beforeMeasure?.()
+          }
+          return await measure(...args)
+        }) as unknown as typeof handle.stat
+        const write = handle.write.bind(handle) as unknown as (...args: unknown[]) => Promise<unknown>
+        let calls = 0
+        handle.write = (async (...args: unknown[]) => {
+          calls += 1
+          if (calls === 1) await faults.beforeWrite?.()
+          if (!faults.stopAfter) return await write(...args)
+          // The disk fills up: it takes the first few bytes, and then no more.
+          if (calls > 1) throw errno(faults.stopAfter.code, 'write')
+          return await write(args[0], args[1], faults.stopAfter.bytes)
+        }) as unknown as typeof handle.write
+      }
       return handle
     }) as typeof real.open
   }
@@ -281,6 +314,7 @@ afterEach(async () => {
   disk.noHardLinks = null
   disk.atTheLastMoment = null
   disk.flushFails = null
+  disk.part = null
   disk.log = null
   for (const root of worlds.splice(0)) await rm(root, { recursive: true, force: true })
 })
@@ -4058,5 +4092,772 @@ describe('mod-folder: pc-report writes only pc-reports/pc-<id>.json inside Sims 
         path: target
       })
     }
+  })
+})
+
+describe('sortPath knows the add-on folder', () => {
+  const data = 'C:\\Users\\Lila\\AppData\\Local\\SimsHelper'
+  const roots: GateRoots = {
+    folderPath: 'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4',
+    dataDir: data,
+    desktopDir: 'C:\\Users\\Lila\\Desktop'
+  }
+  const sort = (target: string): string => {
+    const sorted = sortPath(win32, roots, target)
+    return `${sorted.zone}${sorted.atRoot ? ' root' : ''}${sorted.wellFormed ? '' : ' malformed'}`
+  }
+
+  it('uses the names app-paths.ts gives the add-on folders', () => {
+    // app-paths.ts joins with this machine's own separator, so the paths are sorted as this machine's too.
+    const api = ON_WINDOWS ? win32 : posix
+    const dataDir = ON_WINDOWS ? 'C:\\data\\SimsHelper' : '/data/SimsHelper'
+    const s3 = studio3dPaths({ dataDir })
+    const ownRoots: GateRoots = { folderPath: null, dataDir, desktopDir: null }
+    const zone = (target: string): string => sortPath(api, ownRoots, target).zone
+    expect(sortPath(api, ownRoots, s3.addonDir)).toEqual({ zone: 'addon', atRoot: true, wellFormed: true })
+    for (const inside of [s3.downloadsDir, s3.toolsDir, s3.libraryDir, s3.outboxDir, s3.installedFile]) {
+      expect(sortPath(api, ownRoots, inside), inside).toEqual({ zone: 'addon', atRoot: false, wellFormed: true })
+    }
+    // Her creations are app data, and the sandboxed tool's work folder is in no zone at all.
+    expect(zone(s3.projectsDir)).toBe('app-data')
+    expect(zone(join(s3.projectsDir, 'p1', 'model.glb'))).toBe('app-data')
+    expect(zone(s3.workDir)).toBe('none')
+    expect(zone(join(s3.workDir, 'j1', 'out.glb'))).toBe('none')
+  })
+
+  it.each([
+    [`${data}\\addons\\studio3d`, 'addon root'],
+    [`${data}\\addons\\studio3d\\tools\\blender\\blender.exe`, 'addon'],
+    [`${data}\\addons\\studio3d\\downloads\\blender.zip.part`, 'addon'],
+    [`${data}\\ADDONS\\Studio3D\\installed.json`, 'addon'],
+    ['c:\\users\\lila\\appdata\\local\\simshelper\\addons\\studio3d\\x', 'addon'],
+    // The folder above it is only ever made (like a root), and its other folders are plain app data.
+    [`${data}\\addons`, 'app-data root'],
+    [`${data}\\ADDONS`, 'app-data root'],
+    [`${data}\\addons\\other\\x`, 'app-data'],
+    [`${data}\\addons\\studio3dx\\x`, 'app-data'],
+    [`${data}\\addonsx\\studio3d\\x`, 'app-data'],
+    [`${data}\\studio3d\\projects\\p1\\model.glb`, 'app-data'],
+    [`${data}\\state\\addons\\studio3d\\x`, 'app-data'],
+    ['C:\\Users\\Lila\\AppData\\Local\\SimsHelperWork\\j1\\out.glb', 'none'],
+    // Every way Windows would read another path as one in the add-on folder is still sorted into it.
+    [`${data}\\addons\\studio3d.\\x`, 'addon malformed'],
+    [`${data}\\addons \\studio3d\\x`, 'addon malformed'],
+    [`${data}\\addons. .\\studio3d . \\x`, 'addon malformed'],
+    [`${data}\\addons\\studio3d:stream\\x`, 'addon malformed'],
+    [`${data}\\addons\\studio3d::$INDEX_ALLOCATION`, 'addon root malformed'],
+    [`${data}\\addons:x`, 'app-data root malformed'],
+    [`${data}\\addons.`, 'app-data root malformed'],
+    [`${data}\\state\\..\\addons\\studio3d\\x`, 'addon malformed'],
+    [`${data}/addons/studio3d/x`, 'addon malformed'],
+    [`\\\\?\\${data}\\addons\\studio3d\\x`, 'addon malformed'],
+    [`${data}\\addons\\studio3d\\tools\\NUL`, 'addon malformed'],
+    [`${data}\\addons\\studio3d\\downloads\\CON.part`, 'addon malformed'],
+    [`${data}\\addons\\studio3d\\downloads\\a.part:stream`, 'addon malformed'],
+    [`${data}\\addons\\studio3d\\downloads\\a.part.`, 'addon malformed'],
+    // A letter that only some tables fold to a, d, o, n, s, t, u or i: in no zone, for any reason.
+    [`${data}\\addon\u017f\\studio3d\\x`, 'none'],
+    [`${data}\\addon\u017f`, 'none'],
+    [`${data}\\addon\u017f\\other\\x`, 'none'],
+    [`${data}\\addons\\\u017ftudio3d\\x`, 'none'],
+    [`${data}\\addons\\stud\u0131o3d\\x`, 'none'],
+    [`${data}\\addons\\stud\u0131o3d`, 'none'],
+    [`${data}\\\uff41ddons\\studio3d\\x`, 'none']
+  ])('%s is %s', (target, expected) => {
+    expect(sort(target)).toBe(expected)
+  })
+})
+
+describe('addon: the add-on folder takes only an addon request, and an addon request goes nowhere else', () => {
+  type OtherReason = Exclude<WriteRequest['reason'], 'addon'>
+  // Typed by the reason list itself: a reason added to ports.ts does not compile until it is listed here.
+  const OTHER_REASONS: Record<OtherReason, true> = {
+    backup: true,
+    journal: true,
+    state: true,
+    report: true,
+    key: true,
+    fix: true,
+    undo: true,
+    share: true,
+    'share-save': true,
+    'save-copy': true,
+    'save-put-back': true,
+    'mod-request': true,
+    'mod-install': true,
+    'pc-report': true
+  }
+  const otherReasons = Object.keys(OTHER_REASONS) as OtherReason[]
+  const inAddon = (w: World, ...parts: string[]): string => join(studio3dPaths(w.paths).addonDir, ...parts)
+  const runAddon = (w: World, ops: WriteOp[], overrides: Partial<WriteRequest> = {}): Promise<GateResult> =>
+    w.run(ops, { reason: 'addon', folderPath: null, ...overrides })
+  const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
+  const text = (file: string): Promise<string> => readFile(file, 'utf8')
+  const outsideAt = (path: string): GateRefusal => ({ reason: 'outside-allowed-area', path })
+  const escapeAt = (path: string): GateRefusal => ({ reason: 'link-escape', path })
+
+  /** Each request must be refused as said. The PC is looked at once before them all and once after: nothing changed. */
+  async function expectRefusals(w: World, requests: [() => Promise<GateResult>, GateRefusal][]): Promise<void> {
+    const before = await snapshotTree(w.root)
+    for (const [run, refusal] of requests) expect(await run()).toEqual(refusedWith(refusal))
+    expect(await snapshotTree(w.root)).toEqual(before)
+  }
+
+  interface Installed {
+    tool: string
+    kit: string
+    part: string
+    /** A file elsewhere in app data. */
+    spare: string
+  }
+
+  /** An add-on folder with a tool, a library file and a download part, all put there by the gate. */
+  async function install(w: World): Promise<Installed> {
+    const tool = inAddon(w, 'tools', 'blender', 'blender.exe')
+    const kit = inAddon(w, 'library', 'kit.bin')
+    const part = inAddon(w, 'downloads', 'model.zip.part')
+    const spare = w.inData('state', 'spare.bin')
+    expect(
+      await runAddon(w, [
+        { op: 'mkdir', path: inAddon(w) },
+        { op: 'write', path: tool, data: 'tool', mode: 'create' },
+        { op: 'write', path: kit, data: 'kit', mode: 'create' },
+        { op: 'append', path: part, data: bytes('part'), at: 0 }
+      ])
+    ).toEqual({ status: 'done' })
+    expect(await w.run([{ op: 'write', path: spare, data: 'spare', mode: 'create' }], { reason: 'state', folderPath: null })).toEqual({
+      status: 'done'
+    })
+    return { tool, kit, part, spare }
+  }
+
+  it('yes: an addon request makes, writes, replaces, copies, moves, adds to and removes below the add-on folder', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const list = inAddon(w, 'installed.json')
+    const ops: WriteOp[] = [
+      { op: 'write', path: list, data: '{"v":1}', mode: 'replace' },
+      { op: 'write', path: list, data: '{"v":2}', mode: 'replace' },
+      { op: 'copy', from: f.kit, to: inAddon(w, 'outbox', 'j1', 'kit.bin') },
+      { op: 'append', path: f.part, data: bytes(' two'), at: 4 },
+      { op: 'move', from: f.part, to: inAddon(w, 'downloads', 'model.zip') },
+      { op: 'remove', path: inAddon(w, 'tools') },
+      { op: 'mkdir', path: inAddon(w, 'tools', 'trellis') }
+    ]
+    // With a Sims folder named too: the add-on folder needs neither the game closed nor a backup.
+    expect(await runAddon(w, ops, { folderPath: w.folder })).toEqual({ status: 'done' })
+    expect(await text(list)).toBe('{"v":2}')
+    expect(await text(inAddon(w, 'outbox', 'j1', 'kit.bin'))).toBe('kit')
+    expect(await text(inAddon(w, 'downloads', 'model.zip'))).toBe('part two')
+    expect(await exists(f.part)).toBe(false)
+    expect(await readdir(inAddon(w, 'tools'))).toEqual(['trellis'])
+    expect(w.asked).toEqual([])
+  })
+
+  it('the add-on folder itself is only ever made: nothing replaces, moves or removes it', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const addonDir = inAddon(w)
+    expect(await runAddon(w, [{ op: 'mkdir', path: addonDir }])).toEqual({ status: 'done' })
+    const ops: WriteOp[] = [
+      { op: 'remove', path: addonDir },
+      { op: 'write', path: addonDir, data: 'x', mode: 'replace' },
+      { op: 'write', path: addonDir, data: 'x', mode: 'create' },
+      { op: 'move', from: addonDir, to: inAddon(w, 'tools', 'self') },
+      { op: 'move', from: f.kit, to: addonDir },
+      { op: 'copy', from: f.kit, to: addonDir },
+      { op: 'append', path: addonDir, data: bytes('x'), at: 0 }
+    ]
+    for (const op of ops) await expectRefusal(w, () => runAddon(w, [op]), outsideAt(addonDir))
+  })
+
+  it.each(otherReasons)('no: %s makes, writes, reads, moves, adds to or removes nothing in the add-on folder', async (reason) => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const ops: WriteOp[] = [
+      { op: 'mkdir', path: inAddon(w) },
+      { op: 'mkdir', path: inAddon(w, 'tools', 'new') },
+      { op: 'write', path: inAddon(w, 'tools', 'new.bin'), data: 'x', mode: 'create' },
+      { op: 'write', path: f.tool, data: 'x', mode: 'replace' },
+      { op: 'write', path: inAddon(w, 'installed.json'), data: '{}', mode: 'replace' },
+      { op: 'remove', path: f.tool },
+      { op: 'remove', path: inAddon(w, 'tools') },
+      { op: 'remove', path: inAddon(w) },
+      { op: 'move', from: f.kit, to: inAddon(w, 'library', 'moved.bin') },
+      { op: 'copy', from: f.kit, to: inAddon(w, 'library', 'copied.bin') },
+      { op: 'move', from: f.tool, to: w.inData('holding', 'tool.exe') },
+      { op: 'copy', from: f.tool, to: w.inData('holding', 'tool.exe') },
+      { op: 'move', from: f.spare, to: inAddon(w, 'tools', 'spare.bin') },
+      { op: 'copy', from: f.spare, to: inAddon(w, 'tools', 'spare.bin') },
+      { op: 'append', path: f.part, data: bytes('more'), at: 4 },
+      { op: 'append', path: inAddon(w, 'downloads', 'new.part'), data: bytes('x'), at: 0 }
+    ]
+    const before = await snapshotTree(w.root)
+    for (const folderPath of [null, w.folder]) {
+      for (const op of ops) {
+        expect(await w.run([op], { reason, folderPath }), JSON.stringify(op)).toMatchObject({
+          status: 'refused',
+          refusal: { reason: 'outside-allowed-area' }
+        })
+      }
+    }
+    expect(await snapshotTree(w.root)).toEqual(before)
+    expect(w.asked).toEqual([])
+  })
+
+  it('both ends of a move and of a copy: the refusal names the end in the add-on folder', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const into = inAddon(w, 'tools', 'in.bin')
+    const out = w.inData('holding', 'out.bin')
+    const mod = w.inFolder(...MOD)
+    const cases: [WriteOp, string][] = [
+      [{ op: 'move', from: f.tool, to: out }, f.tool],
+      [{ op: 'copy', from: f.tool, to: out }, f.tool],
+      [{ op: 'move', from: f.spare, to: into }, into],
+      [{ op: 'copy', from: f.spare, to: into }, into],
+      [{ op: 'move', from: mod, to: into }, into],
+      [{ op: 'copy', from: mod, to: into }, into],
+      [{ op: 'move', from: f.tool, to: w.inFolder('Mods', 'tool.package') }, f.tool],
+      [{ op: 'move', from: f.tool, to: f.kit }, f.tool]
+    ]
+    for (const reason of ['fix', 'state', 'undo', 'backup', 'mod-install'] as const) {
+      await expectRefusals(w, cases.map(([op, path]) => [() => w.run([op], { reason }), outsideAt(path)]))
+    }
+    // The other way round: an addon request with one end outside the add-on folder names that end.
+    const addonCases: [WriteOp, string][] = [
+      [{ op: 'move', from: f.tool, to: out }, out],
+      [{ op: 'copy', from: f.tool, to: out }, out],
+      [{ op: 'move', from: f.spare, to: into }, f.spare],
+      [{ op: 'copy', from: f.spare, to: into }, f.spare],
+      [{ op: 'move', from: mod, to: into }, mod],
+      [{ op: 'copy', from: mod, to: into }, mod],
+      [{ op: 'copy', from: w.inFolder(...SAVE), to: into }, w.inFolder(...SAVE)],
+      [{ op: 'copy', from: w.inFolder('Options.ini'), to: into }, w.inFolder('Options.ini')]
+    ]
+    await expectRefusals(w, addonCases.map(([op, path]) => [() => runAddon(w, [op], { folderPath: w.folder }), outsideAt(path)]))
+    expect(w.asked).toEqual([])
+  })
+
+  it('an addon request writes nowhere else: not app data, her creations, the work folder, Mods, a cache, Options.ini or the Desktop', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const s3 = studio3dPaths(w.paths)
+    const targets: [WriteOp, string][] = (
+      [
+        { op: 'mkdir', path: w.dataDir },
+        { op: 'mkdir', path: w.inData('addons') },
+        { op: 'mkdir', path: w.inData('addons', 'other') },
+        { op: 'write', path: w.inData('addons', 'other', 'x.bin'), data: 'x', mode: 'create' },
+        { op: 'write', path: w.inData('state', 'x.json'), data: 'x', mode: 'create' },
+        { op: 'write', path: f.spare, data: 'x', mode: 'replace' },
+        { op: 'remove', path: f.spare },
+        { op: 'remove', path: w.inData('state') },
+        { op: 'write', path: join(s3.projectsDir, 'p1', 'model.glb'), data: 'x', mode: 'create' },
+        { op: 'mkdir', path: s3.workDir },
+        { op: 'write', path: join(s3.workDir, 'j1', 'in.png'), data: 'x', mode: 'create' },
+        { op: 'append', path: w.inData('downloads', 'a.part'), data: bytes('x'), at: 0 },
+        { op: 'append', path: join(s3.workDir, 'downloads', 'a.part'), data: bytes('x'), at: 0 },
+        { op: 'mkdir', path: w.inFolder('Mods', 'Tools') },
+        { op: 'remove', path: w.inFolder('localthumbcache.package') },
+        { op: 'write', path: w.inFolder('Options.ini'), data: 'x', mode: 'replace' },
+        { op: 'write', path: join(w.desktopDir, REPORT_NAME), data: 'x', mode: 'create' }
+      ] satisfies WriteOp[]
+    ).map((op) => [op, op.path])
+    await expectRefusals(w, targets.map(([op, path]) => [() => runAddon(w, [op], { folderPath: w.folder }), outsideAt(path)]))
+    // A save is still a save.
+    await expectRefusal(w, () => runAddon(w, [{ op: 'remove', path: w.inFolder(...SAVE) }], { folderPath: w.folder }), {
+      reason: 'saves-or-tray',
+      path: w.inFolder(...SAVE)
+    })
+    expect(w.asked).toEqual([])
+  })
+
+  it('her creations stay ordinary app data: state writes them, and removing the add-on never needs to touch them', async () => {
+    const w = await makeWorld()
+    await install(w)
+    const model = join(studio3dPaths(w.paths).projectsDir, 'p1', 'model.glb')
+    expect(await w.run([{ op: 'write', path: model, data: 'glb', mode: 'create' }], { reason: 'state', folderPath: null })).toEqual({
+      status: 'done'
+    })
+    const children = ['downloads', 'tools', 'library', 'installed.json'].map((name) => inAddon(w, name))
+    expect(await runAddon(w, children.map((path) => ({ op: 'remove', path })))).toEqual({ status: 'done' })
+    expect(await readdir(inAddon(w))).toEqual([])
+    expect(await text(model)).toBe('glb')
+  })
+
+  it('the folder above the add-on folder is made, and never removed, moved or replaced by any reason', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const above = w.inData('addons')
+    const ops: WriteOp[] = [
+      { op: 'remove', path: above },
+      { op: 'move', from: above, to: w.inData('aside') },
+      { op: 'move', from: f.spare, to: above },
+      { op: 'copy', from: f.spare, to: above },
+      { op: 'write', path: above, data: 'x', mode: 'replace' },
+      { op: 'write', path: above, data: 'x', mode: 'create' }
+    ]
+    const before = await snapshotTree(w.root)
+    for (const reason of [...otherReasons, 'addon'] as const) {
+      for (const op of ops) {
+        expect(await w.run([op], { reason, folderPath: null }), `${reason}: ${JSON.stringify(op)}`).toMatchObject({
+          status: 'refused',
+          refusal: { reason: 'outside-allowed-area' }
+        })
+      }
+    }
+    for (const reason of ['state', 'backup', 'fix'] as const) {
+      await expectRefusal(w, () => w.run([{ op: 'remove', path: above }], { reason, folderPath: null }), outsideAt(above))
+      await expectRefusal(w, () => w.run([{ op: 'remove', path: w.dataDir }], { reason, folderPath: null }), outsideAt(w.dataDir))
+    }
+    expect(await snapshotTree(w.root)).toEqual(before)
+    // Making it is harmless, and another add-on's folder beside studio3d is plain app data.
+    expect(
+      await w.run(
+        [
+          { op: 'mkdir', path: above },
+          { op: 'write', path: w.inData('addons', 'other', 'x.bin'), data: 'x', mode: 'create' },
+          { op: 'remove', path: w.inData('addons', 'other') }
+        ],
+        { reason: 'state', folderPath: null }
+      )
+    ).toEqual({ status: 'done' })
+    expect(await text(f.tool)).toBe('tool')
+  })
+
+  it.each(['addon', 'state', 'fix', 'backup'] as const)('letter case, dots, spaces, stream colons, device names and look-alike letters open no way in or out, for %s', async (reason) => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const below = (...names: string[]): string => [w.dataDir, ...names].join(sep)
+    // Another spelling of the same folder is the add-on folder: only an addon request goes there.
+    const shouted = below('ADDONS', 'STUDIO3D', 'tools', 'x.bin')
+    await expectRefusal(w, () => w.run([{ op: 'write', path: shouted, data: 'x', mode: 'create' }], { reason: 'state' }), outsideAt(shouted))
+    await expectRefusal(w, () => w.run([{ op: 'remove', path: below('Addons', 'Studio3D', 'tools') }], { reason: 'fix' }), outsideAt(below('Addons', 'Studio3D', 'tools')))
+    expect(await runAddon(w, [{ op: 'write', path: shouted, data: 'x', mode: 'create' }])).toEqual({ status: 'done' })
+    // A path Windows would read as another one is refused for every reason, the addon reason too.
+    const strange = [
+      below('addons', 'studio3d.', 'tools', 'x.bin'),
+      below('addons ', 'studio3d', 'tools', 'x.bin'),
+      below('addons', 'studio3d', 'tools.', 'x.bin'),
+      below('addons', 'studio3d', 'tools', 'x.bin '),
+      below('addons', 'studio3d:s', 'tools', 'x.bin'),
+      below('addons', 'studio3d', 'tools', 'x.bin::$DATA'),
+      below('addons', 'studio3d', 'tools', 'NUL'),
+      below('addons', 'studio3d', 'tools', 'com1.bin'),
+      below('state', '..', 'addons', 'studio3d', 'tools', 'x.bin'),
+      below('addons', 'studio3d', 'tools', '..', '..', '..', 'state', 'spare.bin'),
+      below('addon\u017f', 'studio3d', 'tools', 'x.bin'),
+      below('addon\u017f'),
+      below('addons', 'stud\u0131o3d', 'tools', 'x.bin'),
+      below('addons', 'stud\u0131o3d')
+    ]
+    const before = await snapshotTree(w.root)
+    for (const path of strange) {
+      for (const op of [
+        { op: 'write', path, data: 'x', mode: 'create' },
+        { op: 'mkdir', path },
+        { op: 'remove', path },
+        { op: 'copy', from: path, to: reason === 'addon' ? inAddon(w, 'tools', 'y.bin') : w.inData('y.bin') },
+        { op: 'move', from: reason === 'addon' ? f.kit : f.spare, to: path }
+      ] satisfies WriteOp[]) {
+        expect(await w.run([op], { reason, folderPath: null }), JSON.stringify(op)).toEqual(refusedWith(outsideAt(path)))
+      }
+    }
+    expect(await snapshotTree(w.root)).toEqual(before)
+  })
+
+  it('link-escape: a folder link elsewhere in app data that lands in the add-on folder is no way in, to write or to read', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    await mkdir(w.inData('holding'), { recursive: true })
+    const through = w.inData('holding', 'shortcut')
+    await linkFolder(dirname(f.tool), through)
+    const tool = join(through, 'blender.exe')
+    const added = join(through, 'new.bin')
+    const cases: [WriteOp, string][] = [
+      [{ op: 'write', path: tool, data: 'x', mode: 'replace' }, tool],
+      [{ op: 'write', path: added, data: 'x', mode: 'create' }, added],
+      [{ op: 'mkdir', path: added }, added],
+      [{ op: 'remove', path: tool }, tool],
+      [{ op: 'remove', path: through }, through],
+      [{ op: 'move', from: tool, to: w.inData('aside.bin') }, tool],
+      [{ op: 'move', from: f.spare, to: added }, added],
+      [{ op: 'copy', from: f.spare, to: added }, added],
+      [{ op: 'copy', from: tool, to: w.inData('aside.bin') }, tool]
+    ]
+    for (const reason of ['state', 'backup', 'fix'] as const) {
+      await expectRefusals(w, cases.map(([op, path]) => [() => w.run([op], { reason, folderPath: null }), escapeAt(path)]))
+    }
+    // Its name is outside the add-on folder, so an addon request does not take it either.
+    await expectRefusal(w, () => runAddon(w, [{ op: 'remove', path: tool }]), outsideAt(tool))
+    expect(await text(f.tool)).toBe('tool')
+  })
+
+  it('link-escape: a folder link in Mods that lands in the add-on folder is no way in, to write or to read', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    const through = w.inFolder('Mods', 'Shortcut')
+    await linkFolder(dirname(f.tool), through)
+    const tool = join(through, 'blender.exe')
+    const cases: [WriteOp, string][] = [
+      [{ op: 'move', from: tool, to: w.inData('holding', 'tool.package') }, tool],
+      [{ op: 'copy', from: tool, to: w.inData('backups', 'b2', 'tool.package') }, tool],
+      [{ op: 'move', from: f.spare, to: join(through, 'in.package') }, join(through, 'in.package')],
+      [{ op: 'mkdir', path: join(through, 'Sub') }, join(through, 'Sub')]
+    ]
+    for (const [op, path] of cases) await expectRefusal(w, () => w.run([op]), escapeAt(path))
+    await expectRefusal(w, () => w.run([cases[1]![0]], { reason: 'backup' }), escapeAt(tool))
+    expect(w.asked).toEqual([])
+  })
+
+  it('link-escape: a folder link in the add-on folder that lands outside it is no way out, to write or to read', async () => {
+    const w = await makeWorld()
+    const f = await install(w)
+    // The key lives in app data. A copy of it into the outbox would hand it to a tool.
+    await mkdir(w.inData('assist'), { recursive: true })
+    await writeFile(w.inData('assist', 'key.bin'), 'sealed key')
+    const toAssist = inAddon(w, 'library', 'assist')
+    const toMods = inAddon(w, 'library', 'mods')
+    const toSaves = inAddon(w, 'library', 'saves')
+    const toTools = inAddon(w, 'library', 'tools')
+    const toNowhere = inAddon(w, 'library', 'gone')
+    await linkFolder(w.inData('assist'), toAssist)
+    await linkFolder(w.inFolder('Mods'), toMods)
+    await linkFolder(w.inFolder('saves'), toSaves)
+    await linkFolder(dirname(f.tool), toTools)
+    await linkFolder(join(w.root, 'gone'), toNowhere)
+    const outbox = inAddon(w, 'outbox', 'j1', 'in.bin')
+    const key = join(toAssist, 'key.bin')
+    const rug = join(toMods, 'cozy_rug.package')
+    const save = join(toSaves, 'Slot_00000002.save')
+    const tool = join(toTools, 'blender.exe')
+    const cases: [WriteOp, GateRefusal][] = [
+      [{ op: 'copy', from: key, to: outbox }, escapeAt(key)],
+      [{ op: 'move', from: key, to: outbox }, escapeAt(key)],
+      [{ op: 'write', path: key, data: 'x', mode: 'replace' }, escapeAt(key)],
+      [{ op: 'write', path: join(toAssist, 'new.bin'), data: 'x', mode: 'create' }, escapeAt(join(toAssist, 'new.bin'))],
+      [{ op: 'remove', path: key }, escapeAt(key)],
+      [{ op: 'remove', path: toAssist }, escapeAt(toAssist)],
+      [{ op: 'copy', from: rug, to: outbox }, escapeAt(rug)],
+      [{ op: 'remove', path: rug }, escapeAt(rug)],
+      [{ op: 'copy', from: save, to: outbox }, escapeAt(save)],
+      [{ op: 'remove', path: save }, { reason: 'saves-or-tray', path: save }],
+      [{ op: 'write', path: save, data: 'x', mode: 'replace' }, { reason: 'saves-or-tray', path: save }],
+      // A link that stays inside the add-on folder still names one file and reaches another.
+      [{ op: 'copy', from: tool, to: outbox }, escapeAt(tool)],
+      [{ op: 'write', path: tool, data: 'x', mode: 'replace' }, escapeAt(tool)],
+      [{ op: 'remove', path: tool }, escapeAt(tool)],
+      [{ op: 'write', path: join(toNowhere, 'x.bin'), data: 'x', mode: 'create' }, escapeAt(join(toNowhere, 'x.bin'))],
+      [{ op: 'copy', from: join(toNowhere, 'x.bin'), to: outbox }, escapeAt(join(toNowhere, 'x.bin'))]
+    ]
+    await expectRefusals(w, cases.map(([op, refusal]) => [() => runAddon(w, [op], { folderPath: w.folder }), refusal]))
+    expect(w.asked).toEqual([])
+  })
+
+  it('link-escape: an add-on folder that is itself a link to another place takes nothing', async () => {
+    const w = await makeWorld()
+    await mkdir(w.inData('addons'), { recursive: true })
+    await mkdir(join(w.root, 'big-disk', 'tools'), { recursive: true })
+    await linkFolder(join(w.root, 'big-disk'), inAddon(w))
+    for (const op of [
+      { op: 'mkdir', path: inAddon(w) },
+      { op: 'mkdir', path: inAddon(w, 'tools') },
+      { op: 'write', path: inAddon(w, 'tools', 'x.bin'), data: 'x', mode: 'create' },
+      { op: 'append', path: inAddon(w, 'downloads', 'a.part'), data: bytes('x'), at: 0 }
+    ] satisfies WriteOp[]) {
+      await expectRefusal(w, () => runAddon(w, [op]), escapeAt(op.path))
+    }
+  })
+
+  describe('append', () => {
+    const partIn = (w: World, name = 'model.zip.part'): string => join(studio3dPaths(w.paths).downloadsDir, name)
+
+    it('yes: at 0 makes the part and its folder, and each next append goes on the end at the size the file has', async () => {
+      const w = await makeWorld()
+      const part = partIn(w)
+      expect(await runAddon(w, [{ op: 'append', path: part, data: bytes('one'), at: 0 }])).toEqual({ status: 'done' })
+      expect(await text(part)).toBe('one')
+      expect(
+        await runAddon(w, [
+          { op: 'append', path: part, data: bytes(' two'), at: 3 },
+          { op: 'append', path: part, data: bytes(' three'), at: 7 },
+          { op: 'append', path: part, data: new Uint8Array(0), at: 13 },
+          { op: 'append', path: part, data: Buffer.from(' four'), at: 13 }
+        ])
+      ).toEqual({ status: 'done' })
+      expect(await text(part)).toBe('one two three four')
+      // Any letter case of .part, and a part that is there and empty takes an append at 0.
+      const shouted = partIn(w, 'OTHER.ZIP.PART')
+      expect(
+        await runAddon(w, [
+          { op: 'append', path: shouted, data: new Uint8Array(0), at: 0 },
+          { op: 'append', path: shouted, data: bytes('x'), at: 0 }
+        ])
+      ).toEqual({ status: 'done' })
+      expect(await text(shouted)).toBe('x')
+      expect((await lstat(part)).nlink).toBe(1)
+      expect((await readdir(dirname(part))).sort()).toEqual(['OTHER.ZIP.PART', 'model.zip.part'])
+      expect(w.asked).toEqual([])
+    })
+
+    it('a wrong `at` fails that op and adds nothing: too small, too big, and 0 for a part that has bytes', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      for (const at of [0, 3, 5, 4096]) {
+        expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at }]), String(at)).toEqual({
+          status: 'failed',
+          opsDone: 0,
+          detail: `append ${f.part}: the file is 4 bytes long, not ${at}`
+        })
+        expect(await text(f.part)).toBe('part')
+      }
+      // The ops before it ran and stay; the ops after it did not run.
+      const made = inAddon(w, 'tools', 'made')
+      const never = inAddon(w, 'tools', 'never')
+      expect(
+        await runAddon(w, [
+          { op: 'mkdir', path: made },
+          { op: 'append', path: f.part, data: bytes('+1'), at: 4 },
+          { op: 'append', path: f.part, data: bytes('+2'), at: 4 },
+          { op: 'mkdir', path: never }
+        ])
+      ).toEqual({ status: 'failed', opsDone: 2, detail: `append ${f.part}: the file is 6 bytes long, not 4` })
+      expect(await text(f.part)).toBe('part+1')
+      expect(await exists(made)).toBe(true)
+      expect(await exists(never)).toBe(false)
+    })
+
+    it('`at` above 0 with no file fails and makes nothing, not the file and not its folder', async () => {
+      const w = await makeWorld()
+      const part = partIn(w, 'missing.part')
+      const missing: GateResult = {
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${part}: the file is missing, so nothing can be added at 1`
+      }
+      expect(await runAddon(w, [{ op: 'append', path: part, data: bytes('x'), at: 1 }])).toEqual(missing)
+      expect(await exists(w.dataDir)).toBe(false)
+      await install(w)
+      const before = await snapshotTree(w.root)
+      expect(await runAddon(w, [{ op: 'append', path: part, data: bytes('x'), at: 1 }])).toEqual(missing)
+      expect(await snapshotTree(w.root)).toEqual(before)
+    })
+
+    it('only a name ending .part, directly in downloads: any other place refuses the whole request and no op runs', async () => {
+      const w = await makeWorld()
+      await install(w)
+      const s3 = studio3dPaths(w.paths)
+      const wrong = [
+        partIn(w, 'model.zip'),
+        partIn(w, 'model.part.zip'),
+        partIn(w, 'model.partial'),
+        partIn(w, 'part'),
+        partIn(w, '.part'),
+        join(s3.downloadsDir, 'sub', 'model.zip.part'),
+        join(s3.downloadsDir, 'a.part', 'b.part'),
+        s3.downloadsDir,
+        join(s3.addonDir, 'model.zip.part'),
+        join(s3.addonDir, 'downloads.part'),
+        join(s3.toolsDir, 'model.zip.part'),
+        join(s3.toolsDir, 'downloads', 'model.zip.part'),
+        join(s3.outboxDir, 'j1', 'model.zip.part'),
+        s3.installedFile
+      ]
+      // A good op first: it must not run either.
+      const first: WriteOp = { op: 'write', path: inAddon(w, 'tools', 'first.bin'), data: 'x', mode: 'create' }
+      await expectRefusals(
+        w,
+        wrong.map((path) => [() => runAddon(w, [first, { op: 'append', path, data: bytes('x'), at: 0 }]), outsideAt(path)])
+      )
+    })
+
+    it('an `at` or data the gate cannot read refuses the request', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      const strange: unknown[] = [
+        { op: 'append', path: f.part, data: bytes('x'), at: -1 },
+        { op: 'append', path: f.part, data: bytes('x'), at: 4.5 },
+        { op: 'append', path: f.part, data: bytes('x'), at: Number.NaN },
+        { op: 'append', path: f.part, data: bytes('x'), at: Number.POSITIVE_INFINITY },
+        { op: 'append', path: f.part, data: bytes('x'), at: 2 ** 53 },
+        { op: 'append', path: f.part, data: bytes('x'), at: '4' },
+        { op: 'append', path: f.part, data: bytes('x'), at: 4n },
+        { op: 'append', path: f.part, data: bytes('x') },
+        { op: 'append', path: f.part, data: 'more', at: 4 },
+        { op: 'append', path: f.part, data: [109], at: 4 },
+        { op: 'append', path: f.part, at: 4 },
+        { op: 'append', from: f.part, to: f.part, data: bytes('x'), at: 4 }
+      ]
+      const before = await snapshotTree(w.root)
+      for (const op of strange) {
+        const result = await runAddon(w, [{ op: 'mkdir', path: inAddon(w, 'tools', 'first') }, op as WriteOp])
+        expect(result, String((op as { at?: unknown }).at)).toMatchObject({
+          status: 'refused',
+          refusal: { reason: 'outside-allowed-area' }
+        })
+      }
+      expect(await snapshotTree(w.root)).toEqual(before)
+    })
+
+    it('a part that is a link, a folder or a file with a second name is refused, and what it leads to stays as it was', async (ctx) => {
+      const w = await makeWorld()
+      const f = await install(w)
+      const folder = partIn(w, 'folder.part')
+      await mkdir(folder)
+      await expectRefusal(w, () => runAddon(w, [{ op: 'append', path: folder, data: bytes('x'), at: 0 }]), outsideAt(folder))
+      // One file under two names: adding to the part would change the tool too.
+      const twin = partIn(w, 'twin.part')
+      await link(f.tool, twin)
+      await expectRefusal(w, () => runAddon(w, [{ op: 'append', path: twin, data: bytes('x'), at: 4 }]), outsideAt(twin))
+      const toSave = partIn(w, 'save.part')
+      await link(w.inFolder(...SAVE), toSave)
+      await expectRefusal(w, () => runAddon(w, [{ op: 'append', path: toSave, data: bytes('x'), at: 0 }], { folderPath: w.folder }), {
+        reason: 'saves-or-tray',
+        path: toSave
+      })
+      const alias = partIn(w, 'alias.part')
+      const gone = partIn(w, 'gone.part')
+      try {
+        await symlink(f.tool, alias, 'file')
+        await symlink(partIn(w, 'not-there.part'), gone, 'file')
+      } catch {
+        ctx.skip() // Windows without the right to make file links
+        return
+      }
+      await expectRefusal(w, () => runAddon(w, [{ op: 'append', path: alias, data: bytes('x'), at: 4 }]), escapeAt(alias))
+      await expectRefusal(w, () => runAddon(w, [{ op: 'append', path: gone, data: bytes('x'), at: 0 }]), escapeAt(gone))
+      expect(await exists(partIn(w, 'not-there.part'))).toBe(false)
+    })
+
+    it('the size is read from the file that was opened: a part swapped for another file of the right size gets nothing', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      const aside = inAddon(w, 'tools', 'aside.bin')
+      disk.part = {
+        // Right after the gate opens the part: the open file gets another name, and a different file of
+        // exactly `at` bytes takes its place. A size read through the path would pass.
+        opened: async () => {
+          await rename(f.part, aside)
+          await writeFile(f.part, 'PLAN')
+        }
+      }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the file that was opened is not the plain file under that name`
+      })
+      expect(await text(aside)).toBe('part')
+      expect(await text(f.part)).toBe('PLAN')
+    })
+
+    it('a part that grew between the name check and the open is measured as it is', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      disk.part = { opened: () => appendFile(f.part, '!!') }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the file is 6 bytes long, not 4`
+      })
+      expect(await text(f.part)).toBe('part!!')
+    })
+
+    it('the size never comes from the path: a path that answers with the right size does not make it so', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      // Asked by path, the part answers as the 3-byte library file. The open file has 4 bytes.
+      disk.statAs = { file: f.part, as: f.kit }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 3 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the file is 4 bytes long, not 3`
+      })
+      expect(await text(f.part)).toBe('part')
+    })
+
+    it('a part given a second name gets nothing: seen on the path right after the open, and on the open file itself', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      const twin = inAddon(w, 'tools', 'twin.bin')
+      disk.part = { opened: () => link(f.part, twin) }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the path no longer passes its check (outside-allowed-area)`
+      })
+      expect(await text(twin)).toBe('part')
+      // After the last look at the path: only the open file can tell.
+      await rm(twin)
+      disk.part = { beforeMeasure: () => link(f.part, twin) }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the file has a second name`
+      })
+      expect(await text(twin)).toBe('part')
+    })
+
+    // Windows itself refuses to rename a folder while a file in it is open, so this swap cannot be staged there.
+    it.skipIf(ON_WINDOWS)('a downloads folder swapped for a link after the open gets nothing, even one that leads to the same file', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      const downloads = dirname(f.part)
+      const aside = inAddon(w, 'tools', 'aside')
+      disk.part = {
+        opened: async () => {
+          await rename(downloads, aside)
+          await linkFolder(aside, downloads)
+        }
+      }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the path no longer passes its check (link-escape)`
+      })
+      expect(await text(join(aside, basename(f.part)))).toBe('part')
+    })
+
+    it('a write the disk cuts short fails the op and says how long the part is now, so the next append can go on from there', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      disk.part = { stopAfter: { bytes: 2, code: 'ENOSPC' } }
+      expect(
+        await runAddon(w, [
+          { op: 'mkdir', path: inAddon(w, 'tools', 'made') },
+          { op: 'append', path: f.part, data: bytes('+more'), at: 4 },
+          { op: 'mkdir', path: inAddon(w, 'tools', 'never') }
+        ])
+      ).toEqual({
+        status: 'failed',
+        opsDone: 1,
+        detail: `append ${f.part}: the disk said ENOSPC, and the file is now 6 bytes long`
+      })
+      // Nothing is taken back: the bytes that landed are the start of the data, in place.
+      expect(await text(f.part)).toBe('part+m')
+      expect(await exists(inAddon(w, 'tools', 'never'))).toBe(false)
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('ore'), at: 6 }])).toEqual({ status: 'done' })
+      expect(await text(f.part)).toBe('part+more')
+    })
+
+    it('bytes another writer adds during the append fail the op: done is only said for a part of exactly at + data bytes', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      disk.part = { beforeWrite: () => appendFile(f.part, '??') }
+      expect(await runAddon(w, [{ op: 'append', path: f.part, data: bytes('more'), at: 4 }])).toEqual({
+        status: 'failed',
+        opsDone: 0,
+        detail: `append ${f.part}: the file is now 10 bytes long, not 8: something else wrote to it`
+      })
+    })
+
+    it('never puts the bytes it was given into its answer', async () => {
+      const w = await makeWorld()
+      const f = await install(w)
+      disk.part = { stopAfter: { bytes: 1, code: 'EIO' } }
+      const result = await runAddon(w, [{ op: 'append', path: f.part, data: bytes('SECRET-BYTES'), at: 4 }])
+      expect(result).toMatchObject({ status: 'failed', opsDone: 0 })
+      expect(JSON.stringify(result)).not.toContain('SECRET')
+    })
   })
 })

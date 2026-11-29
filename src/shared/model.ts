@@ -223,8 +223,21 @@ export type ScanResult =
   | { status: 'failed'; why: 'folder-not-found' | 'folder-unreadable' | 'unexpected'; detail: string }
 
 export interface Progress {
-  task: 'scan' | 'backup' | 'fix' | 'share'
-  stage: 'counting' | 'mods' | 'logs' | 'rules' | 'copying' | 'checking' | 'moving' | 'sending' | 'getting'
+  task: 'scan' | 'backup' | 'fix' | 'share' | 'studio3d-addon' | 'studio3d-job' // v0.6.0 adds the two studio3d tasks
+  stage:
+    | 'counting'
+    | 'mods'
+    | 'logs'
+    | 'rules'
+    | 'copying'
+    | 'checking'
+    | 'moving'
+    | 'sending'
+    | 'getting'
+    | 'downloading' // studio3d-addon: done/total in bytes
+    | 'unpacking' // studio3d-addon: done/total in files
+    | 'building' // studio3d-job: done/total in steps
+    | 'packing' // studio3d-job
   done: number
   total: number | null // null while still counting
 }
@@ -606,7 +619,7 @@ export type ClearHoldingResult = { kind: 'done' } | { kind: 'refused'; why: 'not
 export type PlayAnswer =
   | { kind: 'started' }
   | { kind: 'stopped'; why: 'game-updated'; watch: GameVersionWatch }
-  | { kind: 'refused'; why: 'already-running' | 'no-install' | 'error' }
+  | { kind: 'refused'; why: 'already-running' | 'no-install' | 'error' | 'gpu-job-running' } // gpu-job-running: v0.6.0, a 3D GPU job holds the GPU
 
 // ── Asking Tyler for a mod (PR 17, briefs/pr-17.md)
 export interface ModDelivery {
@@ -679,6 +692,7 @@ export interface MakerProject {
 
 export type MakerAskTylerReason =
   | 'needs-3d-or-cas'
+  | 'use-3d-creator' // v0.6.0 (PR 3D-8): furniture or decor, which the 3D Creator makes instead
   | 'monthly-cap-reached'
   | 'per-mod-cap-reached'
   | 'no-key'
@@ -761,8 +775,19 @@ export type Studio3dWarningCode =
   | 'disk-unknown'
   | 'ram-below-mid'
 
+/** Phase 1's recommended item IDs, pinned by the v0.6.0 contract (PR 3D-2). */
+export type Studio3dItemId =
+  | 'portable-blender'
+  | 'portable-blender-core'
+  | 'auto-remesher'
+  | 'mv-adapter'
+  | 'trellis2-q8'
+  | 'trellis2-q4'
+  | 'triposr'
+  | 'modular-studio'
+
 export interface Studio3dRecommendedItem {
-  id: string
+  id: Studio3dItemId
   name: string
   description: string
   sizeLabel: string
@@ -802,3 +827,234 @@ export interface Studio3dPcCheckResult {
 export interface Studio3dPcStatus {
   lastCheck: Studio3dPcCheckResult | null
 }
+
+// ── v0.6.0 3D Furniture & Decor Creator contract (PR 3D-2). Plan: docs/plan/v0.6.0-3d-creator.md
+
+/**
+ * Off until PR 3D-4 turns Picture mode on. While false, every studio3d:* channel after Phase 1 answers a clean
+ * not-ready shape and changes nothing. Shared so main's stubs and the renderer read the same flag.
+ */
+export const STUDIO3D_READY: boolean = false
+
+/** One downloadable unit of the add-on. A Studio3dItemId (what she sees) maps to one or more of these. */
+export type Studio3dComponentId =
+  | 'blender'
+  | 'blender-skills'
+  | 'autoremesher'
+  | 'python'
+  | 'trellis-cpp'
+  | 'trellis2-q8'
+  | 'trellis2-q4'
+  | 'triposr'
+  | 'mv-adapter'
+  | 'cc0-library'
+
+/** One file of a component, as compiled into src/main/studio3d/addon/manifest.ts (PR 3D-5). Values come from docs/research/studio3d-pins.md. */
+export interface Studio3dManifestFile {
+  url: string // https only, allowlisted host; redirects followed by hand to allowlisted hosts
+  mirrorUrl: string | null // a copy on our own GitHub Release, only for MIT, Apache-2.0 or CC0 files; same bytes and hash
+  bytes: number
+  sha256: Sha256
+  archive: 'zip' | 'none'
+  unpackTo: string // relative folder under addons\studio3d\tools\ (or library\ for 'cc0-library')
+  entries: number | null // zip: exact entry count (zip-bomb bound); null for 'none'
+  unpackedBytes: number | null // zip: exact unpacked bytes; null for 'none'
+  treeSha256: Sha256 | null // zip: SHA-256 of the sorted "path\tsize\tsha256\n" list of every unpacked file
+}
+
+export interface Studio3dManifestComponent {
+  id: Studio3dComponentId
+  version: string
+  license: string // SPDX identifier
+  files: Studio3dManifestFile[]
+  peakInstallBytes: number // download + unpacked, the most it holds at once
+  launcher: string | null // relative path of the exe run/launch.ts starts, null when nothing is started directly
+}
+
+export interface Studio3dManifest {
+  format: 1
+  components: Studio3dManifestComponent[]
+  items: Record<Studio3dItemId, Studio3dComponentId[]>
+}
+
+export type Studio3dComponentState =
+  | 'not-installed'
+  | 'downloading'
+  | 'unpacking'
+  | 'checking'
+  | 'installed'
+  | 'needs-update' // an app update changed its pin; the modes that need it stay off until she updates
+  | 'interrupted' // a cut-off install: "Setup didn't finish: Continue / Remove"
+  | 'failed'
+
+export interface Studio3dComponentStatus {
+  id: Studio3dComponentId
+  name: string // plain-English
+  version: string // the pinned version
+  installedVersion: string | null
+  state: Studio3dComponentState
+  downloadBytes: number
+  detail: string | null // plain-English reason for 'failed'
+}
+
+export interface Studio3dAddonStatus {
+  ready: boolean // STUDIO3D_READY and a finished PC check
+  tier: Studio3dTier | null
+  components: Studio3dComponentStatus[]
+  totalDownloadBytes: number // "Install all (X.X GB)", from the compiled manifest
+  freeDiskBytes: number | null
+  enoughDisk: boolean // free >= peak install bytes + 15 GB (2 GB for 'procedural-only')
+  interrupted: boolean
+  busy: boolean // an install or a job is running
+}
+
+export type Studio3dAddonRefusal =
+  | 'not-ready'
+  | 'busy'
+  | 'low-disk'
+  | 'game-running'
+  | 'offline'
+  | 'download-failed'
+  | 'check-failed' // size, SHA-256, entry or tree hash did not match the manifest
+  | 'gate'
+
+export type Studio3dAddonInstallBy = 'install-all' | 'continue' | 'update'
+
+export type Studio3dAddonResult =
+  | { status: 'done'; addon: Studio3dAddonStatus }
+  | { status: 'cancelled'; addon: Studio3dAddonStatus } // that component's partial files were removed
+  | { status: 'nothing-running'; addon: Studio3dAddonStatus }
+  | { status: 'refused'; why: Studio3dAddonRefusal; message: string; addon: Studio3dAddonStatus }
+
+// Projects and creation modes
+export type Studio3dMode = 'picture' | 'describe' | 'photo' | 'modular'
+
+/** In delivery order: 3D-4, then 3D-8, then 3D-10. */
+export type Studio3dArchetype =
+  | 'wall-painting'
+  | 'rug'
+  | 'tabletop-decor'
+  | 'table-plant'
+  | 'floor-plant'
+  | 'side-table'
+  | 'lamp'
+  | 'dining-chair'
+  | 'armchair'
+
+export type Studio3dProjectStatus = 'draft' | 'building' | 'ready' | 'installed' | 'failed'
+
+export interface Studio3dProject {
+  id: string // s3-yyyymmdd-hhmmss-xxxx
+  createdAt: IsoTime
+  updatedAt: IsoTime
+  title: string
+  mode: Studio3dMode
+  archetype: Studio3dArchetype
+  status: Studio3dProjectStatus
+  swatchCount: number
+  swatches: Studio3dSwatch[] // index 0 is the original; PR 3D-9 adds color variants
+  triangles: number | null // LOD0, null until built
+  spentCents: number // Claude cost for this creation, under the $4 per-creation cap
+  installedFolder: string | null // single folder name inside Mods/ (depth 1)
+  installedGroupId: string | null // studio3d:<projectId>
+  lastEntryId: string | null // journal entry id for History / Undo
+  lastError: string | null
+}
+
+export type Vec3 = [number, number, number]
+
+/** One color variant of a creation (PR 3D-9). */
+export interface Studio3dSwatch {
+  index: number
+  name: string
+  colorHex: string // '#rrggbb', the swatch chip in the catalog
+}
+
+/** A recolor request: tint her creation's texture toward this color. */
+export interface Studio3dSwatchSpec {
+  name: string
+  colorHex: string
+}
+
+/** One part placed by the Modular builder (PR 3D-13), from a CC0 kit in addons\studio3d\library\. */
+export interface Studio3dModularPart {
+  partId: string
+  position: Vec3 // metres
+  rotationDeg: number // around the up axis
+  scale: number
+  materialId: string | null
+}
+
+/**
+ * Typed arrays for the Three.js viewer. Main parses the GLB and decodes the pixels; the renderer only builds a
+ * BufferGeometry and a DataTexture. No blob: URLs, no WASM, so RENDERER_CSP does not change.
+ */
+export interface Studio3dPreviewMesh {
+  projectId: string
+  lod: 0 | 1 | 2
+  positions: Float32Array // xyz per vertex
+  normals: Float32Array // xyz per vertex
+  uvs: Float32Array // uv per vertex
+  indices: Uint32Array // three per triangle
+  texture: { width: number; height: number; rgba: Uint8Array } | null // width * height * 4 bytes
+  bounds: { min: Vec3; max: Vec3 } // metres
+}
+
+/** studio3d:pick-image: main's own dialog. Main never returns the path; the renderer re-encodes to PNG (drops EXIF). */
+export type Studio3dPickedImage =
+  | { status: 'picked'; name: string; bytes: Uint8Array }
+  | { status: 'cancelled' }
+  | { status: 'refused'; why: 'not-ready' | 'too-big' | 'not-an-image' }
+
+export interface Studio3dCreateRequest {
+  mode: Studio3dMode
+  archetype: Studio3dArchetype
+  title?: string
+  prompt?: string // 'describe'
+  imagePng?: Uint8Array // 'picture' and 'photo': re-encoded by the renderer
+  projectId?: string // remaking an existing project keeps it under the same per-creation cap
+  swatches?: Studio3dSwatchSpec[] // PR 3D-9: add color variants to an existing project (projectId set)
+  modular?: { kitId: string; parts: Studio3dModularPart[] } // 'modular' (PR 3D-13)
+}
+
+export type Studio3dEligibility =
+  | MakerEligibility
+  | { kind: 'not-ready' }
+  | { kind: 'needs-addon'; components: Studio3dComponentId[] }
+  | { kind: 'sandbox-off' } // Mode B stays off (fail closed) when sandbox-run.exe cannot start (Tyler, 2026-11-28)
+  | { kind: 'game-running' }
+
+export interface Studio3dCreatePreview {
+  id: string // also the job id for studio3d:job-cancel and studio3d:qa-sheet
+  projectId: string
+  text: string // redacted: what will be sent to Claude, or that nothing leaves the PC
+  sendsToClaude: boolean // false for 'picture', 'photo' and 'modular' by default
+  eligibility: Studio3dEligibility
+  estimatedMaxCents: number
+}
+
+export type Studio3dCreateFailure =
+  | 'safety-blocked'
+  | 'invalid-output'
+  | 'does-not-fit' // "this doesn't fit as a dining chair, try Armchair or Decor"
+  | 'sandbox-unavailable'
+  | 'game-running'
+  | 'low-vram'
+  | 'cancelled'
+  | 'cut-off'
+  | 'key-rejected'
+  | 'declined'
+  | 'offline'
+  | 'limit-reached'
+  | 'budget-damaged'
+  | 'error'
+
+export type Studio3dCreateResult =
+  | { status: 'ready'; project: Studio3dProject }
+  // The renderer renders a fixed-size contact sheet from studio3d:preview-mesh and answers with studio3d:qa-sheet.
+  | { status: 'needs-qa'; jobId: string; projectId: string; round: 1 | 2 }
+  | { status: 'ask-tyler'; projectId: string | null; why: MakerAskTylerReason; message: string }
+  | { status: 'failed'; projectId: string | null; why: Studio3dCreateFailure; message: string }
+  | { status: 'not-ready' }
+
+export type Studio3dJobCancel = { status: 'cancelled' } | { status: 'nothing-running' }

@@ -69,6 +69,9 @@ export type WriteOp =
   | { op: 'move'; from: string; to: string } // never overwrites; across drives: copy, check the hash, remove
   | { op: 'write'; path: string; data: string | Uint8Array; mode: 'create' | 'replace' } // temp file, then rename
   | { op: 'remove'; path: string } // a file, or a folder and everything in it
+  // v0.6.0: adds data to the end of one download part file. Only addons\studio3d\downloads\*.part, only for reason
+  // 'addon', and only when `at` equals the file's size, so a download never holds a multi-GB model in memory.
+  | { op: 'append'; path: string; data: Uint8Array; at: number }
 
 export interface WriteRequest {
   reason:
@@ -86,6 +89,7 @@ export interface WriteRequest {
     | 'mod-request' // PR 17: her request file in the Sims Helper Mods folder (gate zone mod-folder)
     | 'mod-install' // PR 17: a delivered mod copied from the Sims Helper Mods folder into holding
     | 'pc-report' // 3D PC checker: one sanitized report file in Sims Helper Mods/pc-reports/
+    | 'addon' // v0.6.0: the only reason that may write below <dataDir>\addons\studio3d\ (gate sub-zone addon)
   folderPath: string | null // the Sims folder the ops touch or read; null for app data and the report only
   ops: WriteOp[]
 }
@@ -237,6 +241,24 @@ export type MakerFailReason =
   | 'cut-off'
   | 'error'
 
+/** v0.6.0: a PNG the app rendered and downscaled itself (a contact sheet), never her original file. */
+export interface MakerImageBlock {
+  type: 'image'
+  mediaType: 'image/png'
+  data: Uint8Array
+  width: number
+  height: number
+}
+
+export interface MakerVisionTurn {
+  role: 'user' | 'assistant'
+  content: (string | MakerImageBlock)[]
+}
+
+export interface MakerVisionMessage extends Omit<MakerMessage, 'messages'> {
+  messages: MakerVisionTurn[]
+}
+
 export type MakerReply =
   | { status: 'text'; text: string; usage: MakerUsage }
   | { status: 'failed'; why: MakerFailReason; usage?: MakerUsage }
@@ -249,6 +271,7 @@ export interface KeyStore {
   send(message: AssistMessage): Promise<AssistReply>
   find(message: AssistFind): Promise<AssistFound> // PR 14: one request with the web search tool; pages: the addresses the search returned
   generate(message: MakerMessage): Promise<MakerReply> // v0.4.0: Mod Maker code generation with token usage and cut-off detection
+  generateVision(message: MakerVisionMessage): Promise<MakerReply> // v0.6.0 (PR 3D-8): one contact-sheet check per round
 }
 
 export interface SafeStorageLike {
@@ -264,6 +287,7 @@ export interface KeyStoreDeps {
   transport?: (apiKey: string, message: AssistMessage) => Promise<AssistReply> // tests only; the default is in key-store.ts
   findTransport?: (apiKey: string, message: AssistFind) => Promise<AssistFound> // tests only, the same way
   makerTransport?: (apiKey: string, message: MakerMessage) => Promise<MakerReply> // tests only, the same way
+  visionTransport?: (apiKey: string, message: MakerVisionMessage) => Promise<MakerReply> // tests only, the same way (PR 3D-8)
 }
 
 export interface ScanDeps {
@@ -331,6 +355,7 @@ export interface AppContext {
   updater: Updater
   share: Share
   pickFolder(): Promise<string | null> // Electron's folder dialog on the app window; null when she cancels
+  pickImage(): Promise<string | null> // v0.6.0: Electron's file dialog for one PNG, JPEG or WebP; null when she cancels
   openWeb(url: string): Promise<'opened' | 'refused'> // only what safeWebLink passes reaches the browser, as its url
   // PR 16: starts the game from <install>\Game\Bin\TS4_x64.exe (Electron shell.openPath). Rejects when it could not,
   // and for any other path: makeOpenGame in services.ts passes only that exe name in that place.
@@ -341,6 +366,8 @@ export interface AppContext {
   // in receive.ts and the gate still decide.
   startupRecovery(): Promise<StartupRecovery>
   busy(): boolean // true while a gate write, a safety or fixes call, or a changing IPC call runs; update:install refuses 'busy' then
+  gpuJobRunning(): boolean // v0.6.0: true while a 3D GPU job or smoke test runs; patchguard:play refuses 'gpu-job-running'
+  holdGpuJob(): () => void // PR 3D-6's job manager holds it for each GPU job; the returned function lets go
   holdBusy?(): () => void // keeps busy() true until the returned function is called; registerIpc holds it for each CHANGING_CHANNELS call
   session: { scan: Scan | null } // the last finished scan
   emit(progress: Progress): void // sends the 'progress' event to the window

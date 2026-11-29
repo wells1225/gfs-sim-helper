@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { appPaths } from './app-paths.ts'
+import { appPaths, studio3dPaths } from './app-paths.ts'
 
 describe('appPaths', () => {
   it('places all app-data paths under <localAppData>/SimsHelper', () => {
@@ -47,5 +47,21 @@ describe('appPaths', () => {
 
     expect(paths.curseForgeInstanceFile).toBeNull()
     expect(paths.oneDriveRoots).toEqual([])
+  })
+
+  it('derives the v0.6.0 3D Creator folders: the add-on under dataDir, the work folder beside it', () => {
+    const localAppData = join('/fake', 'LocalAppData')
+    const dataDir = join(localAppData, 'SimsHelper')
+    const addonDir = join(dataDir, 'addons', 'studio3d')
+    expect(studio3dPaths(appPaths({ localAppData, desktopDir: '/fake/Desktop' }))).toEqual({
+      addonDir,
+      downloadsDir: join(addonDir, 'downloads'),
+      toolsDir: join(addonDir, 'tools'),
+      libraryDir: join(addonDir, 'library'),
+      outboxDir: join(addonDir, 'outbox'),
+      installedFile: join(addonDir, 'installed.json'),
+      projectsDir: join(dataDir, 'studio3d', 'projects'),
+      workDir: join(localAppData, 'SimsHelperWork')
+    })
   })
 })
