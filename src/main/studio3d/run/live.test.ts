@@ -49,7 +49,7 @@ describe.skipIf(!live)('sandbox-run.exe through launch.ts (live, Windows)', () =
 
   it('runs Blender headless inside the sandbox as a job, then cleans up', async () => {
     const sandbox = await launcher()
-    const paths = { toolsDir: dirname(blenderDir!), outboxDir: join(root!, 'outbox'), workDir: join(root!, 'work') }
+    const paths = { toolsDir: dirname(blenderDir!), outboxDir: join(root!, 'outbox'), workDir: join(root!, 'SimsHelperWork') }
     const exePath = join(blenderDir!, 'blender.exe')
     const exeFacts = await readFileFacts(exePath)
     expect(exeFacts?.isFile).toBe(true)

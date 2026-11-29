@@ -49,9 +49,14 @@ namespace SandboxRun
         // The boundary is the same with either flag. See the result note before changing this.
         private const uint ConsoleFlag = Native.DETACHED_PROCESS;
 
-        private static readonly Regex JobIdShape = new Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$");
-        private static readonly Regex PlainEnvValue = new Regex("^[A-Za-z0-9_.,:=-]{0,128}$");
-        private static readonly Regex OwnEnvName = new Regex("^SIMSHELPER_[A-Z0-9_]{1,48}$");
+        // The work root's own name. Run and cleanup both refuse a root with any other name, so the one folder this
+        // program ever deletes (cleanup) or opens for writing (run) is a child of a folder called exactly this.
+        private const string WorkRootName = "SimsHelperWork";
+
+        // End anchors are \z, never $: in .NET, $ also matches just before a final line feed, so "4\n" would pass.
+        private static readonly Regex JobIdShape = new Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}\\z");
+        private static readonly Regex PlainEnvValue = new Regex("^[A-Za-z0-9_.,:=-]{0,128}\\z");
+        private static readonly Regex OwnEnvName = new Regex("^SIMSHELPER_[A-Z0-9_]{1,48}\\z");
 
         // The only names --env may set, besides SIMSHELPER_*. Flags and numbers only: none of them names a folder,
         // a search path or a program, so none can move TEMP or a profile folder or add code to load.
@@ -99,6 +104,10 @@ namespace SandboxRun
                 p = PathRules.SyntaxProblem(spec.InputDir, true);
                 if (p != null) return "input folder " + p;
             }
+
+            // 1b. Where the work folder may be: the same verdict cleanup uses (WorkPlaceProblem).
+            p = WorkPlaceProblem(spec.WorkRoot, spec.JobId);
+            if (p != null) return p;
 
             string tool = PathRules.Clean(spec.ToolDir);
             string exe = spec.ExePath;
@@ -167,6 +176,74 @@ namespace SandboxRun
             }
             if (ArgQuote.Join(exe, spec.Args).Length > MaxCommandLineChars) return "command line is too long";
             return EnvProblem(spec.Env);
+        }
+
+        // ------------------------------------------------------------------------------------------ CheckCleanup
+
+        /// <summary>
+        /// May "cleanup" delete workRoot\jobId? Returns why not, or null. It never throws and changes nothing on
+        /// disk. The rules are the ones a run's work folder has to pass (WorkPlaceProblem), so cleanup can only
+        /// delete a folder that a run could have made. A folder that is not there passes: nothing gets deleted.
+        /// </summary>
+        public static string CheckCleanup(string workRoot, string jobId)
+        {
+            try
+            {
+                return WorkPlaceProblem(workRoot, jobId);
+            }
+            catch (Exception e)
+            {
+                return "the cleanup could not be checked (" + e.GetType().Name + ")";
+            }
+        }
+
+        /// <summary>
+        /// The one verdict on where a job's work folder (workRoot\jobId) may be, for run and for cleanup alike.
+        /// Fail closed: anything that cannot be checked is a refusal (the callers turn an exception into one).
+        /// </summary>
+        private static string WorkPlaceProblem(string workRoot, string jobId)
+        {
+            if (jobId == null || !JobIdShape.IsMatch(jobId)) return "bad job id";
+
+            // 1. Text: a plain absolute path on a fixed local drive, for the root and for root + job id. The second
+            //    check is what refuses a job id that is a device name (NUL, CON, COM1 ...).
+            string p = PathRules.SyntaxProblem(workRoot, true);
+            if (p != null) return "work root " + p;
+            string root = PathRules.Clean(workRoot);
+            string work = root + "\\" + jobId;
+            p = PathRules.SyntaxProblem(work, false);
+            if (p != null) return "work folder " + p;
+
+            // 2. No link on any existing part, from the drive down to the work folder itself, and nothing but
+            //    folders on the way.
+            p = PathRules.LinkProblem(root);
+            if (p != null) return "work root " + p;
+            p = PathRules.LinkProblem(work);
+            if (p != null) return "work folder " + p;
+            if (File.Exists(root)) return "work root is a file";
+            p = PathRules.FinalPathProblem(PathRules.DeepestExisting(root));
+            if (p != null) return "work root " + p;
+            if (Directory.Exists(work))
+            {
+                p = PathRules.FinalPathProblem(work);
+                if (p != null) return "work folder " + p;
+            }
+            else if (File.Exists(work))
+            {
+                return "work folder is a file";
+            }
+
+            // 3. Neither the root nor the work folder is, holds, or (for Windows, Documents, Desktop) sits inside a
+            //    protected folder.
+            p = PathRules.ProtectedProblem(root);
+            if (p != null) return "work root " + p;
+            p = PathRules.ProtectedProblem(work);
+            if (p != null) return "work folder " + p;
+
+            // 4. The root is a folder called SimsHelperWork, letter for letter.
+            string name = root.Substring(root.LastIndexOf('\\') + 1);
+            if (!string.Equals(name, WorkRootName, StringComparison.Ordinal)) return "work root is not a folder named " + WorkRootName;
+            return null;
         }
 
         /// <summary>--env may set a short list of flags and SIMSHELPER_* values, and nothing the launcher sets itself.</summary>
@@ -530,7 +607,9 @@ namespace SandboxRun
             StringBuilder sb = new StringBuilder();
             foreach (KeyValuePair<string, string> kv in env)
             {
-                if (kv.Key.IndexOf('=') >= 0 || kv.Key.IndexOf('\0') >= 0 || kv.Value.IndexOf('\0') >= 0)
+                // Check refused these already. Checked again where the block is built: no empty name, no '=' in a
+                // name, and no control character (NUL and line feed included) anywhere.
+                if (kv.Key.Length == 0 || kv.Key.IndexOf('=') >= 0 || HasControlChar(kv.Key) || HasControlChar(kv.Value))
                     throw new InvalidOperationException("bad environment entry");
                 sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
             }
@@ -539,6 +618,15 @@ namespace SandboxRun
             IntPtr mem = Marshal.AllocHGlobal(chars.Length * 2);
             Marshal.Copy(chars, 0, mem, chars.Length);
             return mem;
+        }
+
+        private static bool HasControlChar(string s)
+        {
+            foreach (char c in s)
+            {
+                if (c < 0x20 || c == 0x7f) return true;
+            }
+            return false;
         }
 
         /// <summary>"Step: Win32 error", read straight after the failed call.</summary>
@@ -707,7 +795,8 @@ namespace SandboxRun
     {
         public const int MaxPathChars = 200;
         private static readonly Regex DriveStart = new Regex("^[A-Za-z]:\\\\");
-        private static readonly Regex DeviceName = new Regex("^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\\$|CONOUT\\$)(\\..*)?$", RegexOptions.IgnoreCase);
+        private static readonly Regex DeviceName = new Regex("^(CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\\$|CONOUT\\$)(\\..*)?\\z",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         /// <summary>The path without one trailing backslash.</summary>
         public static string Clean(string p)

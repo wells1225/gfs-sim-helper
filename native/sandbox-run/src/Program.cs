@@ -67,7 +67,7 @@ namespace SandboxRun
         public const string Version = "0.6.0-k2";
         public const long DefaultMemoryBytes = 8L * 1024 * 1024 * 1024;
         public const int DefaultTimeSeconds = 600;
-        private static readonly Regex JobIdShape = new Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$");
+        private static readonly Regex JobIdShape = new Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}\\z");
 
         public static int Main(string[] argv)
         {
@@ -176,33 +176,46 @@ namespace SandboxRun
 
         private static string Cleanup(string[] argv)
         {
+            if (argv.Length != 5) return new Json().Str("status", "refused").Str("detail", "bad cleanup arguments").ToString();
             string job = null, root = null;
             for (int i = 1; i + 1 < argv.Length; i += 2)
             {
-                if (argv[i] == "--job") job = argv[i + 1];
-                else if (argv[i] == "--work-root") root = argv[i + 1];
+                if (argv[i] == "--job" && job == null) job = argv[i + 1];
+                else if (argv[i] == "--work-root" && root == null) root = argv[i + 1];
+                else return new Json().Str("status", "refused").Str("detail", "bad cleanup arguments").ToString();
             }
-            if (job == null || !JobIdShape.IsMatch(job) || root == null || !Path.IsPathRooted(root) || root.Contains(".."))
+            if (job == null || !JobIdShape.IsMatch(job) || root == null)
                 return new Json().Str("status", "refused").Str("detail", "bad cleanup arguments").ToString();
-            string dir = Path.Combine(Path.GetFullPath(root), job);
+            // Whether this folder may be deleted at all is the security block's verdict (Security.cs).
+            string refusal = Sandbox.CheckCleanup(root, job);
+            if (refusal != null) return new Json().Str("status", "refused").Str("detail", refusal).ToString();
+            string dir = Path.Combine(root, job);
             if (!Directory.Exists(dir)) return new Json().Str("status", "ok").Str("detail", "nothing there").ToString();
-            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                return new Json().Str("status", "refused").Str("detail", "work folder is a link").ToString();
             DeleteTree(dir);
             return new Json().Str("status", "ok").ToString();
         }
 
-        /// <summary>Deletes a folder without following links inside it: a link is removed, never what it points at.</summary>
+        /// <summary>
+        /// Deletes a folder without following links inside it: a link (to a folder or a file) is removed itself,
+        /// never what it points at, and read-only marks the tool left are cleared only on plain entries.
+        /// </summary>
         private static void DeleteTree(string dir)
         {
             foreach (string sub in Directory.GetDirectories(dir))
             {
-                if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) Directory.Delete(sub, false);
-                else DeleteTree(sub);
+                FileAttributes a = File.GetAttributes(sub);
+                if ((a & FileAttributes.ReparsePoint) != 0)
+                {
+                    Directory.Delete(sub, false);
+                    continue;
+                }
+                if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(sub, a & ~FileAttributes.ReadOnly);
+                DeleteTree(sub);
             }
             foreach (string f in Directory.GetFiles(dir))
             {
-                File.SetAttributes(f, FileAttributes.Normal);
+                FileAttributes a = File.GetAttributes(f);
+                if ((a & FileAttributes.ReparsePoint) == 0 && (a & FileAttributes.ReadOnly) != 0) File.SetAttributes(f, FileAttributes.Normal);
                 File.Delete(f);
             }
             Directory.Delete(dir, false);

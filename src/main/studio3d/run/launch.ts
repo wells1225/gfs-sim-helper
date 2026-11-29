@@ -23,8 +23,9 @@ export const sandboxLauncher: SandboxLauncher = {
           encoding: 'utf8'
         },
         (error, stdout) => {
+          // Any exit code but 0 means the launcher itself broke (Program.cs), whatever it printed.
           if (options.signal.aborted) resolve({ status: 'stopped' })
-          else if (error !== null && stdout === '') resolve({ status: 'broke', detail: error.message })
+          else if (error !== null) resolve({ status: 'broke', detail: error.message })
           else resolve({ status: 'answered', stdout })
         }
       )

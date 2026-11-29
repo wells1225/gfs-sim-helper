@@ -32,7 +32,8 @@ $Root = (Resolve-Path $Root).Path
 $tools = Join-Path $Root 'tools'
 $blenderTool = Join-Path $tools 'blender'
 $inputDir = Join-Path $Root 'outbox\k2'
-$workRoot = Join-Path $Root 'work'
+# The launcher only uses a work root named SimsHelperWork, as the app does (app-paths.ts).
+$workRoot = Join-Path $Root 'SimsHelperWork'
 $controlOut = Join-Path $Root 'control-out'
 foreach ($d in @($tools, $inputDir, $workRoot, $controlOut)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 if (-not (Test-Path $blenderTool)) { Copy-Item -Recurse -Path $BlenderDir -Destination $blenderTool }
@@ -55,6 +56,18 @@ $refused = Launch @('run', '--job', 'k2-refuse', '--tool-dir', $blenderTool, '--
   '--work-root', $workRoot, '--', '/c', 'exit 0')
 if ($refused.status -eq 'refused') { Pass "exe outside tool folder refused ($($refused.detail))" }
 else { Fail "exe outside tool folder was not refused: $($refused | ConvertTo-Json -Compress)" }
+
+# 2b. cleanup refuses a work root that is not ours (a job name that does not exist, so nothing is at risk).
+$probeJob = 'k2-nope-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$cleanRefused = Launch @('cleanup', '--job', $probeJob, '--work-root', $documents)
+if ($cleanRefused.status -eq 'refused') { Pass "cleanup refuses Documents as a work root ($($cleanRefused.detail))" }
+else { Fail "cleanup did not refuse Documents as a work root: $($cleanRefused | ConvertTo-Json -Compress)" }
+
+# 2c. run refuses a work root with any other name.
+$otherRoot = Join-Path $Root 'work'
+$badRoot = Launch @('run', '--job', 'k2-badroot', '--tool-dir', $blenderTool, '--exe', $blenderExe, '--work-root', $otherRoot, '--', '--version')
+if ($badRoot.status -eq 'refused') { Pass "work root not named SimsHelperWork refused ($($badRoot.detail))" }
+else { Fail "work root not named SimsHelperWork was not refused: $($badRoot | ConvertTo-Json -Compress)" }
 
 # A loopback listener that counts connections.
 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)

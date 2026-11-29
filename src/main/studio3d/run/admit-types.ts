@@ -2,9 +2,10 @@
 import type { GameRunState, Sha256 } from '../../../shared/model.ts'
 import type { VramReport } from './protocol.ts'
 
-// blender: geometry on the CPU (Blender needs no GPU in the sandbox). gpu-tool: a pinned local AI binary on her
-// GPU. smoke-test: the post-install check of a tool. Plan section 2.4: GPU tools and smoke tests start only when
-// the game is not running and enough video memory is free.
+// blender: geometry on the CPU (Blender needs no GPU in the sandbox), including Blender's own post-install smoke
+// test. gpu-tool: a pinned local AI binary on her GPU. smoke-test: the post-install check of a GPU tool. Plan
+// section 2.4: GPU tools and their smoke tests start only when the game is not running and enough video memory is
+// free, so a Blender-only PC never needs a GPU reading.
 export type JobKind = 'blender' | 'gpu-tool' | 'smoke-test'
 
 /** One file whose bytes were pinned (the add-on manifest for tools, the app itself for our harness). */

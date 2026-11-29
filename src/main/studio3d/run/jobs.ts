@@ -8,7 +8,7 @@ import type { Gate } from '../../ports.ts'
 import type { AdmitDenial, AdmitRequest, AdmitVerdict, JobKind, PinnedFile } from './admit-types.ts'
 import { watchGame, type GuardTimers } from './guard.ts'
 import { clearOutbox, outboxFolder, writeOutbox, type OutboxFile } from './outbox.ts'
-import { cleanupArgs, parseRunAnswer, runArgs, type SandboxLauncher, type SandboxProfile } from './protocol.ts'
+import { cleanupArgs, parseRunAnswer, runArgs, type LaunchAnswer, type SandboxLauncher, type SandboxProfile } from './protocol.ts'
 
 export interface JobHarnessFile {
   name: string // the outbox file name it was written under
@@ -78,22 +78,34 @@ export const JOB_MESSAGES = {
 const LAUNCHER_GRACE_MS = 30_000
 const CLEANUP_TIMEOUT_MS = 60_000
 
+// The boundary each profile must report; anything else (a stub build says 'none') fails closed.
+const BOUNDARY: Record<SandboxProfile, string> = { appcontainer: 'appcontainer+job', restricted: 'restricted+job' }
+
 function usesGpu(kind: JobKind): boolean {
   return kind === 'gpu-tool' || kind === 'smoke-test'
 }
 
 export function createJobManager(deps: JobDeps): JobManager {
-  let current: { controller: AbortController; stopWhy: 'game-started' | 'cancelled' | null } | null = null
+  type Job = { controller: AbortController; stopWhy: 'game-started' | 'cancelled' | null }
+  let current: Job | null = null
 
-  async function runJob(request: JobRequest, job: NonNullable<typeof current>, jobId: string): Promise<JobOutcome> {
+  function stopped(job: Job, jobId: string): JobOutcome {
+    const why = job.stopWhy ?? 'cancelled'
+    return { status: 'stopped', why, jobId, message: JOB_MESSAGES[why] }
+  }
+
+  async function runJob(request: JobRequest, job: Job, jobId: string): Promise<JobOutcome> {
     const inputDir = outboxFolder(deps.paths.outboxDir, jobId)
     const workDir = join(deps.paths.workDir, jobId)
     const written = await writeOutbox(deps.gate, deps.paths.outboxDir, jobId, request.inputs)
-    if (written.status !== 'done') {
+    if (written.status !== 'done' && job.stopWhy === null) {
       if (written.status === 'failed') await clearOutbox(deps.gate, deps.paths.outboxDir, jobId).catch(() => undefined)
       return { status: 'refused', why: 'outbox-failed', message: JOB_MESSAGES['outbox-failed'] }
     }
+    let launched = false
+    let outcome: JobOutcome | null = null
     try {
+      if (job.stopWhy !== null) return (outcome = stopped(job, jobId))
       const args = request.args({ inputDir, workDir })
       const verdict = await deps.admit({
         kind: request.kind,
@@ -104,7 +116,8 @@ export function createJobManager(deps: JobDeps): JobManager {
         args,
         vramBytesNeeded: request.vramBytesNeeded
       })
-      if (verdict.verdict !== 'allow') return { status: 'refused', why: verdict.why, message: JOB_MESSAGES[verdict.why] }
+      if (job.stopWhy !== null) return (outcome = stopped(job, jobId))
+      if (verdict.verdict !== 'allow') return (outcome = { status: 'refused', why: verdict.why, message: JOB_MESSAGES[verdict.why] })
 
       const stopWatching = usesGpu(request.kind)
         ? watchGame(
@@ -129,39 +142,69 @@ export function createJobManager(deps: JobDeps): JobManager {
           env: request.env ?? {},
           args
         })
+        launched = true
         const answer = await deps.launcher.start(launchArgs, {
           signal: job.controller.signal,
           timeoutMs: request.timeSec * 1000 + LAUNCHER_GRACE_MS
         })
-        if (job.stopWhy !== null) return { status: 'stopped', why: job.stopWhy, jobId, message: JOB_MESSAGES[job.stopWhy] }
-        if (answer.status !== 'answered') {
-          const detail = answer.status === 'broke' ? answer.detail : 'stopped'
-          return { status: 'failed', why: 'launcher', jobId, detail, message: JOB_MESSAGES.launcher }
-        }
-        const outcome = parseRunAnswer(answer.stdout)
-        switch (outcome.status) {
-          case 'exited':
-            return { status: 'done', jobId, exitCode: outcome.exitCode, workDir }
-          case 'timeout':
-          case 'memory':
-            return { status: 'failed', why: outcome.status, jobId, detail: outcome.boundary, message: JOB_MESSAGES[outcome.status] }
-          case 'refused':
-            return { status: 'failed', why: 'sandbox-refused', jobId, detail: outcome.detail, message: JOB_MESSAGES['sandbox-refused'] }
-          case 'failed':
-            return { status: 'failed', why: 'launcher', jobId, detail: outcome.detail, message: JOB_MESSAGES.launcher }
-        }
+        outcome = readAnswer(answer, job, jobId, workDir, request.profile)
+        return outcome
       } finally {
         stopWatching()
       }
     } finally {
       await clearOutbox(deps.gate, deps.paths.outboxDir, jobId).catch(() => undefined)
+      // Every job shares one sandbox identity, so a work folder a job leaves behind would stay writable by the next
+      // one. Only a done job keeps its folder, for the caller to read and then clean up.
+      if (launched && outcome?.status !== 'done') await cleanupWork(jobId).catch(() => false)
+    }
+  }
+
+  function readAnswer(answer: LaunchAnswer, job: Job, jobId: string, workDir: string, profile: SandboxProfile): JobOutcome {
+    if (job.stopWhy !== null) return stopped(job, jobId)
+    if (answer.status !== 'answered') {
+      const detail = answer.status === 'broke' ? answer.detail : 'stopped'
+      return { status: 'failed', why: 'launcher', jobId, detail, message: JOB_MESSAGES.launcher }
+    }
+    const outcome = parseRunAnswer(answer.stdout)
+    switch (outcome.status) {
+      case 'exited':
+        if (outcome.boundary !== BOUNDARY[profile]) {
+          return { status: 'failed', why: 'launcher', jobId, detail: `boundary ${outcome.boundary}`, message: JOB_MESSAGES.launcher }
+        }
+        return { status: 'done', jobId, exitCode: outcome.exitCode, workDir }
+      case 'timeout':
+      case 'memory':
+        return { status: 'failed', why: outcome.status, jobId, detail: outcome.boundary, message: JOB_MESSAGES[outcome.status] }
+      case 'refused':
+        return { status: 'failed', why: 'sandbox-refused', jobId, detail: outcome.detail, message: JOB_MESSAGES['sandbox-refused'] }
+      case 'failed':
+        return { status: 'failed', why: 'launcher', jobId, detail: outcome.detail, message: JOB_MESSAGES.launcher }
+    }
+  }
+
+  async function cleanupWork(jobId: string): Promise<boolean> {
+    const answer = await deps.launcher.start(cleanupArgs(jobId, deps.paths.workDir), {
+      signal: new AbortController().signal,
+      timeoutMs: CLEANUP_TIMEOUT_MS
+    })
+    if (answer.status !== 'answered') return false
+    try {
+      const line: unknown = JSON.parse(answer.stdout.trim())
+      return typeof line === 'object' && line !== null && (line as { status?: unknown }).status === 'ok'
+    } catch {
+      return false
     }
   }
 
   return {
     async start(request) {
       if (current !== null) return { status: 'refused', why: 'busy', message: JOB_MESSAGES.busy }
-      const job = { controller: new AbortController(), stopWhy: null as 'game-started' | 'cancelled' | null }
+      const inputNames = new Set(request.inputs.map((file) => file.name))
+      if (!request.harness.every((file) => inputNames.has(file.name))) {
+        return { status: 'refused', why: 'harness-changed', message: JOB_MESSAGES['harness-changed'] }
+      }
+      const job: Job = { controller: new AbortController(), stopWhy: null }
       current = job
       const letGo = usesGpu(request.kind) ? deps.holdGpuJob() : () => undefined
       try {
@@ -180,18 +223,8 @@ export function createJobManager(deps: JobDeps): JobManager {
     running() {
       return current !== null
     },
-    async cleanup(jobId) {
-      const answer = await deps.launcher.start(cleanupArgs(jobId, deps.paths.workDir), {
-        signal: new AbortController().signal,
-        timeoutMs: CLEANUP_TIMEOUT_MS
-      })
-      if (answer.status !== 'answered') return false
-      try {
-        const line: unknown = JSON.parse(answer.stdout.trim())
-        return typeof line === 'object' && line !== null && (line as { status?: unknown }).status === 'ok'
-      } catch {
-        return false
-      }
+    cleanup(jobId) {
+      return cleanupWork(jobId)
     }
   }
 }

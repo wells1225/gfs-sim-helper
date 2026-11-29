@@ -25,6 +25,7 @@ function world(options: {
   gate?: (r: WriteRequest) => GateResult
   game?: () => Promise<GameRunState>
   launch?: 'wait' | LaunchAnswer
+  beforeAdmit?: () => void
 } = {}): World {
   const gateRequests: WriteRequest[] = []
   const launches: World['launches'] = []
@@ -83,6 +84,7 @@ function world(options: {
       },
       launcher,
       admit: async (request) => {
+        options.beforeAdmit?.()
         admitted.push(request)
         return options.verdict ?? { verdict: 'allow' }
       },
@@ -205,6 +207,66 @@ describe('job manager', () => {
     const w = world({ launch: answer })
     const outcome = await createJobManager(w.deps).start(request())
     expect(outcome).toMatchObject({ status: 'failed', why, message: JOB_MESSAGES[why as keyof typeof JOB_MESSAGES] })
+  })
+
+  it('removes the work folder after a stopped job, so no later job can use its grant', async () => {
+    const w = world({ launch: 'wait' })
+    const manager = createJobManager(w.deps)
+    const job = manager.start(request())
+    await vi.waitFor(() => expect(w.launches.length).toBe(1))
+    manager.cancel()
+    expect((await job).status).toBe('stopped')
+    expect(w.launches.map((l) => l.args[0])).toEqual(['run', 'cleanup'])
+  })
+
+  it.each<LaunchAnswer>([
+    { status: 'answered', stdout: '{"status":"timeout","boundary":"appcontainer+job"}' },
+    { status: 'broke', detail: 'killed' }
+  ])('removes the work folder after a failed job (%j)', async (answer) => {
+    const w = world({ launch: answer })
+    expect((await createJobManager(w.deps).start(request())).status).toBe('failed')
+    expect(w.launches.map((l) => l.args[0])).toEqual(['run', 'cleanup'])
+  })
+
+  it('keeps the work folder after a done job, for the caller to read', async () => {
+    const w = world()
+    expect((await createJobManager(w.deps).start(request())).status).toBe('done')
+    expect(w.launches.map((l) => l.args[0])).toEqual(['run'])
+  })
+
+  it.each(['none', 'restricted+job', ''])('fails closed when the launcher says the boundary was %j', async (boundary) => {
+    const w = world({ launch: { status: 'answered', stdout: JSON.stringify({ status: 'exited', boundary, exitCode: 0 }) } })
+    expect(await createJobManager(w.deps).start(request())).toMatchObject({ status: 'failed', why: 'launcher' })
+  })
+
+  it('honours a cancel that comes while admit is still checking, and never starts', async () => {
+    let manager: ReturnType<typeof createJobManager> | null = null
+    const w = world({ beforeAdmit: () => manager!.cancel(), verdict: { verdict: 'deny', why: 'vram-low' } })
+    manager = createJobManager(w.deps)
+    expect(await manager.start(request())).toEqual({ status: 'stopped', why: 'cancelled', jobId: JOB, message: JOB_MESSAGES.cancelled })
+    expect(w.launches).toEqual([])
+  })
+
+  it('honours a cancel that comes while the outbox is written', async () => {
+    let manager: ReturnType<typeof createJobManager> | null = null
+    const w = world({
+      gate: (r) => {
+        if (r.ops[0]!.op === 'mkdir') manager!.cancel()
+        return { status: 'done' }
+      }
+    })
+    manager = createJobManager(w.deps)
+    expect((await manager.start(request())).status).toBe('stopped')
+    expect(w.admitted).toEqual([])
+    expect(w.launches).toEqual([])
+    expect(w.gateRequests.at(-1)!.ops[0]!.op).toBe('remove')
+  })
+
+  it('refuses a harness file that is not one of the inputs', async () => {
+    const w = world()
+    const odd = { ...request(), harness: [{ name: '..\\x.py', bytes: 1, sha256: 'b'.repeat(64) }] }
+    expect(await createJobManager(w.deps).start(odd)).toMatchObject({ status: 'refused', why: 'harness-changed' })
+    expect(w.gateRequests).toEqual([])
   })
 
   it('cleanup asks the launcher to remove the work folder', async () => {
