@@ -1,4 +1,5 @@
-// The game guard during a job (v0.6.0-3d-creator.md, section 2.4): asks every 5 seconds whether the game runs, and
+// The game guard during a job (v0.6.0-3d-creator.md, section 2.4): asks at once and then every 5 seconds whether the
+// game runs, and
 // stops the job the first time the answer is anything but 'not-running'. Before the start, admit.ts decides.
 import type { GameRunState } from '../../../shared/model.ts'
 
@@ -24,7 +25,8 @@ export function watchGame(
 ): () => void {
   let done = false
   let asking = false
-  const stopTimer = timers.every(ms, () => {
+  let stopTimer: () => void = () => undefined
+  const ask = () => {
     if (done || asking) return
     asking = true
     gameState()
@@ -36,7 +38,9 @@ export function watchGame(
         stopTimer()
         onGameSeen(state)
       })
-  })
+  }
+  stopTimer = timers.every(ms, ask)
+  ask() // once at once: admit's reading is already a moment old when the job starts
   return () => {
     done = true
     stopTimer()

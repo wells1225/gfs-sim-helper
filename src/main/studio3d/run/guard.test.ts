@@ -25,12 +25,16 @@ function manualTimers(): GuardTimers & { tick(): Promise<void>; ms: number[]; li
 }
 
 describe('watchGame', () => {
-  it('polls every 5 seconds and stays quiet while the game is not running', async () => {
+  it('asks at once, then every 5 seconds, and stays quiet while the game is not running', async () => {
     const timers = manualTimers()
     const seen = vi.fn()
-    watchGame(async () => 'not-running', seen, timers)
+    const ask = vi.fn(async (): Promise<GameRunState> => 'not-running')
+    watchGame(ask, seen, timers)
+    expect(ask).toHaveBeenCalledTimes(1)
+    await new Promise((r) => setTimeout(r, 0))
     await timers.tick()
     await timers.tick()
+    expect(ask).toHaveBeenCalledTimes(3)
     expect(timers.ms).toEqual([GAME_POLL_MS])
     expect(GAME_POLL_MS).toBe(5000)
     expect(seen).not.toHaveBeenCalled()
@@ -54,12 +58,20 @@ describe('watchGame', () => {
     expect(timers.live).toBe(0)
   })
 
+  it('stops at once when the game is already running as the job starts', async () => {
+    const timers = manualTimers()
+    const seen = vi.fn()
+    watchGame(async () => 'running', seen, timers)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(seen).toHaveBeenCalledWith('running')
+    expect(timers.live).toBe(0)
+  })
+
   it('says nothing after it was stopped, even for an answer already on its way', async () => {
     const timers = manualTimers()
     const seen = vi.fn()
     let answer: (s: GameRunState) => void = () => undefined
     const stop = watchGame(() => new Promise<GameRunState>((r) => (answer = r)), seen, timers)
-    await timers.tick()
     stop()
     answer('running')
     await new Promise((r) => setTimeout(r, 0))

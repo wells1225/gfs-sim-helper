@@ -78,12 +78,38 @@ jobs:
         shell: pwsh
         run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:LOCALAPPDATA 'SimsHelperK2')
 
-      - name: Upload K2 summary
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # launch.ts -> sandbox-run.exe -> Blender, through the job manager and the real admit.ts.
+      - name: Runner tests, live against the real launcher
+        shell: pwsh
+        env:
+          SANDBOX_RUN_LIVE_DIR: ${{ github.workspace }}\native\sandbox-run\bin
+          SANDBOX_RUN_LIVE_ROOT: ${{ runner.temp }}\live
+        run: npx vitest run src/main/studio3d/run
+
+      - name: Collect K2 summaries
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'k2-summaries'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $a = Join-Path $env:RUNNER_TEMP 'k2\k2-summary.json'
+          $b = Join-Path $env:LOCALAPPDATA 'SimsHelperK2\k2-summary.json'
+          if (Test-Path $a) { Copy-Item $a (Join-Path $out 'k2-runner-temp.json') }
+          if (Test-Path $b) { Copy-Item $b (Join-Path $out 'k2-localappdata.json') }
+
+      - name: Upload K2 summaries
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: k2-summary
-          path: |
-            ${{ runner.temp }}/k2/k2-summary.json
-            ~/AppData/Local/SimsHelperK2/k2-summary.json
+          path: ${{ runner.temp }}/k2-summaries/
           if-no-files-found: warn
