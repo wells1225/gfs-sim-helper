@@ -1,0 +1,115 @@
+name: Studio3D sandbox (K2)
+
+# Spike K2 and the 3D-6 runner: builds sandbox-run.exe with .NET Framework 4.8's csc, then runs pinned portable
+# Blender headless inside it and checks the three negative tests (Documents write, socket, cmd.exe).
+on:
+  pull_request:
+    paths:
+      - 'native/sandbox-run/**'
+      - 'src/main/studio3d/run/**'
+      - '.github/workflows/studio3d-sandbox.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/sandbox-run/**'
+      - 'src/main/studio3d/run/**'
+      - '.github/workflows/studio3d-sandbox.yml'
+
+permissions:
+  contents: read
+
+env:
+  # docs/research/studio3d-pins.md, section 1
+  BLENDER_URL: https://download.blender.org/release/Blender5.2/blender-5.2.5-windows-x64.zip
+  BLENDER_SHA256: 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
+  BLENDER_BYTES: '405726688'
+
+jobs:
+  k2:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build sandbox-run.exe
+        shell: pwsh
+        run: ./native/sandbox-run/build.ps1
+
+      - name: Cache portable Blender
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blender-zip
+          key: blender-5.2.5-windows-x64-${{ env.BLENDER_SHA256 }}
+
+      - name: Download portable Blender
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'blender-zip'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          curl.exe -fsSL --retry 3 -o (Join-Path $dir 'blender.zip') $env:BLENDER_URL
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $LASTEXITCODE" }
+
+      - name: Check and unpack portable Blender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'blender-zip\blender.zip'
+          $bytes = (Get-Item $zip).Length
+          if ("$bytes" -ne $env:BLENDER_BYTES) { throw "Blender zip is $bytes bytes, pin says $env:BLENDER_BYTES" }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:BLENDER_SHA256) { throw "Blender zip SHA-256 $hash does not match the pin" }
+          $out = Join-Path $env:RUNNER_TEMP 'blender'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          tar.exe -xf $zip -C $out
+          if ($LASTEXITCODE -ne 0) { throw "unpack failed: $LASTEXITCODE" }
+          "BLENDER_DIR=$(Join-Path $out 'blender-5.2.5-windows-x64')" >> $env:GITHUB_ENV
+
+      - name: K2 - Blender inside the sandbox, three negative tests
+        shell: pwsh
+        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:RUNNER_TEMP 'k2')
+
+      # The app's tools and work folders live under %LOCALAPPDATA%, where the launcher's path rules are strictest.
+      - name: K2 again, under LOCALAPPDATA like the app's own folders
+        shell: pwsh
+        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:LOCALAPPDATA 'SimsHelperK2')
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # launch.ts -> sandbox-run.exe -> Blender, through the job manager and the real admit.ts.
+      - name: Runner tests, live against the real launcher
+        shell: pwsh
+        env:
+          SANDBOX_RUN_LIVE_DIR: ${{ github.workspace }}\native\sandbox-run\bin
+          SANDBOX_RUN_LIVE_ROOT: ${{ runner.temp }}\live
+        run: npx vitest run src/main/studio3d/run
+
+      - name: Collect K2 summaries
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'k2-summaries'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $a = Join-Path $env:RUNNER_TEMP 'k2\k2-summary.json'
+          $b = Join-Path $env:LOCALAPPDATA 'SimsHelperK2\k2-summary.json'
+          if (Test-Path $a) { Copy-Item $a (Join-Path $out 'k2-runner-temp.json') }
+          if (Test-Path $b) { Copy-Item $b (Join-Path $out 'k2-localappdata.json') }
+
+      - name: Upload K2 summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k2-summary
+          path: ${{ runner.temp }}/k2-summaries/
+          if-no-files-found: warn
