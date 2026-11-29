@@ -479,6 +479,65 @@ describe('add-on installer: review round 1', () => {
     expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(true)
   })
 
+  it('running out of space between tools keeps the tool that already finished', async () => {
+    const w = await world('tight-local')
+    let asked = 0
+    const { installer: it_ } = installer(w, { freeDiskBytes: async () => (++asked === 1 ? 100e9 : 1e9) })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'low-disk' })
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+  })
+
+  it('a Cancel that lands just as a tool finishes keeps that tool', async () => {
+    const w = await world('tight-local')
+    let cancelOnce = true
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        const result = await w.gate.run(request)
+        if (cancelOnce && request.ops.some((op) => op.op === 'write' && op.path === w.paths.installedFile)) {
+          cancelOnce = false
+          stop()
+        }
+        return result
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate })
+    stop = () => void it_.cancel()
+    expect((await it_.install('install-all')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+  })
+
+  it('a Cancel before an update starts keeps the old version working', async () => {
+    const w = await world('procedural-only')
+    expect((await installer(w).installer.install('install-all')).status).toBe('done')
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        // The update's marker is written: stop before the old version is touched.
+        if (request.ops.some((op) => op.op === 'write' && op.path.endsWith(MARKER_NAME))) stop()
+        return w.gate.run(request)
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate }, { manifest: manifest({ blender: '1.1' }) })
+    stop = () => void it_.cancel()
+    expect((await it_.install('update')).status).toBe('cancelled')
+    expect((await installed(w)).blender?.version).toBe('1.0')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+  })
+
+  it('one model file that fails its check keeps the other model files already downloaded', async () => {
+    const w = await world('mid-local')
+    const wrong = Buffer.from(WEIGHTS[2]!)
+    wrong[0] = wrong[0]! ^ 0xff
+    const bad = site((url) => (url === WEIGHT_URLS[2] ? Promise.resolve(new Response(wrong, { status: 200 })) : null))
+    expect(await installer(w, { get: bad.get }).installer.install('install-all')).toMatchObject({ status: 'refused', why: 'check-failed' })
+    const { get, asked } = site()
+    expect((await installer(w, { get }).installer.install('continue')).status).toBe('done')
+    expect(asked).toEqual([WEIGHT_URLS[2]])
+  })
+
   it('keeps the reason a tool did not finish even when it also needs a newer driver', async () => {
     const w = await world('high-local')
     const offline = site((url) => (url === URLS.driver ? Promise.reject(new TypeError('offline')) : null))

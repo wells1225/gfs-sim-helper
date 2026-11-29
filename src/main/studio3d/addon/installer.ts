@@ -315,7 +315,11 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
         file,
         downloaded.part
       )
-      if (unpacked.status !== 'done') throw new Stop(unpacked.why, unpacked.detail)
+      if (unpacked.status !== 'done') {
+        // The zip matched its SHA-256 but not its contents: it is no use for a retry.
+        if (unpacked.why === 'check-failed') await removePart(deps.gate, downloaded.part)
+        throw new Stop(unpacked.why, unpacked.detail)
+      }
       await gateOk(removePart(deps.gate, downloaded.part))
       records.push(...unpacked.records)
     }
@@ -332,10 +336,13 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     await gateOk(writeInstalled(deps.gate, deps.paths, after))
   }
 
-  /** Takes away what a stopped tool left half-done: its tools\ folders and unpack parts, and its downloads too after a failed check. */
+  /**
+   * Takes away what a stopped tool left half-done: its tools\ folders and unpack parts, and after a Cancel its
+   * downloads too. A tool installed.json still lists is never touched: its files are the ones that work.
+   */
   async function tidy(component: AddonManifestComponent, why: Studio3dAddonRefusal | 'cancelled'): Promise<boolean> {
-    const keepDownloads = why !== 'cancelled' && why !== 'check-failed'
-    const files = await removeComponentFiles(deps.gate, deps.paths, component, keepDownloads)
+    if ((await readInstalled(deps.paths)).components[component.id] !== undefined) return true
+    const files = await removeComponentFiles(deps.gate, deps.paths, component, why !== 'cancelled')
     const parts = await removeUnpackParts(deps.gate, deps.paths, component)
     return files.status === 'done' && parts.status === 'done'
   }
@@ -367,6 +374,7 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
         current.componentId = component.id
         failed.delete(component.id)
         await installOne(component, marker, current)
+        at = null // finished and recorded: nothing after this may take it away
       }
       current.componentId = null
       if ((await clearMarker(deps.gate, deps.paths)).status !== 'done') return { status: 'refused', why: 'gate' }
