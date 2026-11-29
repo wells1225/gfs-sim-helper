@@ -2251,6 +2251,7 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
       archetype: 'wall-painting',
       status: 'ready',
       swatchCount: 1,
+      swatches: [{ index: 0, name: 'Original', colorHex: '#c08040' }],
       triangles: 12,
       spentCents: 0,
       installedFolder: null,
@@ -2265,6 +2266,7 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
       files: [
         {
           url: 'https://example.invalid/blender.zip',
+          mirrorUrl: null,
           bytes: 1,
           sha256: '0'.repeat(64),
           archive: 'zip',
@@ -2290,6 +2292,12 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
       ]
     }
     expect((await ctx.keyStore.generateVision(vision)).status).toBe('failed')
+    expect(ctx.gpuJobRunning()).toBe(false)
+    const letGo = ctx.holdGpuJob()
+    expect(ctx.gpuJobRunning()).toBe(true)
+    letGo()
+    letGo()
+    expect(ctx.gpuJobRunning()).toBe(false)
     expect([append.ops[0]!.op, mesh.indices.length, project.mode, component.files.length]).toEqual([
       'append',
       3,

@@ -264,6 +264,18 @@ export function createContext(input: CreateContextInput): AppContext {
       inFlight -= 1
     }
   }
+  // v0.6.0: GPU jobs (3D Creator) counted apart from busy(), so Play can refuse while one runs.
+  let gpuJobs = 0
+  const gpuJobRunning = (): boolean => gpuJobs > 0
+  const holdGpuJob = (): (() => void) => {
+    gpuJobs += 1
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      gpuJobs -= 1
+    }
+  }
   const counted =
     <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
     async (...args: A): Promise<R> => {
@@ -386,6 +398,8 @@ export function createContext(input: CreateContextInput): AppContext {
     updater: typeof input.updater === 'function' ? input.updater({ busy }) : (input.updater ?? NO_UPDATER),
     busy,
     holdBusy,
+    gpuJobRunning,
+    holdGpuJob,
     session: { scan: null },
     emit,
     reveal

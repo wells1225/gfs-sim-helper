@@ -194,7 +194,7 @@ write gate and both gate tests, and `AGENTS.md`.
 | `3D-5` add-on installer | `src/main/studio3d/addon/**` (except `verify.ts`'s verdict lines, Fable), `src/renderer/studio3d/setup/**` | none |
 | `3D-6` sandbox + runner | `native/sandbox-run/**` (security block: Fable), `src/main/studio3d/run/**` (`admit.ts` verdict: Fable), `.github/workflows/studio3d-sandbox.yml` | `electron-builder.yml`: one `extraResources` entry for `sandbox-run.exe` |
 | `3D-7` Blender pipeline | `scripts/studio3d/py/**`, `src/main/studio3d/blender/**` | none |
-| `3D-8` Describe it | `src/main/studio3d/bpy/**`, `src/main/studio3d/engine/**` (verdict, guard: Fable) | `maker/classify.ts` routing; `services.ts` swaps the `generateVision` stub for `generateVisionWithKey`; `assist/key-store.ts` and `maker/budget.ts` vision lines (Fable) |
+| `3D-8` Describe it | `src/main/studio3d/bpy/**`, `src/main/studio3d/engine/**` (verdict, guard: Fable) | `maker/classify.ts` and `maker/engine.ts` routing to `'use-3d-creator'` and the `studio3d` route's `initialPrompt`; `services.ts` swaps the `generateVision` stub for `generateVisionWithKey`; `assist/key-store.ts` and `maker/budget.ts` vision lines (Fable) |
 | `3D-9` swatches | `src/main/studio3d/package/swatch.ts`, its UI under `src/renderer/studio3d/` | none |
 | `3D-10` seating, surfaces, lamp | `src/main/studio3d/package/templates/**` | none |
 | `3D-11` local AI runners | `src/main/studio3d/local/**` | none |
@@ -219,3 +219,16 @@ The lint is strict about words, comments included:
   `LAUNCHER_PATH = join(process.resourcesPath, …, 'sandbox-run.exe')`, and the word `shell` appears nowhere in it.
 - A quoted `'addon'` or the word `fetch` anywhere else under `src/` fails the lint, even in a comment.
 - An `'addon'` copy has both ends in the add-on folder, so `outbox.ts` reads its inputs elsewhere and uses `write`.
+
+### Seams `3D-2` left for later PRs
+
+- **GPU jobs and Play:** `ctx.holdGpuJob()` / `ctx.gpuJobRunning()` already exist, and `patchguard:play` already
+  refuses `'gpu-job-running'` with her wording. `3D-6`'s job manager only holds it for each GPU job.
+- **The QA loop and busy:** `registerIpc` lets busy go when `studio3d:create` answers `needs-qa`. `3D-8` holds
+  `ctx.holdBusy?.()` itself from the first round to the last, so an update cannot restart the app between rounds.
+- **Free VRAM:** `locate/host.ts` stays frozen. `3D-6` gives `sandbox-run.exe` a probe mode (DXGI
+  `QueryVideoMemoryInfo`), started through `launch.ts` like every other start.
+- **Remove add-on:** lives in the 3D Creator screen (`src/renderer/studio3d/setup/**`, `3D-5`), not in About or
+  the Phase 1 PC check card.
+- **Swatches and the Modular builder** use `Studio3dCreateRequest.swatches` / `.modular` and
+  `studio3d:preview-mesh`'s `swatchIndex`; no new channel.

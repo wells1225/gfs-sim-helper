@@ -38,6 +38,12 @@ export function playRefusalCopy(why: Extract<PlayAnswer, { kind: 'refused' }>['w
         detail: 'Open the EA app to start the game, or run a check-up to look again.',
         tone: 'warn'
       }
+    case 'gpu-job-running':
+      return {
+        title: 'Your 3D creation is still being made',
+        detail: 'Wait for it to finish, or stop it, then press Play again. Nothing was changed.',
+        tone: 'warn'
+      }
     case 'error':
       return {
         title: "The game didn't start",

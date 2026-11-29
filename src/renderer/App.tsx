@@ -96,7 +96,7 @@ function renderScreen(route: Route, hasApi: boolean) {
     case 'mod-maker':
       return <ModMakerScreen fixProjectId={route.fixProjectId} fixGroupId={route.fixGroupId} />
     case 'studio3d':
-      return <Studio3dScreen />
+      return <Studio3dScreen initialPrompt={route.initialPrompt} />
   }
 }
 

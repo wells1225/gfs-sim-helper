@@ -22,7 +22,7 @@ export type Route =
   | { screen: 'ask-tyler'; initialText?: string }
   | { screen: 'ask-tyler-setup' }
   | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
-  | { screen: 'studio3d' } // v0.6.0 3D Creator; reachable only while STUDIO3D_READY
+  | { screen: 'studio3d'; initialPrompt?: string } // v0.6.0 3D Creator; initialPrompt: handed over from Mod Maker
 
 export interface NavContextValue {
   route: Route

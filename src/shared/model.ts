@@ -619,7 +619,7 @@ export type ClearHoldingResult = { kind: 'done' } | { kind: 'refused'; why: 'not
 export type PlayAnswer =
   | { kind: 'started' }
   | { kind: 'stopped'; why: 'game-updated'; watch: GameVersionWatch }
-  | { kind: 'refused'; why: 'already-running' | 'no-install' | 'error' }
+  | { kind: 'refused'; why: 'already-running' | 'no-install' | 'error' | 'gpu-job-running' } // gpu-job-running: v0.6.0, a 3D GPU job holds the GPU
 
 // ── Asking Tyler for a mod (PR 17, briefs/pr-17.md)
 export interface ModDelivery {
@@ -692,6 +692,7 @@ export interface MakerProject {
 
 export type MakerAskTylerReason =
   | 'needs-3d-or-cas'
+  | 'use-3d-creator' // v0.6.0 (PR 3D-8): furniture or decor, which the 3D Creator makes instead
   | 'monthly-cap-reached'
   | 'per-mod-cap-reached'
   | 'no-key'
@@ -851,10 +852,11 @@ export type Studio3dComponentId =
 /** One file of a component, as compiled into src/main/studio3d/addon/manifest.ts (PR 3D-5). Values come from docs/research/studio3d-pins.md. */
 export interface Studio3dManifestFile {
   url: string // https only, allowlisted host; redirects followed by hand to allowlisted hosts
+  mirrorUrl: string | null // a copy on our own GitHub Release, only for MIT, Apache-2.0 or CC0 files; same bytes and hash
   bytes: number
   sha256: Sha256
   archive: 'zip' | 'none'
-  unpackTo: string // relative folder under addons\studio3d\tools\<componentId>\
+  unpackTo: string // relative folder under addons\studio3d\tools\ (or library\ for 'cc0-library')
   entries: number | null // zip: exact entry count (zip-bomb bound); null for 'none'
   unpackedBytes: number | null // zip: exact unpacked bytes; null for 'none'
   treeSha256: Sha256 | null // zip: SHA-256 of the sorted "path\tsize\tsha256\n" list of every unpacked file
@@ -950,6 +952,7 @@ export interface Studio3dProject {
   archetype: Studio3dArchetype
   status: Studio3dProjectStatus
   swatchCount: number
+  swatches: Studio3dSwatch[] // index 0 is the original; PR 3D-9 adds color variants
   triangles: number | null // LOD0, null until built
   spentCents: number // Claude cost for this creation, under the $4 per-creation cap
   installedFolder: string | null // single folder name inside Mods/ (depth 1)
@@ -959,6 +962,28 @@ export interface Studio3dProject {
 }
 
 export type Vec3 = [number, number, number]
+
+/** One color variant of a creation (PR 3D-9). */
+export interface Studio3dSwatch {
+  index: number
+  name: string
+  colorHex: string // '#rrggbb', the swatch chip in the catalog
+}
+
+/** A recolor request: tint her creation's texture toward this color. */
+export interface Studio3dSwatchSpec {
+  name: string
+  colorHex: string
+}
+
+/** One part placed by the Modular builder (PR 3D-13), from a CC0 kit in addons\studio3d\library\. */
+export interface Studio3dModularPart {
+  partId: string
+  position: Vec3 // metres
+  rotationDeg: number // around the up axis
+  scale: number
+  materialId: string | null
+}
 
 /**
  * Typed arrays for the Three.js viewer. Main parses the GLB and decodes the pixels; the renderer only builds a
@@ -988,6 +1013,8 @@ export interface Studio3dCreateRequest {
   prompt?: string // 'describe'
   imagePng?: Uint8Array // 'picture' and 'photo': re-encoded by the renderer
   projectId?: string // remaking an existing project keeps it under the same per-creation cap
+  swatches?: Studio3dSwatchSpec[] // PR 3D-9: add color variants to an existing project (projectId set)
+  modular?: { kitId: string; parts: Studio3dModularPart[] } // 'modular' (PR 3D-13)
 }
 
 export type Studio3dEligibility =

@@ -287,6 +287,7 @@ export interface KeyStoreDeps {
   transport?: (apiKey: string, message: AssistMessage) => Promise<AssistReply> // tests only; the default is in key-store.ts
   findTransport?: (apiKey: string, message: AssistFind) => Promise<AssistFound> // tests only, the same way
   makerTransport?: (apiKey: string, message: MakerMessage) => Promise<MakerReply> // tests only, the same way
+  visionTransport?: (apiKey: string, message: MakerVisionMessage) => Promise<MakerReply> // tests only, the same way (PR 3D-8)
 }
 
 export interface ScanDeps {
@@ -365,6 +366,8 @@ export interface AppContext {
   // in receive.ts and the gate still decide.
   startupRecovery(): Promise<StartupRecovery>
   busy(): boolean // true while a gate write, a safety or fixes call, or a changing IPC call runs; update:install refuses 'busy' then
+  gpuJobRunning(): boolean // v0.6.0: true while a 3D GPU job or smoke test runs; patchguard:play refuses 'gpu-job-running'
+  holdGpuJob(): () => void // PR 3D-6's job manager holds it for each GPU job; the returned function lets go
   holdBusy?(): () => void // keeps busy() true until the returned function is called; registerIpc holds it for each CHANGING_CHANNELS call
   session: { scan: Scan | null } // the last finished scan
   emit(progress: Progress): void // sends the 'progress' event to the window

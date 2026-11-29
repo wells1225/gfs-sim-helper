@@ -149,7 +149,7 @@ export interface IpcInvoke {
   'studio3d:addon-cancel': { req: void; res: Studio3dAddonResult }
   'studio3d:addon-remove': { req: void; res: Studio3dAddonResult } // removes tools only, never her projects
   'studio3d:projects': { req: void; res: Studio3dProject[] } // PR 3D-4; newest first
-  'studio3d:preview-mesh': { req: { projectId: string; lod?: 0 | 1 | 2 }; res: Studio3dPreviewMesh | null }
+  'studio3d:preview-mesh': { req: { projectId: string; lod?: 0 | 1 | 2; swatchIndex?: number }; res: Studio3dPreviewMesh | null }
   'studio3d:pick-image': { req: void; res: Studio3dPickedImage } // main's own dialog; never returns the path
   'studio3d:create-preview': { req: Studio3dCreateRequest; res: Studio3dCreatePreview }
   'studio3d:create': { req: { previewId: string }; res: Studio3dCreateResult }

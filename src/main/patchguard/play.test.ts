@@ -99,6 +99,15 @@ async function makePlayHarness(
 }
 
 describe('patchguard play', () => {
+  it('refuses with gpu-job-running while a 3D GPU job holds the GPU, and does not call openGame', async () => {
+    const { ctx, opened } = await makePlayHarness({})
+    const letGo = ctx.holdGpuJob()
+    expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({ kind: 'refused', why: 'gpu-job-running' })
+    expect(opened).toEqual([])
+    letGo()
+    expect(ctx.gpuJobRunning()).toBe(false)
+  })
+
   it('refuses with already-running when the game is open and does not call openGame', async () => {
     const { ctx, opened } = await makePlayHarness({ running: true })
     expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({ kind: 'refused', why: 'already-running' })

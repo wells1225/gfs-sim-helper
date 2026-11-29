@@ -58,7 +58,7 @@ const CANNOT_READ = 'Sims Helper cannot read its list of made mods. Ask Tyler.'
 const CANNOT_SAVE = 'Sims Helper cannot save its list of made mods, so nothing was sent. Ask Tyler.'
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
-type KeyOrBudgetReason = Exclude<MakerAskTylerReason, 'needs-3d-or-cas'>
+type KeyOrBudgetReason = Exclude<MakerAskTylerReason, 'needs-3d-or-cas' | 'use-3d-creator'>
 type AskTyler = Extract<MakerEligibility, { kind: 'ask-tyler' }>
 
 const ASK_TYLER_MESSAGES: Readonly<Record<KeyOrBudgetReason, string>> = {
