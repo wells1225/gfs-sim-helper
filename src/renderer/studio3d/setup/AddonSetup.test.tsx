@@ -1,0 +1,223 @@
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Studio3dAddonResult, Studio3dAddonStatus, Studio3dComponentStatus } from '../../../shared/model.ts'
+import { ApiProvider } from '../../api.tsx'
+import { fakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
+import { AddonSetup } from './AddonSetup.tsx'
+import { formatSize } from './words.ts'
+
+afterEach(() => {
+  cleanup()
+})
+
+const FORBIDDEN_HER_JARGON =
+  /\b(?:VRAM|CUDA|sm_120|Blackwell|MiB|PyTorch|nvidia-smi|SF3D|GGUF|DBPF|FNV|IPC|JSON|SHA-256|traceback|zip|manifest|hash)\b/i
+
+function item(overrides: Partial<Studio3dComponentStatus> & Pick<Studio3dComponentStatus, 'id' | 'name'>): Studio3dComponentStatus {
+  return { version: '1', installedVersion: null, state: 'not-installed', downloadBytes: 0, detail: null, ...overrides }
+}
+
+const BLENDER = item({ id: 'blender', name: 'Portable Blender', downloadBytes: 405_726_688 })
+const SKILLS = item({ id: 'blender-skills', name: 'Blender building tips', detail: 'Not ready to download yet. It comes in a later update of Sims Helper.' })
+const REMESHER = item({ id: 'autoremesher', name: 'Mesh Smoother', downloadBytes: 21_529_937 })
+
+function status(overrides: Partial<Studio3dAddonStatus> = {}): Studio3dAddonStatus {
+  return {
+    ready: true,
+    tier: 'tight-local',
+    components: [BLENDER, SKILLS, REMESHER],
+    totalDownloadBytes: 405_726_688 + 21_529_937,
+    freeDiskBytes: 142e9,
+    enoughDisk: true,
+    interrupted: false,
+    busy: false,
+    ...overrides
+  }
+}
+
+const INSTALLED = status({
+  components: [
+    { ...BLENDER, installedVersion: '1', state: 'installed' },
+    SKILLS,
+    { ...REMESHER, installedVersion: '1', state: 'installed' }
+  ],
+  totalDownloadBytes: 0
+})
+
+function renderSetup(answers: FakeApiAnswers) {
+  const api = fakeApi(answers)
+  const utils = render(
+    <ApiProvider value={api}>
+      <AddonSetup />
+    </ApiProvider>
+  )
+  return { api, ...utils }
+}
+
+function expectPlainWords() {
+  const text = document.body.textContent ?? ''
+  expect(text).not.toMatch(FORBIDDEN_HER_JARGON)
+  expect(text).not.toMatch(/[—–]/)
+}
+
+describe('AddonSetup', () => {
+  it('asks her to check her PC first when no tier is known', async () => {
+    renderSetup({ 'studio3d:addon-status': status({ ready: false, tier: null, components: [], totalDownloadBytes: 0 }) })
+    expect(await screen.findByText(/Check your PC first/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Install all/ })).not.toBeInTheDocument()
+  })
+
+  it('lists each tool with its purpose and real size, and offers one Install all button for the total', async () => {
+    renderSetup({ 'studio3d:addon-status': status() })
+    const list = await screen.findByTestId('studio3d-addon-items')
+    const blender = within(list).getByTestId('studio3d-addon-item-blender')
+    expect(blender).toHaveTextContent('Portable Blender')
+    expect(blender).toHaveTextContent('Cleans up 3D shapes')
+    expect(blender).toHaveTextContent('406 MB')
+    expect(within(list).getByTestId('studio3d-addon-item-autoremesher')).toHaveTextContent('22 MB')
+    const skills = within(list).getByTestId('studio3d-addon-item-blender-skills')
+    expect(skills).toHaveTextContent('Size soon')
+    expect(skills).toHaveTextContent('later update')
+    expect(screen.getByRole('button', { name: 'Install all (427 MB)' })).toBeEnabled()
+    expect(screen.queryByTestId('studio3d-addon-remove')).not.toBeInTheDocument()
+    expectPlainWords()
+  })
+
+  it('Install all shows per-tool progress with Cancel, and Cancel asks the app to stop', async () => {
+    const user = userEvent.setup()
+    let finish: (result: Studio3dAddonResult) => void = () => {}
+    let running = false
+    const downloading = status({ components: [{ ...BLENDER, state: 'downloading' }, SKILLS, REMESHER], busy: true })
+    const { api } = renderSetup({
+      'studio3d:addon-status': () => (running ? downloading : status()),
+      'studio3d:addon-install': () => {
+        running = true
+        return new Promise<Studio3dAddonResult>((resolve) => {
+          finish = resolve
+        })
+      },
+      'studio3d:addon-cancel': () => {
+        running = false
+        finish({ status: 'cancelled', addon: status() })
+        return { status: 'cancelled', addon: status() }
+      }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Install all (427 MB)' }))
+    expect(api.calls.find((call) => call.channel === 'studio3d:addon-install')?.req).toEqual({ by: 'install-all' })
+    expect(await screen.findByTestId('studio3d-addon-progress')).toBeInTheDocument()
+    act(() => {
+      api.emitProgress({ task: 'studio3d-addon', stage: 'downloading', done: 200_000_000, total: 405_726_688 })
+    })
+    expect(await screen.findByText('Downloading 200 MB of 406 MB')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Installing…' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.some((call) => call.channel === 'studio3d:addon-cancel')).toBe(true)
+    expect(await screen.findByRole('button', { name: 'Install all (427 MB)' })).toBeEnabled()
+    expect(screen.queryByTestId('studio3d-addon-progress')).not.toBeInTheDocument()
+  })
+
+  it('shows the Setup didn’t finish card with Continue and Remove after a cut-off install', async () => {
+    const user = userEvent.setup()
+    const cutOff = status({
+      components: [{ ...BLENDER, installedVersion: '1', state: 'installed' }, SKILLS, { ...REMESHER, state: 'interrupted' }],
+      totalDownloadBytes: 21_529_937,
+      interrupted: true
+    })
+    const { api } = renderSetup({
+      'studio3d:addon-status': cutOff,
+      'studio3d:addon-install': { status: 'done', addon: INSTALLED },
+      'studio3d:addon-remove': { status: 'done', addon: status() }
+    })
+    const card = await screen.findByTestId('studio3d-addon-interrupted')
+    expect(card).toHaveTextContent("Setup didn't finish")
+    expect(within(card).getByRole('button', { name: 'Remove' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /Install all/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('studio3d-addon-item-autoremesher')).toHaveTextContent('Not finished')
+    await user.click(within(card).getByRole('button', { name: 'Continue' }))
+    expect(api.calls.find((call) => call.channel === 'studio3d:addon-install')?.req).toEqual({ by: 'continue' })
+    expect(await screen.findByText('Your 3D tools are ready.')).toBeInTheDocument()
+    expect(screen.queryByTestId('studio3d-addon-interrupted')).not.toBeInTheDocument()
+  })
+
+  it('Remove on the cut-off card asks the app to remove', async () => {
+    const user = userEvent.setup()
+    const { api } = renderSetup({
+      'studio3d:addon-status': status({ interrupted: true }),
+      'studio3d:addon-remove': { status: 'done', addon: status() }
+    })
+    const card = await screen.findByTestId('studio3d-addon-interrupted')
+    await user.click(within(card).getByRole('button', { name: 'Remove' }))
+    expect(api.calls.some((call) => call.channel === 'studio3d:addon-remove')).toBe(true)
+    expect(await screen.findByRole('button', { name: 'Install all (427 MB)' })).toBeInTheDocument()
+  })
+
+  it('when installed, says the tools are ready and offers Remove with the space it frees', async () => {
+    const user = userEvent.setup()
+    const { api } = renderSetup({
+      'studio3d:addon-status': INSTALLED,
+      'studio3d:addon-remove': { status: 'done', addon: status() }
+    })
+    expect(await screen.findByText('Your 3D tools are ready.')).toBeInTheDocument()
+    const remove = screen.getByTestId('studio3d-addon-remove')
+    expect(remove).toHaveTextContent(`Remove 3D Add-on (free ${formatSize(945_123_791 + 54_805_072)})`)
+    expect(remove).toHaveTextContent('Remove 3D Add-on (free 1.0 GB)')
+    expect(screen.getByText(/never deletes the furniture and decor you made/)).toBeInTheDocument()
+    await user.click(remove)
+    expect(api.calls.some((call) => call.channel === 'studio3d:addon-remove')).toBe(true)
+    expectPlainWords()
+  })
+
+  it('offers an update when a newer version is pinned', async () => {
+    const user = userEvent.setup()
+    const { api } = renderSetup({
+      'studio3d:addon-status': status({
+        components: [{ ...BLENDER, installedVersion: '0.9', state: 'needs-update' }, SKILLS, { ...REMESHER, installedVersion: '1', state: 'installed' }],
+        totalDownloadBytes: 405_726_688
+      }),
+      'studio3d:addon-install': { status: 'done', addon: INSTALLED }
+    })
+    const update = await screen.findByRole('button', { name: 'Update 3D tools (406 MB)' })
+    expect(screen.getByTestId('studio3d-addon-item-blender')).toHaveTextContent('Update ready')
+    await user.click(update)
+    expect(api.calls.find((call) => call.channel === 'studio3d:addon-install')?.req).toEqual({ by: 'update' })
+    expect(await screen.findByText('Your 3D tools are ready.')).toBeInTheDocument()
+  })
+
+  it('shows sizes in plain decimal units, never as 1000 MB', () => {
+    expect(formatSize(405_726_688)).toBe('406 MB')
+    expect(formatSize(999_928_863)).toBe('1.0 GB')
+    expect(formatSize(11_100_000_000)).toBe('11.1 GB')
+    expect(formatSize(10)).toBe('1 MB')
+  })
+
+  it('turns Install all off and says why when the disk is too full', async () => {
+    renderSetup({ 'studio3d:addon-status': status({ enoughDisk: false, freeDiskBytes: 3.2e9 }) })
+    expect(await screen.findByRole('button', { name: 'Install all (427 MB)' })).toBeDisabled()
+    expect(screen.getByText(/not enough free space.*3\.2 GB free/)).toBeInTheDocument()
+  })
+
+  it('shows the driver note beside a tool that needs a newer graphics driver', async () => {
+    const detail = 'Needs a newer NVIDIA graphics driver (version 580 or newer) before it can run. This PC has 576.57.'
+    renderSetup({
+      'studio3d:addon-status': status({
+        tier: 'mid-local',
+        components: [BLENDER, item({ id: 'trellis-cpp', name: '3D Model Builder', downloadBytes: 715_040_905, detail })]
+      })
+    })
+    expect(await screen.findByTestId('studio3d-addon-item-trellis-cpp')).toHaveTextContent(detail)
+    expectPlainWords()
+  })
+
+  it('shows the plain refusal message when an install is refused', async () => {
+    const user = userEvent.setup()
+    const message = 'Sims Helper could not reach the download site. Check that the internet is working, then click Continue.'
+    renderSetup({
+      'studio3d:addon-status': status(),
+      'studio3d:addon-install': { status: 'refused', why: 'offline', message, addon: status({ interrupted: true }) }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Install all (427 MB)' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getByTestId('studio3d-addon-interrupted')).toBeInTheDocument()
+  })
+})

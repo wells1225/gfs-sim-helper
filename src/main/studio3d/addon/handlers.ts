@@ -1,6 +1,8 @@
 import type { Handlers } from '../../../shared/ipc.ts'
-import type { Studio3dAddonResult, Studio3dAddonStatus } from '../../../shared/model.ts'
+import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus } from '../../../shared/model.ts'
 import type { AppContext } from '../../ports.ts'
+import { createAddonInstaller, type InstallerDeps } from './installer.ts'
+import { addonPaths } from './state.ts'
 
 export type Studio3dAddonChannel =
   | 'studio3d:addon-status'
@@ -10,7 +12,7 @@ export type Studio3dAddonChannel =
 
 const NOT_READY_MESSAGE = 'The 3D tools are not available in this version yet.'
 
-/** What every add-on channel answers until PR 3D-5 builds the installer. Nothing is read or written. */
+/** What every add-on channel answers while STUDIO3D_READY is false. Nothing is read or written. */
 export function notReadyAddonStatus(): Studio3dAddonStatus {
   return {
     ready: false,
@@ -28,20 +30,62 @@ function notReady(): Studio3dAddonResult {
   return { status: 'refused', why: 'not-ready', message: NOT_READY_MESSAGE, addon: notReadyAddonStatus() }
 }
 
-// PR 3D-5 owns this file and replaces these stubs.
-export function studio3dAddonHandlers(_ctx: AppContext): Handlers<Studio3dAddonChannel> {
+export interface AddonHandlerOptions {
+  enabled?: boolean // defaults to STUDIO3D_READY; tests turn it on
+  deps?: Partial<InstallerDeps>
+}
+
+export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOptions = {}): Handlers<Studio3dAddonChannel> {
+  if (!(options.enabled ?? STUDIO3D_READY)) {
+    return {
+      async 'studio3d:addon-status'() {
+        return notReadyAddonStatus()
+      },
+      async 'studio3d:addon-install'() {
+        return notReady()
+      },
+      async 'studio3d:addon-cancel'() {
+        return { status: 'nothing-running', addon: notReadyAddonStatus() }
+      },
+      async 'studio3d:addon-remove'() {
+        return notReady()
+      }
+    }
+  }
+
+  const installer = createAddonInstaller({
+    gate: ctx.gate,
+    paths: addonPaths(ctx.paths.dataDir),
+    stateDir: ctx.paths.stateDir,
+    now: () => ctx.clock.now(),
+    emit: (progress) => ctx.emit(progress),
+    nvidiaDriver: async () => (await ctx.host.probeNvidiaGpu?.())?.driverVersion ?? null,
+    gpuJobRunning: () => ctx.gpuJobRunning(),
+    ...options.deps
+  })
+
+  /** Keeps busy() true for the whole install or remove, so an update cannot restart the app part-way. */
+  const held = async <T>(work: () => Promise<T>): Promise<T> => {
+    const letGo = ctx.holdBusy?.()
+    try {
+      return await work()
+    } finally {
+      letGo?.()
+    }
+  }
+
   return {
     async 'studio3d:addon-status'() {
-      return notReadyAddonStatus()
+      return installer.status()
     },
-    async 'studio3d:addon-install'() {
-      return notReady()
+    async 'studio3d:addon-install'({ by }) {
+      return held(() => installer.install(by))
     },
     async 'studio3d:addon-cancel'() {
-      return { status: 'nothing-running', addon: notReadyAddonStatus() }
+      return installer.cancel()
     },
     async 'studio3d:addon-remove'() {
-      return notReady()
+      return held(() => installer.remove())
     }
   }
 }

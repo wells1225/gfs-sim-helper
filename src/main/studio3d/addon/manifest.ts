@@ -4,7 +4,8 @@
 //
 // - The tree hashes (treeSha256) of the three pinned zips were computed in this PR, on 2026-11-28, not in CI as the
 //   sheet planned: each zip was downloaded, its SHA-256 matched to the pin first, and then this PR's own listing and
-//   tree code ran over it. Its entry count and unpacked bytes reproduced the sheet's numbers exactly.
+//   tree code ran over it. Its entry count and unpacked bytes reproduced the sheet's numbers exactly, and the
+//   same tree hash came out of a second, independent pass (the system unzip, then shasum on every file).
 // - A file the sheet marks "verify on download/CI" has no upstream SHA-256. It keeps sha256 null here (never a made-up
 //   value), verify.ts refuses it, and its component is left out of "Install all" until a later PR pins it.
 //
@@ -30,8 +31,7 @@ export interface AddonManifestFile {
 
 export interface AddonManifestComponent {
   id: Studio3dComponentId
-  name: string // plain English, shown to her
-  purpose: string // one plain line, shown to her
+  name: string // plain English, shown to her (the setup screen keeps each one's purpose line)
   version: string
   license: string // SPDX expression
   files: readonly AddonManifestFile[]
@@ -71,7 +71,6 @@ const VERIFY_ON_DOWNLOAD =
 const BLENDER: AddonManifestComponent = {
   id: 'blender',
   name: 'Portable Blender',
-  purpose: 'Cleans up 3D shapes and adds finishes, so they are ready for the game.',
   version: '5.2.5',
   license: 'GPL-2.0-or-later',
   files: [
@@ -85,7 +84,7 @@ const BLENDER: AddonManifestComponent = {
       unpackTo: 'blender',
       entries: 7504,
       unpackedBytes: 945_123_791,
-      treeSha256: null,
+      treeSha256: '5965c287f9ce68b4138883f8bf99af0cf11f9cbd0c54f0384fe7adcaf8eeb6c7',
       pinNote: null
     }
   ],
@@ -97,7 +96,6 @@ const BLENDER: AddonManifestComponent = {
 const BLENDER_SKILLS: AddonManifestComponent = {
   id: 'blender-skills',
   name: 'Blender know-how',
-  purpose: 'Building tips Sims Helper reads when it designs a shape from your words.',
   version: 'v1.3.4',
   license: 'MIT',
   files: [
@@ -123,7 +121,6 @@ const BLENDER_SKILLS: AddonManifestComponent = {
 const AUTOREMESHER: AddonManifestComponent = {
   id: 'autoremesher',
   name: 'Mesh Smoother',
-  purpose: 'Keeps 3D shapes smooth and light, so your game runs fast.',
   version: '1.2.0',
   license: 'MIT AND LGPL-3.0-only',
   files: [
@@ -137,7 +134,7 @@ const AUTOREMESHER: AddonManifestComponent = {
       unpackTo: 'autoremesher',
       entries: 30,
       unpackedBytes: 54_805_072,
-      treeSha256: null,
+      treeSha256: 'b4e976bafadaea8c26887b53049fe4549922728cd04a1309e4aab747798cedbc',
       pinNote: null
     }
   ],
@@ -149,7 +146,6 @@ const AUTOREMESHER: AddonManifestComponent = {
 const TRELLIS_CPP: AddonManifestComponent = {
   id: 'trellis-cpp',
   name: '3D Model Builder',
-  purpose: 'Turns a picture into a detailed 3D shape, right on your PC.',
   version: 'v0.8.1',
   license: 'MIT',
   files: [
@@ -163,7 +159,7 @@ const TRELLIS_CPP: AddonManifestComponent = {
       unpackTo: 'trellis-cpp',
       entries: 9,
       unpackedBytes: 866_002_256,
-      treeSha256: null,
+      treeSha256: '78f74ba2e30669bd838149866b77ca5cd70cd661959f5ffdbef15164c8a3ee3b',
       pinNote: null
     }
   ],
@@ -196,7 +192,6 @@ const WEIGHTS_LICENSE = 'MIT AND LicenseRef-DINOv3-License'
 const TRELLIS2_Q8: AddonManifestComponent = {
   id: 'trellis2-q8',
   name: 'Model Builder know-how (best detail)',
-  purpose: 'What the 3D Model Builder has learned, at full detail.',
   version: TRELLIS2_COMMIT,
   license: WEIGHTS_LICENSE,
   files: [
@@ -219,7 +214,6 @@ const TRELLIS2_Q8: AddonManifestComponent = {
 const TRELLIS2_Q4: AddonManifestComponent = {
   id: 'trellis2-q4',
   name: 'Model Builder know-how (lighter)',
-  purpose: 'What the 3D Model Builder has learned, in a smaller size that suits your PC.',
   version: TRELLIS2_COMMIT,
   license: WEIGHTS_LICENSE,
   files: [
@@ -245,7 +239,6 @@ const TRIPOSR_WEIGHTS = '5b521936b01fbe1890f6f9baed0254ab6351c04a'
 const TRIPOSR: AddonManifestComponent = {
   id: 'triposr',
   name: 'Lightweight 3D Builder',
-  purpose: 'Builds simple 3D shapes from a picture while using less of your PC.',
   version: TRIPOSR_CODE,
   license: 'MIT',
   files: [
@@ -354,9 +347,9 @@ export function installedBytes(component: AddonManifestComponent): number | null
 }
 
 /** The tier's components, in install order. */
-export function tierComponents(tier: Studio3dTier): AddonManifestComponent[] {
-  const wanted = new Set(ADDON_MANIFEST.tiers[tier])
-  return ADDON_MANIFEST.components.filter((component) => wanted.has(component.id))
+export function tierComponents(tier: Studio3dTier, manifest: AddonManifest = ADDON_MANIFEST): AddonManifestComponent[] {
+  const wanted = new Set(manifest.tiers[tier])
+  return manifest.components.filter((component) => wanted.has(component.id))
 }
 
 /**
