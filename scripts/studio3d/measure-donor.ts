@@ -30,23 +30,32 @@ const VRTF_USAGE_UV = 2
  */
 function isShadowMesh(mesh: ResolvedMesh, all: readonly ResolvedMesh[]): boolean {
   if ((mesh.meshFlags & MESH_FLAGS.DropShadow) !== 0) return true
-  const pos = mesh.vrtf?.elements.find((e) => e.usage === VRTF_USAGE_POSITION)
+  const pos = streamElement(mesh, VRTF_USAGE_POSITION)
   if (pos?.format === VRTF_FORMAT.Short4_DropShadow) return true
   return mesh.primitiveCount <= 2 && mesh.vertexCount <= 4 && all.some((other) => other.primitiveCount > 2)
 }
 
-/** Index of the object's own mesh: the non-shadow mesh with the most primitives (the first on a tie). */
-function primaryMeshIndex(meshes: readonly ResolvedMesh[]): number {
-  const candidates = meshes.map((m, i) => ({ m, i })).filter(({ m }) => !isShadowMesh(m, meshes))
-  const pool = candidates.length > 0 ? candidates : meshes.map((m, i) => ({ m, i }))
-  let best = pool[0]?.i ?? 0
-  for (const { m, i } of pool) if (m.primitiveCount > meshes[best]!.primitiveCount) best = i
+/**
+ * Index of the object's own mesh: the non-shadow mesh with the most primitives (the first on a tie), or null when
+ * every mesh is shadow geometry (EA's shadow LODs) or there are none.
+ */
+function primaryMeshIndex(meshes: readonly ResolvedMesh[]): number | null {
+  let best: number | null = null
+  meshes.forEach((m, i) => {
+    if (isShadowMesh(m, meshes)) return
+    if (best === null || m.primitiveCount > meshes[best]!.primitiveCount) best = i
+  })
   return best
+}
+
+/** The element for one stream; UV is channel 0 only, as decode.ts reads it. */
+function streamElement<E extends { usage: number; usageIndex: number }>(mesh: { vrtf: { elements: E[] } | null }, usage: number) {
+  return mesh.vrtf?.elements.find((e) => e.usage === usage && (usage !== VRTF_USAGE_UV || e.usageIndex === 0))
 }
 
 /** How each vertex stream is stored, from the measured element widths (the same widths decode.ts reads). */
 function vertexEncoding(mesh: ResolvedMesh) {
-  const width = (usage: number) => mesh.vrtf?.elements.find((e) => e.usage === usage)?.measuredWidth ?? null
+  const width = (usage: number) => streamElement(mesh, usage)?.measuredWidth ?? null
   const name = (w: number | null, names: Record<number, string>) => (w === null ? null : (names[w] ?? `width-${w}`))
   const position = name(width(VRTF_USAGE_POSITION), { 12: 'float3', 8: 'short4' })
   const normal = name(width(VRTF_USAGE_NORMAL), { 12: 'float3', 4: 'ubyte4' })
@@ -273,13 +282,18 @@ export function measureDecodedPackage(decoded: DecodedPackage) {
   const firstMlod = mlods[0]
   // The object's own mesh, never a drop-shadow quad. Note: this still assumes mlods[0] is the OBJD's LOD0, which holds
   // for a single-object donor package but not for a whole ClientFullBuild file.
-  const firstMesh = firstMlod?.meshes[firstMlod.primaryMeshIndex]
+  const firstMesh =
+    firstMlod !== undefined && firstMlod.primaryMeshIndex !== null ? firstMlod.meshes[firstMlod.primaryMeshIndex] : undefined
   const firstVrtf = firstMesh?.vrtf
   // vrtfFormatCodes label the float streams the compiler writes, so they are taken only from a float donor mesh.
   // A packed (VRTF v2 Short4/UByte4N/Short2) donor leaves them out and the compiler keeps its float defaults.
-  const posEl = firstVrtf?.elements.find((e) => e.usage === VRTF_USAGE_POSITION && e.measuredWidth === 12)
-  const normEl = firstVrtf?.elements.find((e) => e.usage === VRTF_USAGE_NORMAL && e.measuredWidth === 12)
-  const uvEl = firstVrtf?.elements.find((e) => e.usage === VRTF_USAGE_UV && e.measuredWidth === 8)
+  const floatEl = (usage: number, w: number) => {
+    const e = firstMesh ? streamElement(firstMesh, usage) : undefined
+    return e?.measuredWidth === w ? e : undefined
+  }
+  const posEl = floatEl(VRTF_USAGE_POSITION, 12)
+  const normEl = floatEl(VRTF_USAGE_NORMAL, 12)
+  const uvEl = floatEl(VRTF_USAGE_UV, 8)
 
   const donorProfile =
     firstObjd && firstObjd.rig[0] && firstObjd.slot[0] && firstObjd.footprint[0] && firstObjd.tuning && firstObjd.tuningId

@@ -139,4 +139,64 @@ describe('scripts/studio3d/measure-donor', () => {
       uvFloat2: VRTF_FORMAT.Float2
     })
   })
+
+  function lod0Meshes(decoded: DecodedPackage): ResolvedMesh[] {
+    const mlod = decoded.resources.find((r) => r.decoded.kind === 'MLOD')!
+    if (mlod.decoded.kind !== 'MLOD') throw new Error('no MLOD')
+    return mlod.decoded.value.lod.meshes
+  }
+
+  it.each([
+    ['the DropShadow flag', { meshFlags: MESH_FLAGS.DropShadow }],
+    ['the Short4_DropShadow position format', { format: VRTF_FORMAT.Short4_DropShadow }]
+  ])('treats a large shadow mesh as shadow from %s alone', (_label, mark) => {
+    const decoded = eaLayout({ shadowFlag: false })
+    const meshes = lod0Meshes(decoded)
+    const shadow = meshes[0]!
+    // Larger than a quad, so only the named signal can mark it.
+    shadow.primitiveCount = 3000
+    shadow.vertexCount = 1600
+    shadow.meshFlags = 'meshFlags' in mark ? mark.meshFlags : 0
+    if ('format' in mark) {
+      shadow.vrtf = {
+        ...shadow.vrtf!,
+        stride: 8,
+        elements: [{ usage: 0, usageIndex: 0, format: mark.format, offset: 0, measuredWidth: 8, formatWidth: 8 }]
+      }
+    }
+    const report = measureDecodedPackage(decoded)
+    expect(report.mlods[0]!.primaryMeshIndex).toBe(1)
+    expect(report.mlods[0]!.meshes.map((m) => m.role)).toEqual(['shadow', 'primary'])
+  })
+
+  it('reports no primary mesh for a shadow-only MLOD and takes no mesh fields from it', () => {
+    const decoded = eaLayout({ shadowFlag: true })
+    const meshes = lod0Meshes(decoded)
+    meshes.splice(1, 1)
+    const report = measureDecodedPackage(decoded)
+    expect(report.mlods[0]!.primaryMeshIndex).toBeNull()
+    expect(report.mlods[0]!.meshes.map((m) => m.role)).toEqual(['shadow'])
+    expect(report.donorProfile!.rcol).not.toHaveProperty('meshFlags')
+    expect(report.donorProfile!.rcol).not.toHaveProperty('shaderHash')
+  })
+
+  it('reads UV channel 0, not a later UV channel listed first', () => {
+    const decoded = goldenCube()
+    const main = lod0Meshes(decoded)[0]!
+    main.vrtf = {
+      ...main.vrtf!,
+      stride: 40,
+      elements: [
+        { usage: 0, usageIndex: 0, format: VRTF_FORMAT.Float3, offset: 0, measuredWidth: 12, formatWidth: 12 },
+        { usage: 1, usageIndex: 0, format: VRTF_FORMAT.Float3, offset: 12, measuredWidth: 12, formatWidth: 12 },
+        { usage: 2, usageIndex: 1, format: VRTF_FORMAT.Float2, offset: 24, measuredWidth: 8, formatWidth: 8 },
+        { usage: 2, usageIndex: 0, format: VRTF_FORMAT.Short2, offset: 32, measuredWidth: 8, formatWidth: 4 }
+      ]
+    }
+    main.vrtf.elements[3]!.measuredWidth = 4
+    main.vrtf.stride = 36
+    const report = measureDecodedPackage(decoded)
+    expect(report.mlods[0]!.meshes[0]!.vertexEncoding.uv).toBe('short2')
+    expect(report.donorProfile!.rcol).not.toHaveProperty('vrtfFormatCodes')
+  })
 })

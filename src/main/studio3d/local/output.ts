@@ -337,7 +337,10 @@ function checkWebp(bytes: Uint8Array): void {
   const riffSize = view.getUint32(4, true)
   if (riffSize + 8 > bytes.length || riffSize < 17) throw new Error('GLB WebP RIFF size does not fit its bufferView')
   const chunk = fourCC(bytes, 12)
-  if (chunk !== 'VP8L' && bytes.length < 30) throw new Error('GLB WebP image is truncated')
+  // Every byte read below lies inside the first chunk, and the first chunk lies inside the RIFF container.
+  const chunkSize = view.getUint32(16, true)
+  const minChunk = chunk === 'VP8L' ? 5 : 10
+  if (chunkSize < minChunk || 12 + chunkSize > riffSize) throw new Error('GLB WebP first chunk does not fit the RIFF container')
   let width: number
   let height: number
   if (chunk === 'VP8L') {
@@ -346,9 +349,11 @@ function checkWebp(bytes: Uint8Array): void {
     width = (bits & 0x3fff) + 1
     height = ((bits >>> 14) & 0x3fff) + 1
   } else if (chunk === 'VP8X') {
+    if (chunkSize !== 10) throw new Error('GLB WebP VP8X chunk size is not 10')
     width = (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)) + 1
     height = (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) + 1
   } else if (chunk === 'VP8 ') {
+    if ((bytes[20]! & 1) !== 0) throw new Error('GLB WebP VP8 frame is not a key frame')
     if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) throw new Error('GLB WebP VP8 start code is invalid')
     width = view.getUint16(26, true) & 0x3fff
     height = view.getUint16(28, true) & 0x3fff
@@ -390,8 +395,10 @@ export function validateLocalOutputGlb(bytes: Uint8Array): GlbValidationResult {
   const fitsCompilerCaps =
     bytes.byteLength <= COMPILER_CAPS.maxGlbBytes && rawInfo.vertices <= COMPILER_CAPS.maxVerticesPerLod
 
-  // parseGlb reads PNG only, so a WebP texture always takes the Blender path, which bakes and re-exports PNG.
-  if (!fitsCompilerCaps || rawInfo.hasWebpTexture) {
+  // parseGlb reads PNG only and refuses every required extension, so a GLB that uses WebP always takes the
+  // Blender path, which bakes and re-exports PNG.
+  const usesWebp = rawInfo.hasWebpTexture || (container.doc.extensionsRequired ?? []).includes('EXT_texture_webp')
+  if (!fitsCompilerCaps || usesWebp) {
     return {
       ok: true,
       mesh: null,

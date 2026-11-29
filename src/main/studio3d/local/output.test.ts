@@ -71,6 +71,24 @@ function vp8(width: number, height: number): Uint8Array {
   return out
 }
 
+/** A minimal extended WebP container (RIFF/WEBP/VP8X) with the given canvas size. */
+function vp8x(width: number, height: number): Uint8Array {
+  const out = new Uint8Array(12 + 8 + 10)
+  out.set([0x52, 0x49, 0x46, 0x46], 0)
+  const view = new DataView(out.buffer)
+  view.setUint32(4, out.length - 8, true)
+  out.set([0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58], 8) // WEBP, VP8X
+  view.setUint32(16, 10, true)
+  const w = width - 1
+  const h = height - 1
+  out.set([w & 0xff, (w >> 8) & 0xff, (w >> 16) & 0xff, h & 0xff, (h >> 8) & 0xff, (h >> 16) & 0xff], 24)
+  return out
+}
+
+const rejects = (image: Uint8Array, reason: string): void => {
+  expect(validateLocalOutputGlb(webpGlb({ image }))).toMatchObject({ ok: false, detail: expect.stringContaining(reason) })
+}
+
 function triangleGlb(): Uint8Array {
   return encodeGlb({
     positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
@@ -142,6 +160,54 @@ describe('validateLocalOutputGlb with trellis-cli WebP textures', () => {
       ok: false,
       detail: expect.stringContaining('5000x512')
     })
+  })
+
+  it('reads the canvas of an extended VP8X WebP', () => {
+    expect(validateLocalOutputGlb(webpGlb({ image: vp8x(1024, 2048) }))).toMatchObject({ ok: true, needsDecimation: true })
+    rejects(vp8x(4097, 16), '4097x16')
+  })
+
+  it('rejects a first chunk that does not fit inside the RIFF container', () => {
+    // 30 bytes on disk, but RIFF says 25: the VP8X canvas bytes lie outside the container.
+    const short = vp8x(64, 64)
+    new DataView(short.buffer).setUint32(4, 17, true)
+    rejects(short, 'chunk')
+    const huge = vp8(64, 64)
+    new DataView(huge.buffer).setUint32(16, 0xffffffff, true)
+    rejects(huge, 'chunk')
+  })
+
+  it('rejects a VP8X chunk whose size is not 10', () => {
+    const bad = new Uint8Array(34)
+    bad.set(vp8x(64, 64), 0)
+    new DataView(bad.buffer).setUint32(4, bad.length - 8, true)
+    new DataView(bad.buffer).setUint32(16, 14, true)
+    rejects(bad, 'VP8X chunk')
+  })
+
+  it('rejects a VP8 interframe, which carries no frame size', () => {
+    const inter = vp8(64, 64)
+    inter[20] = 0x01
+    rejects(inter, 'key frame')
+  })
+
+  it('rejects bad signatures and an unknown first chunk', () => {
+    const lossless = webp(64, 64)
+    lossless[20] = 0x00
+    rejects(lossless, 'VP8L signature')
+    const lossy = vp8(64, 64)
+    lossy[23] = 0x00
+    rejects(lossy, 'start code')
+    const unknown = vp8(64, 64)
+    unknown.set([0x41, 0x4c, 0x50, 0x48], 12) // ALPH
+    rejects(unknown, 'not VP8')
+  })
+
+  it('sends a GLB that requires EXT_texture_webp to Blender even without a WebP image', () => {
+    const { doc, bin } = unpack(triangleGlb())
+    doc.extensionsUsed = ['EXT_texture_webp']
+    doc.extensionsRequired = ['EXT_texture_webp']
+    expect(validateLocalOutputGlb(pack(doc, bin))).toMatchObject({ ok: true, mesh: null, needsDecimation: true })
   })
 
   it('keeps a small GLB with no WebP on the direct parseGlb path', () => {
