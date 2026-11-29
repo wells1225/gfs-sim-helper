@@ -55,3 +55,4 @@ export const CANT_DRAW_NOTE = 'This PC couldn’t draw the pictures for the look
 export const DID_NOT_GO_THROUGH = 'That didn’t go through. Try again in a moment.'
 export const STOPPED_KEPT_NOTE = 'Stopped. What was made so far is kept in Your creations.'
 export const LOOK_OVER_CUT_NOTE = 'The look-over didn’t finish, so your creation was kept as it is. You can find it in Your creations.'
+export const MAKING_ALREADY = 'Sims Helper is still making your last creation. Wait for it to finish, then try again.'

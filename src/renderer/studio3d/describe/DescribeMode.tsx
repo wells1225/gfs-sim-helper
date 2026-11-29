@@ -1,35 +1,20 @@
 import { Eye, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
-import type { Studio3dCreatePreview, Studio3dCreateResult } from '../../../shared/model.ts'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import type { Studio3dCreatePreview } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
-import { renderContactSheet } from '../viewer/scene.ts'
 import { TITLE_CHARS_AT_MOST } from '../words.ts'
-import {
-  CANT_DRAW_NOTE,
-  DESCRIBE_KINDS,
-  DESCRIBE_WORDS_AT_MOST,
-  DID_NOT_GO_THROUGH,
-  LOOK_OVER_CUT_NOTE,
-  STOPPED_KEPT_NOTE,
-  SHEET_HEIGHT,
-  SHEET_WIDTH,
-  STEP_WRITING,
-  dollars,
-  eligibilityNote,
-  stepChecking,
-  type DescribeKind
-} from './words.ts'
-
-type Working = { kind: 'previewing' } | { kind: 'making'; step: string; jobId: string }
+import { runningDescribeJob, startDescribeJob, stopDescribeJob, takeDescribeDone, watchDescribeJob, type DescribeJobRunning } from './active-job.ts'
+import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALREADY, dollars, eligibilityNote, type DescribeKind } from './words.ts'
 
 /**
  * Describe it: she picks a kind, says what she wants, sees exactly what is sent and the most it can cost, then
- * Create. Main writes and builds it in the safety box; this side draws the four-view look-over picture when asked.
+ * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
+ * asked, and keeps going if she leaves this screen.
  */
 export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: string; onCreated: (projectId: string) => void }) {
   const api = useApi()
@@ -39,12 +24,34 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const [words, setWords] = useState(() => (initialPrompt ?? '').slice(0, DESCRIBE_WORDS_AT_MOST))
   const [title, setTitle] = useState('')
   const [preview, setPreview] = useState<Studio3dCreatePreview | null>(null)
-  const [working, setWorking] = useState<Working | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [job, setJob] = useState<DescribeJobRunning | null>(() => runningDescribeJob(api))
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
-  const stopAsked = useRef(false)
+  const onCreatedRef = useRef(onCreated)
+  onCreatedRef.current = onCreated
+
+  // The running job lives outside this screen: follow it, and show how it ended even if it ended while away.
+  const sync = useCallback(() => {
+    setJob(runningDescribeJob(api))
+    const done = takeDescribeDone(api)
+    if (done === null) return
+    setPreview(null)
+    setNote(done.note)
+    setProblem(done.problem)
+    if (done.finished) {
+      setWords('')
+      setTitle('')
+    }
+    if (done.projectId !== null) onCreatedRef.current(done.projectId)
+  }, [api])
+
+  useEffect(() => {
+    sync()
+    return watchDescribeJob(api, sync)
+  }, [api, sync])
 
   const example = DESCRIBE_KINDS.find((one) => one.archetype === kind)!.example
   const changed = () => {
@@ -55,7 +62,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   async function showPreview() {
     if (busy.current || words.trim() === '') return
     busy.current = true
-    setWorking({ kind: 'previewing' })
+    setPreviewing(true)
     setProblem(null)
     setNote(null)
     try {
@@ -64,86 +71,20 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
       setProblem(DID_NOT_GO_THROUGH)
     } finally {
       busy.current = false
-      setWorking(null)
+      setPreviewing(false)
     }
   }
 
-  /** Her creation was built but the look-over ended early: main keeps it as it is, and so does this side. */
-  async function keep(projectId: string, jobId: string, why: string) {
-    try {
-      await api.invoke('studio3d:job-cancel', { jobId }) // lets main end the session now, not after its wait
-    } catch {
-      // main still ends it on its own timer
-    }
-    setPreview(null)
-    setNote(why)
-    onCreated(projectId)
-  }
-
-  async function create() {
+  function create() {
     if (preview === null || busy.current) return
-    busy.current = true
-    stopAsked.current = false
-    const jobId = preview.id
-    let projectId: string | null = null // set once something was built
-    setWorking({ kind: 'making', step: STEP_WRITING, jobId })
     setProblem(null)
     setNote(null)
-    try {
-      let result: Studio3dCreateResult = await api.invoke('studio3d:create', { previewId: jobId })
-      while (result.status === 'needs-qa') {
-        const { round } = result
-        projectId = result.projectId
-        setWorking({ kind: 'making', step: stepChecking(round), jobId })
-        const mesh = await api.invoke('studio3d:preview-mesh', { projectId, lod: 0 })
-        const png = mesh === null ? null : await renderContactSheet(mesh, SHEET_WIDTH, SHEET_HEIGHT)
-        if (png === null) {
-          await keep(projectId, jobId, CANT_DRAW_NOTE)
-          return
-        }
-        result = await api.invoke('studio3d:qa-sheet', { jobId, round, png })
-      }
-      if (result.status === 'ready') {
-        setPreview(null)
-        setWords('')
-        setTitle('')
-        if (stopAsked.current) setNote(STOPPED_KEPT_NOTE)
-        onCreated(result.project.id)
-      } else if (projectId !== null) {
-        await keep(projectId, jobId, stopAsked.current ? STOPPED_KEPT_NOTE : LOOK_OVER_CUT_NOTE)
-      } else if (result.status === 'failed' || result.status === 'ask-tyler') {
-        setPreview(null)
-        setProblem(result.message)
-      } else {
-        setPreview(null)
-        setProblem(DID_NOT_GO_THROUGH)
-      }
-    } catch {
-      if (projectId !== null) {
-        await keep(projectId, jobId, LOOK_OVER_CUT_NOTE)
-      } else {
-        setPreview(null)
-        setProblem(DID_NOT_GO_THROUGH)
-      }
-    } finally {
-      busy.current = false
-      setWorking(null)
-    }
-  }
-
-  async function stop() {
-    if (working?.kind !== 'making') return
-    stopAsked.current = true
-    try {
-      await api.invoke('studio3d:job-cancel', { jobId: working.jobId })
-    } catch {
-      // the create call still answers; nothing more to do here
-    }
+    if (!startDescribeJob(api, preview.id)) setProblem(MAKING_ALREADY)
   }
 
   const blocked = preview === null ? null : eligibilityNote(preview)
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
-  const making = working?.kind === 'making'
+  const making = job !== null
 
   return (
     <Card>
@@ -247,8 +188,8 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
         {making && (
           <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-            <span>{working.step}</span>
-            <Button variant="outline" size="sm" onClick={() => void stop()}>
+            <span>{job.step}</span>
+            <Button variant="outline" size="sm" onClick={() => void stopDescribeJob(api)}>
               <X className="size-4" aria-hidden="true" /> Stop
             </Button>
           </div>
@@ -256,13 +197,13 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
 
         {!making &&
           (preview === null || blocked !== null ? (
-            <Button size="lg" onClick={() => void showPreview()} disabled={words.trim() === '' || working !== null}>
-              {working?.kind === 'previewing' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+            <Button size="lg" onClick={() => void showPreview()} disabled={words.trim() === '' || previewing}>
+              {previewing ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
               {preview === null ? 'See what will be sent' : 'Check again'}
             </Button>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" onClick={() => void create()}>
+              <Button size="lg" onClick={create}>
                 <Sparkles className="size-4" aria-hidden="true" /> Create it
               </Button>
               <Button size="lg" variant="outline" onClick={() => setPreview(null)}>

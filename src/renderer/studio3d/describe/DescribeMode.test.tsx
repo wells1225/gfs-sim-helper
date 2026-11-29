@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Studio3dCreatePreview, Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
+import type { Studio3dCreatePreview, Studio3dCreateResult, Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { ApiProvider } from '../../api.tsx'
 import { fakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
 import { DescribeMode } from './DescribeMode.tsx'
@@ -173,6 +173,36 @@ describe('DescribeMode', () => {
     expect(await screen.findByText(/couldn’t use those words/)).toBeInTheDocument()
     expect(screen.queryByTestId('describe-preview')).toBeNull()
     expect(screen.queryByText('$0.00')).toBeNull()
+  })
+
+  it('keeps going when she leaves the screen, and shows progress, Stop and the result when she comes back', async () => {
+    const user = userEvent.setup()
+    let answer!: (result: Studio3dCreateResult) => void
+    const api = fakeApi({
+      'studio3d:create-preview': preview(),
+      'studio3d:create': () => new Promise<Studio3dCreateResult>((resolve) => (answer = resolve))
+    })
+    const first = render(
+      <ApiProvider value={api}>
+        <DescribeMode initialPrompt="A vase" onCreated={() => {}} />
+      </ApiProvider>
+    )
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(await screen.findByRole('button', { name: 'Create it' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Writing and building')
+    first.unmount()
+
+    const created: string[] = []
+    render(
+      <ApiProvider value={api}>
+        <DescribeMode onCreated={(id) => created.push(id)} />
+      </ApiProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Writing and building')
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    answer({ status: 'ready', project: project() })
+    await waitFor(() => expect(created).toEqual([PROJECT_ID]))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('tells her plainly when making it failed', async () => {
