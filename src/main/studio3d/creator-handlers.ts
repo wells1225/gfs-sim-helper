@@ -1,6 +1,34 @@
+import { basename, extname } from 'node:path'
 import type { Handlers } from '../../shared/ipc.ts'
-import type { FixOutcome, Studio3dCreatePreview, Studio3dCreateRequest } from '../../shared/model.ts'
+import {
+  STUDIO3D_READY,
+  type FixOutcome,
+  type Studio3dCreatePreview,
+  type Studio3dCreateRequest,
+  type Studio3dCreateResult,
+  type Studio3dPickedImage,
+  type Studio3dPreviewMesh,
+  type Studio3dProject
+} from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
+import { readHistory } from '../maker/install.ts'
+import { resolveSimsFolder } from '../maker/sims.ts'
 import type { AppContext } from '../ports.ts'
+import { truncateCodePoints } from '../requests/names.ts'
+import { oneAtATime } from '../safety/lock.ts'
+import { installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
+import { decodePng, encodePng } from './package/index.ts'
+import { createStudio3dStore, sha256Hex, STUDIO3D_PROJECT_ID, type StoredStudio3dProject } from './projects/store.ts'
+import {
+  averageArgb,
+  buildPictureGeometry,
+  fitTexture,
+  isInstallable,
+  isPictureArchetype,
+  shippedDonorFor,
+  type DonorFor,
+  type PictureArchetype
+} from './projects/templates.ts'
 
 export type Studio3dCreatorChannel =
   | 'studio3d:projects'
@@ -14,44 +42,269 @@ export type Studio3dCreatorChannel =
   | 'studio3d:delete-project'
 
 const NOT_STARTED: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
+/** delete-project's answer when only Sims Helper's own copy went: nothing in her game folder changed. */
+const NOTHING_TO_DO: FixOutcome = { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
 
-// PR 3D-4 owns this file first (Picture mode); 3D-8 and 3D-12 extend it in turn. Until then every channel answers
-// a clean not-ready shape, opens no dialog, and reads or writes nothing.
-export function studio3dCreatorHandlers(_ctx: AppContext): Handlers<Studio3dCreatorChannel> {
+const PICKED_BYTES_AT_MOST = 25 * 1024 * 1024
+const PNG_BYTES_AT_MOST = 8 * 1024 * 1024
+const PREVIEWS_AT_MOST = 4
+const PREVIEW_LIFE_MS = 15 * 60 * 1000
+const TITLE_CODE_POINTS_AT_MOST = 60
+const NAME_CODE_POINTS_AT_MOST = 80
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+
+const DEFAULT_TITLE: Record<PictureArchetype, string> = { 'wall-painting': 'My painting', rug: 'My rug' }
+
+/** What she reads on a creation whose kind cannot go into the game yet (its donor object is not measured). */
+export const NOT_INSTALLABLE_YET: Record<PictureArchetype, string> = {
+  'wall-painting': 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then this button will work.',
+  rug: 'Rugs can’t go into your game just yet. Tyler is checking them first, and then this button will work.'
+}
+
+const UNREADABLE_PICTURE = 'Sims Helper could not read that picture. Try another one, like a photo or a PNG.'
+const NOT_SAVED = 'Sims Helper could not save your creation. Try again in a moment.'
+
+function notReadyPreview(req: Studio3dCreateRequest | undefined): Studio3dCreatePreview {
+  return { id: '', projectId: req?.projectId ?? '', text: '', sendsToClaude: false, eligibility: { kind: 'not-ready' }, estimatedMaxCents: 0 }
+}
+
+/** The PNG, JPEG or WebP signature at the start of a file, else null. */
+function imageKind(bytes: Uint8Array): 'png' | 'jpeg' | 'webp' | null {
+  const at = (i: number): number => bytes[i] ?? -1
+  if (at(0) === 0x89 && at(1) === 0x50 && at(2) === 0x4e && at(3) === 0x47) return 'png'
+  if (at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) return 'jpeg'
+  const ascii = (from: number, to: number): string => String.fromCharCode(...bytes.subarray(from, to))
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp'
+  return null
+}
+
+function cleanTitle(raw: unknown, archetype: PictureArchetype): string {
+  const text = typeof raw === 'string' ? raw.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim() : ''
+  const title = truncateCodePoints(text, TITLE_CODE_POINTS_AT_MOST).trim()
+  return title === '' ? DEFAULT_TITLE[archetype] : title
+}
+
+function hexOf(argb: number): string {
+  return `#${(argb & 0xffffff).toString(16).padStart(6, '0')}`
+}
+
+interface Pending {
+  at: number
+  projectId: string | null
+  archetype: PictureArchetype
+  title: string
+  imagePng: Uint8Array
+}
+
+export interface Studio3dCreatorOptions {
+  enabled?: boolean // defaults to STUDIO3D_READY; tests turn it off
+  donorFor?: DonorFor // defaults to the shipped templates' donors
+}
+
+export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreatorOptions = {}): Handlers<Studio3dCreatorChannel> {
+  const enabled = options.enabled ?? STUDIO3D_READY
+  const donorFor = options.donorFor ?? shippedDonorFor
+  const store = createStudio3dStore({ gate: ctx.gate, paths: ctx.paths })
+  const pending = new Map<string, Pending>()
+
+  const installNote = (archetype: PictureArchetype): string | null =>
+    isInstallable(donorFor(archetype)) ? null : NOT_INSTALLABLE_YET[archetype]
+
+  /** The project as she sees it: what is in Mods now, read from History and the file itself. */
+  async function present(stored: StoredStudio3dProject, sims: string | null, journal: Awaited<ReturnType<typeof readHistory>>): Promise<Studio3dProject> {
+    const project = { ...stored.project, swatches: stored.project.swatches.map((s) => ({ ...s })) }
+    project.lastError = installNote(stored.archetype)
+    const onDisk = sims !== null && journal !== null ? await reconcileInstall(sims, journal, stored) : null
+    if (onDisk?.ok) {
+      const newest = onDisk.active.find((file) => file.sha256 === stored.installed?.sha256) ?? onDisk.active[onDisk.active.length - 1]
+      if (newest !== undefined) {
+        project.status = 'installed'
+        project.installedFolder = newest.rel.split('/')[0]!
+        project.installedGroupId = studio3dGroupId(project.id)
+        project.lastEntryId = newest.entryId ?? project.lastEntryId
+      } else {
+        // An install she undid in History, or a file she took out herself: built and ready to install again.
+        if (project.status === 'installed') project.status = 'ready'
+        project.installedFolder = null
+        project.installedGroupId = null
+      }
+    }
+    return project
+  }
+
   return {
     async 'studio3d:projects'() {
-      return []
+      if (!enabled) return []
+      await ctx.startupRecovery()
+      const stored = await store.list()
+      if (stored.length === 0) return []
+      const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
+      const out: Studio3dProject[] = []
+      for (const item of stored) out.push(await present(item, sims, journal))
+      return out.sort((a, b) => (a.updatedAt === b.updatedAt ? (a.id < b.id ? 1 : -1) : a.updatedAt < b.updatedAt ? 1 : -1))
     },
-    async 'studio3d:preview-mesh'() {
-      return null
-    },
-    async 'studio3d:pick-image'() {
-      return { status: 'refused', why: 'not-ready' }
-    },
-    async 'studio3d:create-preview'(req: Studio3dCreateRequest): Promise<Studio3dCreatePreview> {
+
+    async 'studio3d:preview-mesh'(req): Promise<Studio3dPreviewMesh | null> {
+      if (!enabled || !req || typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return null
+      if (req.swatchIndex !== undefined && req.swatchIndex !== 0) return null // color variants come with PR 3D-9
+      const got = await store.get(req.projectId)
+      if (!got.ok || got.stored === null) return null
+      const texture = await store.readTexture(got.stored)
+      if (texture === null) return null
+      const geom = buildPictureGeometry(got.stored.archetype, got.stored.aspect)
       return {
-        id: '',
-        projectId: req.projectId ?? '',
-        text: '',
+        projectId: req.projectId,
+        lod: req.lod === 1 || req.lod === 2 ? req.lod : 0, // all three LODs are the same 12-triangle box
+        positions: geom.positions,
+        normals: geom.normals,
+        uvs: geom.uvs,
+        indices: Uint32Array.from(geom.indices),
+        texture: { width: texture.width, height: texture.height, rgba: texture.rgba },
+        bounds: geom.bounds
+      }
+    },
+
+    async 'studio3d:pick-image'(): Promise<Studio3dPickedImage> {
+      if (!enabled) return { status: 'refused', why: 'not-ready' }
+      const path = await ctx.pickImage().catch(() => null)
+      if (path === null) return { status: 'cancelled' }
+      let bytes: Uint8Array
+      try {
+        const file = await openForRead(path)
+        try {
+          if (file.identity?.isFile === false) return { status: 'refused', why: 'not-an-image' }
+          if (file.size > PICKED_BYTES_AT_MOST) return { status: 'refused', why: 'too-big' }
+          bytes = new Uint8Array(file.size)
+          const read = await file.read(bytes, 0)
+          if (read !== file.size) return { status: 'refused', why: 'not-an-image' }
+        } finally {
+          await file.close()
+        }
+      } catch {
+        return { status: 'refused', why: 'not-an-image' }
+      }
+      if (imageKind(bytes) === null) return { status: 'refused', why: 'not-an-image' }
+      // Only a short, redacted name goes back; never the path.
+      const name = truncateCodePoints(ctx.redact(basename(path, extname(path))).replace(CONTROL, ' ').trim(), NAME_CODE_POINTS_AT_MOST)
+      return { status: 'picked', name, bytes }
+    },
+
+    async 'studio3d:create-preview'(req): Promise<Studio3dCreatePreview> {
+      if (!enabled || !req || req.mode !== 'picture' || !isPictureArchetype(req.archetype)) return notReadyPreview(req)
+      const imagePng = req.imagePng
+      if (!(imagePng instanceof Uint8Array) || imagePng.length === 0 || imagePng.length > PNG_BYTES_AT_MOST) return notReadyPreview(req)
+      const projectId = typeof req.projectId === 'string' && STUDIO3D_PROJECT_ID.test(req.projectId) ? req.projectId : null
+      const now = ctx.clock.now().getTime()
+      for (const [id, item] of pending) if (now - item.at > PREVIEW_LIFE_MS) pending.delete(id)
+      while (pending.size >= PREVIEWS_AT_MOST) pending.delete(pending.keys().next().value!)
+      const id = `s3p-${ctx.newId()}`
+      pending.set(id, { at: now, projectId, archetype: req.archetype, title: cleanTitle(req.title, req.archetype), imagePng: new Uint8Array(imagePng) })
+      return {
+        id,
+        projectId: projectId ?? '',
+        text: 'Your picture stays on this PC. Nothing is sent anywhere.',
         sendsToClaude: false,
-        eligibility: { kind: 'not-ready' },
+        eligibility: { kind: 'ok' },
         estimatedMaxCents: 0
       }
     },
-    async 'studio3d:create'() {
-      return { status: 'not-ready' }
+
+    async 'studio3d:create'(req): Promise<Studio3dCreateResult> {
+      if (!enabled) return { status: 'not-ready' }
+      const previewId = req && typeof req.previewId === 'string' ? req.previewId : ''
+      const item = pending.get(previewId)
+      pending.delete(previewId)
+      if (item === undefined || ctx.clock.now().getTime() - item.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
+
+      let fitted
+      try {
+        const image = decodePng(item.imagePng)
+        fitted = { aspect: { width: image.width, height: image.height }, texture: fitTexture(image) }
+      } catch {
+        return { status: 'failed', projectId: item.projectId, why: 'invalid-output', message: UNREADABLE_PICTURE }
+      }
+      const texturePng = encodePng(fitted.texture)
+      const textureSha256 = sha256Hex(texturePng)
+      const nowIso = ctx.clock.now().toISOString()
+      const geom = buildPictureGeometry(item.archetype, fitted.aspect)
+      const swatch = { index: 0, name: 'Original', colorHex: hexOf(averageArgb(fitted.texture)) }
+
+      const build = (previous: StoredStudio3dProject | null, id: string): StoredStudio3dProject => ({
+        project: {
+          id,
+          createdAt: previous?.project.createdAt ?? nowIso,
+          updatedAt: nowIso,
+          title: item.title,
+          mode: 'picture',
+          archetype: item.archetype,
+          status: 'ready',
+          swatchCount: 1,
+          swatches: [swatch],
+          triangles: geom.indices.length / 3,
+          spentCents: previous?.project.spentCents ?? 0,
+          installedFolder: previous?.project.installedFolder ?? null,
+          installedGroupId: previous?.project.installedGroupId ?? null,
+          lastEntryId: previous?.project.lastEntryId ?? null,
+          lastError: installNote(item.archetype)
+        },
+        archetype: item.archetype,
+        aspect: fitted.aspect,
+        version: previous === null ? 1 : previous.version + 1,
+        textureSha256,
+        installed: previous?.installed ?? null
+      })
+
+      const id = item.projectId ?? `s3-${ctx.newId()}`
+      if (!STUDIO3D_PROJECT_ID.test(id)) return { status: 'failed', projectId: null, why: 'error', message: NOT_SAVED }
+      return await oneAtATime(projectLock(id), async () => {
+        let previous: StoredStudio3dProject | null = null
+        if (item.projectId !== null) {
+          const got = await store.get(item.projectId)
+          if (!got.ok || got.stored === null || got.stored.archetype !== item.archetype) {
+            return { status: 'failed', projectId: item.projectId, why: 'error', message: NOT_SAVED }
+          }
+          previous = got.stored
+        }
+        const next = build(previous, id)
+        const saved = await store.save(next, texturePng)
+        if (!saved) return { status: 'failed', projectId: item.projectId, why: 'error', message: NOT_SAVED }
+        return { status: 'ready', project: next.project }
+      })
     },
+
     async 'studio3d:job-cancel'() {
-      return { status: 'nothing-running' }
+      return { status: 'nothing-running' } // Picture mode runs no jobs
     },
+
     async 'studio3d:qa-sheet'() {
-      return { status: 'not-ready' }
+      return { status: 'not-ready' } // the visual check belongs to Describe it (PR 3D-8)
     },
-    async 'studio3d:install'() {
-      return NOT_STARTED
+
+    async 'studio3d:install'(req) {
+      if (!enabled) return NOT_STARTED
+      return await installStudio3dProject(ctx, { store, donorFor }, req)
     },
-    async 'studio3d:delete-project'() {
-      return NOT_STARTED
+
+    // Deletes Sims Helper's own copy of a creation. One that is in her game stays until she undoes its install in
+    // History: delete never touches Mods. Answers nothing-to-do once deleted, since nothing in her game changed.
+    async 'studio3d:delete-project'(req) {
+      if (!enabled) return NOT_STARTED
+      const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
+      if (!STUDIO3D_PROJECT_ID.test(projectId)) return NOT_STARTED
+      return await oneAtATime(projectLock(projectId), async () => {
+        const got = await store.get(projectId)
+        if (!got.ok) return NOT_STARTED
+        if (got.stored === null) return NOTHING_TO_DO
+        const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
+        if (sims === null) {
+          if (got.stored.installed !== null) return NOT_STARTED // it may still be in a Sims folder she can't see now
+        } else {
+          if (journal === null) return NOT_STARTED
+          const onDisk = await reconcileInstall(sims, journal, got.stored)
+          if (!onDisk.ok || onDisk.active.length > 0 || onDisk.conflicts.length > 0) return NOT_STARTED
+        }
+        return (await store.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
+      })
     }
   }
 }

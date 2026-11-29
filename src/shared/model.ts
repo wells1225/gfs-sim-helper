@@ -941,7 +941,7 @@ export interface Studio3dPcStatus {
  * Off until PR 3D-4 turns Picture mode on. While false, every studio3d:* channel after Phase 1 answers a clean
  * not-ready shape and changes nothing. Shared so main's stubs and the renderer read the same flag.
  */
-export const STUDIO3D_READY: boolean = false
+export const STUDIO3D_READY: boolean = true
 
 /** One downloadable unit of the add-on. A Studio3dItemId (what she sees) maps to one or more of these. */
 export type Studio3dComponentId =

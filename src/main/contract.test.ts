@@ -2205,11 +2205,12 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
     ])
   })
 
-  it('keeps the feature off, and every stub answers not-ready without a dialog or a write', async () => {
-    expect(STUDIO3D_READY).toBe(false)
+  // PR 3D-4 turned Picture mode on. With the feature off, every channel still answers not-ready without a dialog or a write.
+  it('turned off, every stub answers not-ready without a dialog or a write', async () => {
+    expect(STUDIO3D_READY).toBe(true)
     const { ctx, written, picked } = v060Context()
-    const addon = studio3dAddonHandlers(ctx)
-    const creator = studio3dCreatorHandlers(ctx)
+    const addon = studio3dAddonHandlers(ctx, { enabled: false })
+    const creator = studio3dCreatorHandlers(ctx, { enabled: false })
     const notReadyAddon = await addon['studio3d:addon-status']()
     expect(notReadyAddon.ready).toBe(false)
     expect((await addon['studio3d:addon-install']({ by: 'install-all' })).status).toBe('refused')
