@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Finding, ModFile, RuleId } from '../../shared/model.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { runRules } from './index.ts'
+import { parseResourceCfgDetails } from '../inventory/resource-cfg.ts'
 import { archive, cleanScan, crashLog, log, other, pkg, script, type ScanInput } from './testing.ts'
 
 const CLEAN_FACTS = cleanScan().facts
@@ -264,6 +265,345 @@ describe('package-too-deep', () => {
     expect(finding!.fixes).toEqual([{ fix: 'move-package-up', files: ['CAS/a/b/c/d/e/six.package'] }])
     const unreadable = { ...scan, inventory: { ...scan.inventory, resourceCfg: { status: 'unreadable', detail: 'EACCES' } as const } }
     expect(only(unreadable, 'package-too-deep')).toEqual([])
+  })
+
+  it('never offers to flatten every package when Resource.cfg loads no folder at all: broken-resource-cfg repairs it instead', () => {
+    const scan = withFiles(files)
+    const zero = { ...scan, inventory: { ...scan.inventory, resourceCfg: { status: 'ok', maxPackageDepth: 0 } as const } }
+    expect(only(zero, 'package-too-deep')).toEqual([])
+    expect(only(zero, 'broken-resource-cfg').map((f) => f.fixes)).toEqual([[{ fix: 'repair-resource-cfg' }]])
+  })
+
+  it('never moves a package that a named-subfolder line in her Resource.cfg loads on purpose', () => {
+    const scan = withFiles([pkg('Overrides/High/part.package')])
+    const named = { status: 'ok', maxPackageDepth: 1, hasNamedSubfolders: true } as const
+    expect(only({ ...scan, inventory: { ...scan.inventory, resourceCfg: named } }, 'package-too-deep')).toEqual([])
+    const parsed = parseResourceCfgDetails('PackedFile */*.package\nPackedFile Overrides/High/*.package')
+    expect(parsed).toEqual({ maxPackageDepth: 1, hasNamedSubfolders: true })
+    const fromText = { ...scan, inventory: { ...scan.inventory, resourceCfg: { status: 'ok', ...parsed } as const } }
+    expect(only(fromText, 'package-too-deep')).toEqual([])
+  })
+})
+
+describe('broken-resource-cfg', () => {
+  const withCfg = (resourceCfg: ScanInput['inventory']['resourceCfg'], files?: ModFile[]): ScanInput => {
+    const scan = files ? withFiles(files) : cleanScan()
+    return { ...scan, inventory: { ...scan.inventory, resourceCfg } }
+  }
+
+  it('is quiet for a healthy Resource.cfg', () => {
+    expect(only(withCfg({ status: 'ok', maxPackageDepth: 5 }), 'broken-resource-cfg')).toEqual([])
+    expect(only(withCfg({ status: 'ok', maxPackageDepth: 1 }), 'broken-resource-cfg')).toEqual([])
+  })
+
+  it('is quiet for a custom Resource.cfg that loads named folders, and still repairs a root-only one', () => {
+    expect(only(withCfg({ status: 'ok', maxPackageDepth: 0, hasNamedSubfolders: true }), 'broken-resource-cfg')).toEqual([])
+    expect(only(withCfg({ status: 'ok', maxPackageDepth: 0 }), 'broken-resource-cfg').map((f) => f.fixes)).toEqual([
+      [{ fix: 'repair-resource-cfg' }]
+    ])
+  })
+
+  const repair = [{ fix: 'repair-resource-cfg' }]
+  it.each([
+    ['missing', { status: 'missing' } as const, 'Resource.cfg is missing from your mods folder', repair],
+    ['zero-depth', { status: 'ok', maxPackageDepth: 0 } as const, 'Resource.cfg is stopping mods in subfolders from loading', repair],
+    // A file it cannot read cannot be backed up first, so the repair would only ever be refused: advice only.
+    ['unreadable', { status: 'unreadable', detail: 'EACCES' } as const, 'Resource.cfg could not be read properly', []]
+  ])('fires as a stop when it is %s, with the repair fix only when it can be done', (_name, cfg, title, fixes) => {
+    const [finding, ...rest] = only(withCfg(cfg), 'broken-resource-cfg')
+    expect(rest).toEqual([])
+    expect(finding).toMatchObject({
+      id: 'broken-resource-cfg',
+      severity: 'stop',
+      certainty: 'file-problem',
+      title,
+      fixes,
+      files: [],
+      groupIds: [],
+      next: 'none'
+    })
+  })
+
+  it('does not call a missing Resource.cfg broken when she has no mods, or when there is no Mods folder', () => {
+    expect(only(withCfg({ status: 'missing' }, [other('readme.txt')]), 'broken-resource-cfg')).toEqual([])
+    const scan = withCfg({ status: 'unreadable', detail: 'gone' })
+    expect(only({ ...scan, inventory: { ...scan.inventory, modsDirState: 'missing' } }, 'broken-resource-cfg')).toEqual([])
+  })
+
+  it('comes before every warn, after mods-off', () => {
+    const scan = withCfg({ status: 'missing' })
+    const offScan = { ...scan, facts: { ...scan.facts, options: { status: 'ok', mods: 'off', scriptMods: 'on' } as const } }
+    expect(runRules(offScan).map((f) => f.rule).slice(0, 2)).toEqual(['mods-off', 'broken-resource-cfg'])
+  })
+})
+
+describe('known-ui-mod', () => {
+  const UPDATED = '2026-11-15T17:00:00.000Z'
+  const uiCheats = (modifiedAt: string) => [
+    script('UI_Cheats/ui_cheats_extension.ts4script', ['ui_cheats/__init__.pyc', 'ui_cheats/cheats.pyc'], { modifiedAt }),
+    pkg('UI_Cheats/ui_cheats_extension.package', { modifiedAt })
+  ]
+
+  it('stays quiet for an up-to-date UI mod when nothing says the menus are broken', () => {
+    expect(only(withFiles(uiCheats('2026-11-16T00:00:00.000Z')), 'known-ui-mod')).toEqual([])
+  })
+
+  it('fires when she picked broken menus', () => {
+    const [finding] = only(withFiles(uiCheats('2026-11-16T00:00:00.000Z'), { symptom: 'broken-ui' }), 'known-ui-mod')
+    expect(finding).toMatchObject({
+      id: 'known-ui-mod:dir:ui_cheats:ui-cheats',
+      severity: 'warn',
+      certainty: 'likely',
+      groupIds: ['dir:ui_cheats'],
+      fixes: [{ fix: 'disable-group', groupId: 'dir:ui_cheats' }],
+      files: ['UI_Cheats/ui_cheats_extension.ts4script', 'UI_Cheats/ui_cheats_extension.package']
+    })
+    expect(finding!.title).toContain('often breaks after updates')
+  })
+
+  it('fires when the game wrote a UI error log', () => {
+    const scan = withFiles(uiCheats('2026-11-16T00:00:00.000Z'), { logs: [log({ file: 'lastUIException_1.txt', kind: 'uiException' })] })
+    const [finding] = only(scan, 'known-ui-mod')
+    expect(finding!.title).toContain('often breaks menus')
+  })
+
+  it('fires when the mod is older than the game update, and not when it is the same age or the date is unknown', () => {
+    const [finding] = only(withFiles(uiCheats('2026-11-01T00:00:00.000Z')), 'known-ui-mod')
+    expect(finding!.title).toContain('may need an update')
+    expect(only(withFiles(uiCheats(UPDATED)), 'known-ui-mod')).toEqual([])
+    const noDate = withFiles(uiCheats('2026-11-01T00:00:00.000Z'))
+    expect(only({ ...noDate, facts: { ...noDate.facts, gameUpdatedAt: null } }, 'known-ui-mod')).toEqual([])
+  })
+
+  it('never flags a mod that is not a known UI mod', () => {
+    expect(only(withFiles([script('Cool/cool.ts4script', ['cool/a.pyc'])], { symptom: 'broken-ui' }), 'known-ui-mod')).toEqual([])
+  })
+
+  it('leaves a mod a log already names to log-names-mod, so it gets one card', () => {
+    const scan = withFiles(uiCheats('2026-11-16T00:00:00.000Z'), {
+      symptom: 'broken-ui',
+      logs: [log({ modHints: ['c:/dev/ui_cheats/cheats'] })]
+    })
+    expect(only(scan, 'log-names-mod').map((f) => f.groupIds)).toEqual([['dir:ui_cheats']])
+    expect(only(scan, 'known-ui-mod')).toEqual([])
+  })
+
+  it('in a UI mod folder that also holds her CC, targets only the UI mod files by their own names, never the CC', () => {
+    const files = [
+      script('UI_Cheats_Extension/UI_Cheats_Extension.ts4script', ['ui_cheats/__init__.pyc']),
+      pkg('UI_Cheats_Extension/CuteDress.package')
+    ]
+    const [finding, ...rest] = only(withFiles(files, { symptom: 'broken-ui' }), 'known-ui-mod')
+    expect(rest).toEqual([])
+    expect(finding).toMatchObject({
+      files: ['UI_Cheats_Extension/UI_Cheats_Extension.ts4script'],
+      fixes: [{ fix: 'set-aside-files', files: ['UI_Cheats_Extension/UI_Cheats_Extension.ts4script'] }]
+    })
+    // A folder name with a space is no different: the folder name never makes CC look like the UI mod.
+    const spaced = [
+      script('UI Cheats/ui_cheats_extension.ts4script', ['ui_cheats/__init__.pyc']),
+      pkg('UI Cheats/ui_cheats_extension.package'),
+      pkg('UI Cheats/CuteDress.package')
+    ]
+    const [spacedFinding] = only(withFiles(spaced, { symptom: 'broken-ui' }), 'known-ui-mod')
+    expect(spacedFinding).toMatchObject({
+      files: ['UI Cheats/ui_cheats_extension.ts4script', 'UI Cheats/ui_cheats_extension.package'],
+      fixes: [{ fix: 'set-aside-files', files: ['UI Cheats/ui_cheats_extension.ts4script', 'UI Cheats/ui_cheats_extension.package'] }]
+    })
+  })
+
+  describe('a mixed folder holding fresh UI Cheats beside an old More Columns package and unrelated CC', () => {
+    const FRESH = '2026-11-16T00:00:00.000Z'
+    const mixed = [
+      script('UI_Mods/UI_Cheats_Extension.ts4script', ['ui_cheats/__init__.pyc'], { modifiedAt: FRESH }),
+      pkg('UI_Mods/UI_Cheats_Extension.package', { modifiedAt: FRESH }),
+      pkg('UI_Mods/more_cas_columns.package', { modifiedAt: '2026-11-01T00:00:00.000Z' }),
+      pkg('UI_Mods/hair.package', { modifiedAt: FRESH })
+    ]
+
+    it('with broken menus, offers one card per UI mod, each setting aside only its own files', () => {
+      const found = only(withFiles(mixed, { symptom: 'broken-ui' }), 'known-ui-mod')
+      expect(found.map((f) => f.id)).toEqual(['known-ui-mod:dir:ui_mods:more-columns', 'known-ui-mod:dir:ui_mods:ui-cheats'])
+      expect(found[0]).toMatchObject({
+        files: ['UI_Mods/more_cas_columns.package'],
+        fixes: [{ fix: 'set-aside-files', files: ['UI_Mods/more_cas_columns.package'] }]
+      })
+      expect(found[1]).toMatchObject({
+        files: ['UI_Mods/UI_Cheats_Extension.ts4script', 'UI_Mods/UI_Cheats_Extension.package'],
+        fixes: [{ fix: 'set-aside-files', files: ['UI_Mods/UI_Cheats_Extension.ts4script', 'UI_Mods/UI_Cheats_Extension.package'] }]
+      })
+      expect(found.flatMap((f) => f.files)).not.toContain('UI_Mods/hair.package')
+    })
+
+    it('with no menu symptom or UI log, flags only the old More Columns package', () => {
+      for (const symptom of ['closes', 'not-sure'] as const) {
+        const found = only(withFiles(mixed, { symptom }), 'known-ui-mod')
+        expect(found).toHaveLength(1)
+        expect(found[0]).toMatchObject({
+          id: 'known-ui-mod:dir:ui_mods:more-columns',
+          files: ['UI_Mods/more_cas_columns.package'],
+          fixes: [{ fix: 'set-aside-files', files: ['UI_Mods/more_cas_columns.package'] }]
+        })
+        expect(found[0]!.title).toContain('may need an update')
+      }
+    })
+  })
+
+  it.each([
+    ['an archive', archive('UI Stuff/my_backup.zip')],
+    ['a text file', other('UI Stuff/notes.txt')]
+  ])('a UI mod beside %s in its folder sets aside only its own files, never the whole folder', (_label, extra) => {
+    const files = [pkg('UI Stuff/ui_cheats_extension.package'), extra]
+    const [finding, ...rest] = only(withFiles(files, { symptom: 'broken-ui' }), 'known-ui-mod')
+    expect(rest).toEqual([])
+    expect(finding).toMatchObject({
+      files: ['UI Stuff/ui_cheats_extension.package'],
+      fixes: [{ fix: 'set-aside-files', files: ['UI Stuff/ui_cheats_extension.package'] }]
+    })
+    expect(finding!.fixes.some((r) => r.fix === 'disable-group')).toBe(false)
+  })
+
+  it('offers nothing for a "UI Cheats" folder when no file in it is named like the mod', () => {
+    const onlyCc = [pkg('UI Cheats/CuteDress.package')]
+    expect(only(withFiles(onlyCc, { symptom: 'broken-ui' }), 'known-ui-mod')).toEqual([])
+  })
+})
+
+describe('missing-dependency', () => {
+  const xmliLib = script('XMLInjector/XmlInjector_Script_v4.ts4script', ['xml_injector/__init__.pyc'])
+  const snippet = pkg('LittleMsSam/lms_autodress_xmlinjector_snippet.package')
+  const lot51Dependent = pkg('Lot51/lot51_cheats_needs_lot51_core.package')
+
+  it('fires once when mods mention XML Injector and it is not installed, with no fix', () => {
+    const [finding, ...rest] = only(withFiles([snippet, pkg('Hair/hair.package')]), 'missing-dependency')
+    expect(rest).toEqual([])
+    expect(finding).toMatchObject({
+      id: 'missing-dependency:xml-injector',
+      severity: 'warn',
+      certainty: 'likely',
+      title: 'XML Injector looks missing',
+      files: [snippet.relPath],
+      groupIds: ['dir:littlemssam'],
+      fixes: [],
+      next: 'none'
+    })
+    expect(finding!.detail).toContain('One of your mods')
+  })
+
+  it('never counts a folder name: CC in a folder named after a library needs nothing', () => {
+    const scan = withFiles([pkg('xml_injector/chair.package'), pkg('lot51_core/sofa.package')])
+    expect(only(scan, 'missing-dependency')).toEqual([])
+    const named = pkg('MyMods/lms_xmlinjector_snippet.package')
+    const [finding] = only(withFiles([named, pkg('xml_injector/chair.package')]), 'missing-dependency')
+    expect(finding).toMatchObject({ id: 'missing-dependency:xml-injector', files: [named.relPath] })
+    expect(finding!.evidence.join('\n')).toContain(named.relPath)
+    expect(finding!.evidence.join('\n')).not.toContain('chair.package')
+  })
+
+  it('is quiet when XML Injector is installed, with or without mods that use it', () => {
+    expect(only(withFiles([xmliLib, snippet]), 'missing-dependency')).toEqual([])
+    expect(only(withFiles([xmliLib]), 'missing-dependency')).toEqual([])
+  })
+
+  it('counts each mod that needs Lot 51 Core Library', () => {
+    const other51 = pkg('Lot51Kitchen/kitchen_needs_lot51core.package')
+    const [finding] = only(withFiles([lot51Dependent, other51]), 'missing-dependency')
+    expect(finding).toMatchObject({ id: 'missing-dependency:lot51-core', title: 'Lot 51 Core Library looks missing', groupIds: ['dir:lot51', 'dir:lot51kitchen'] })
+    // A script that carries the library's own module is the library, never a mod that needs it.
+    expect(only(withFiles([lot51Dependent, script('Bundle/bundle.ts4script', ['lot51_core/__init__.pyc'])]), 'missing-dependency')).toEqual([])
+    expect(finding!.detail).toContain('2 of your mods')
+    const lib = script('Lot51Core/lot51_core_library.ts4script', ['lot51_core/__init__.pyc'])
+    expect(only(withFiles([lot51Dependent, lib]), 'missing-dependency')).toEqual([])
+  })
+
+  it('flags a known script mod whose .package files are missing, and nothing when they are anywhere in Mods', () => {
+    const ww = script('WickedWhims/TURBODRIVER_WickedWhims_Scripts.ts4script', ['turbodriver/wickedwhims/main.pyc'])
+    const [finding] = only(withFiles([ww]), 'missing-dependency')
+    expect(finding).toMatchObject({ id: 'missing-dependency:companion:dir:wickedwhims', groupIds: ['dir:wickedwhims'], files: [ww.relPath], fixes: [] })
+    expect(finding!.title).toBe('WickedWhims looks like it is missing its package file')
+    expect(only(withFiles([ww, pkg('WickedWhims/TURBODRIVER_WickedWhims_Tuning.package')]), 'missing-dependency')).toEqual([])
+    expect(only(withFiles([ww, pkg('Other/TURBODRIVER_WickedWhims_Animations.package')]), 'missing-dependency')).toEqual([])
+  })
+
+  it('finds XML Injector in a shared script folder beside a UI mod, and never calls its own folder a dependent', () => {
+    const shared = [
+      script('Script Mods/ui_cheats_extension.ts4script', ['ui_cheats/__init__.pyc']),
+      script('Script Mods/XmlInjector_Script_v4.ts4script', ['xml_injector/__init__.pyc']),
+      pkg('Script Mods/ui_cheats_extension.package'),
+      snippet
+    ]
+    expect(only(withFiles(shared), 'missing-dependency')).toEqual([])
+  })
+
+  it('an unrelated script beside a mod that needs XML Injector is not the library', () => {
+    const files = [pkg('MyMods/CoolTrait_XMLInjector_Snippet.package'), script('MyMods/UnrelatedHelper.ts4script', ['unrelated_helper/main.pyc'])]
+    const ids = only(withFiles(files), 'missing-dependency').map((f) => f.id)
+    expect(ids).toContain('missing-dependency:xml-injector')
+    // A folder named after the library does not make an unrelated script in it the library.
+    const inLibFolder = [pkg('MyMods/CoolTrait_XMLInjector_Snippet.package'), script('XML_Injector_Stuff/UnrelatedHelper.ts4script', ['unrelated_helper/main.pyc'])]
+    expect(only(withFiles(inLibFolder), 'missing-dependency').map((f) => f.id)).toContain('missing-dependency:xml-injector')
+  })
+
+  it('a dependent whose name or modules only mention XML Injector still needs the real library', () => {
+    const byName = script('MyMod/needs_xml_injector.ts4script', ['my_mod/main.pyc'])
+    const byEntry = script('MyMod/custom.ts4script', ['my_mod/xml_injector_adapter.pyc'])
+    for (const dependent of [byName, byEntry]) {
+      expect(only(withFiles([dependent]), 'missing-dependency').map((f) => f.id)).toContain('missing-dependency:xml-injector')
+    }
+    const realByName = script('XMLInjector/Scumbumbo_XMLInjector_Script_v4.ts4script', ['other/__init__.pyc'])
+    const realByModule = script('Scripts/bundle.ts4script', ['xml_injector/__init__.pyc'])
+    for (const lib of [realByName, realByModule]) {
+      expect(only(withFiles([byName, byEntry, lib]), 'missing-dependency').map((f) => f.id)).not.toContain('missing-dependency:xml-injector')
+    }
+  })
+
+  it('an unrelated .package beside a known script mod is not its companion package', () => {
+    const ui = script('UI Cheats/UI_Cheats_Extension.ts4script', ['ui_cheats/__init__.pyc'])
+    const dress = pkg('UI Cheats/CuteDress.package')
+    const ids = only(withFiles([ui, dress]), 'missing-dependency').map((f) => f.id)
+    expect(ids).toContain('missing-dependency:companion:dir:ui cheats')
+    expect(only(withFiles([ui, dress, pkg('UI Cheats/UI_Cheats_Extension.package')]), 'missing-dependency')).toEqual([])
+  })
+
+  it('an XML Injector add-on script beside a mod that needs XML Injector is not the library', () => {
+    const files = [pkg('MyMods/needs_xmlinjector.package'), script('MyMods/XmlInjector_Script_AddOn.ts4script', ['my_addon/main.pyc'])]
+    expect(only(withFiles(files), 'missing-dependency').map((f) => f.id)).toContain('missing-dependency:xml-injector')
+  })
+
+  it('a script that only adds to Lot 51 Core is not the library, while a versioned library file is', () => {
+    const adapter = script('MyMod/lot51_core_adapter.ts4script', ['my_mod/adapter.pyc'])
+    expect(only(withFiles([adapter]), 'missing-dependency').map((f) => f.id)).toContain('missing-dependency:lot51-core')
+    for (const libName of ['lot51_core_library_v1.25', 'lot51_core_v1.20', 'lot51_core_1.20', 'lot51_core', 'Lot51CoreLibrary']) {
+      const lib = script(`Lot51/${libName}.ts4script`, ['other/__init__.pyc'])
+      expect(only(withFiles([adapter, lib]), 'missing-dependency').map((f) => f.id)).not.toContain('missing-dependency:lot51-core')
+    }
+  })
+
+  it('checks every known script mod in a shared folder for its companion package', () => {
+    const files = [
+      script('Script Mods/UI_Cheats_Extension.ts4script', ['ui_cheats/__init__.pyc']),
+      pkg('Script Mods/UI_Cheats_Extension.package'),
+      script('Script Mods/Tmex-BetterBuildBuy.ts4script', ['tmex_betterbuildbuy/main.pyc'])
+    ]
+    const found = only(withFiles(files), 'missing-dependency')
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({
+      id: 'missing-dependency:companion:dir:script mods:better-buildbuy',
+      groupIds: ['dir:script mods'],
+      files: ['Script Mods/Tmex-BetterBuildBuy.ts4script']
+    })
+    expect(found[0]!.title).toBe('Better BuildBuy looks like it is missing its package file')
+    expect(only(withFiles([...files, pkg('Script Mods/Tmex-BetterBuildBuy.package')]), 'missing-dependency')).toEqual([])
+    // Beside a known mod that ships alone, the card still names the mod, never the folder.
+    const beside = [script('Script Mods/mc_cmd_center.ts4script', ['mc_cmd_center/a.pyc']), script('Script Mods/Tmex-BetterBuildBuy.ts4script', ['tmex_betterbuildbuy/main.pyc'])]
+    const [alone, ...more] = only(withFiles(beside), 'missing-dependency')
+    expect(more).toEqual([])
+    expect(alone!.title).toBe('Better BuildBuy looks like it is missing its package file')
+    expect(alone!.files).toEqual(['Script Mods/Tmex-BetterBuildBuy.ts4script'])
+  })
+
+  it('never asks for a companion package for script mods that ship alone', () => {
+    expect(only(withFiles([script('MCCC/mc_cmd_center.ts4script', ['mc_cmd_center/a.pyc'])]), 'missing-dependency')).toEqual([])
   })
 })
 
@@ -549,6 +889,16 @@ function everythingScan(withCause: boolean): ScanInput {
   })
 }
 
+/** A scan where the three v0.5.0 rules fire: no Resource.cfg, an old UI mod, a snippet without XML Injector. */
+function v05Scan(): ScanInput {
+  const files = [
+    script('UI_Cheats/ui_cheats_extension.ts4script', ['ui_cheats/__init__.pyc'], { modifiedAt: '2026-11-01T00:00:00.000Z' }),
+    pkg('LittleMsSam/lms_autodress_xmlinjector_snippet.package')
+  ]
+  const scan = withFiles(files, { logs: [log({ file: 'lastUIException_1.txt', kind: 'uiException' })] })
+  return { ...scan, inventory: { ...scan.inventory, resourceCfg: { status: 'missing' } } }
+}
+
 describe('the words on real findings', () => {
   it('match the reviewed snapshot', () => {
     const words = (withCause: boolean) =>
@@ -559,6 +909,22 @@ describe('the words on real findings', () => {
   it('cover every rule', () => {
     const rules = new Set([...runRules(everythingScan(true)), ...runRules(everythingScan(false))].map((f) => f.rule))
     expect(rules.size).toBe(13)
+    // The v0.5.0 rules fire on a scan of their own, so the reviewed snapshot above stays as it was.
+    for (const f of runRules(v05Scan())) rules.add(f.rule)
+    expect(rules.size).toBe(16)
+  })
+
+  it('the v0.5.0 rules never show a path, module name or log name either', () => {
+    const scan = v05Scan()
+    const technical = [
+      ...scan.inventory.files.flatMap((f) => [f.relPath, f.relPath.split('/').pop()!, ...(f.kind === 'script' && f.script.status === 'ok' ? f.script.entries : [])]),
+      ...scan.logs.map((l) => l.file)
+    ]
+    const fresh = runRules(scan).filter((f) => ['broken-resource-cfg', 'known-ui-mod', 'missing-dependency'].includes(f.rule))
+    expect(fresh.map((f) => f.rule).sort()).toEqual(['broken-resource-cfg', 'known-ui-mod', 'missing-dependency', 'missing-dependency'])
+    for (const finding of fresh) {
+      for (const text of technical) expect(`${finding.title} ${finding.detail}`, `${finding.id} shows ${text}`).not.toContain(text)
+    }
   })
 
   it('never show a path, module name, hint or category id', () => {
@@ -576,5 +942,18 @@ describe('the words on real findings', () => {
         }
       }
     }
+  })
+})
+
+describe('a mod still in its zip is not installed (re-check 8)', () => {
+  it('an archive-only CurseForge group named like a UI mod gets no known-ui-mod finding', () => {
+    const zip = archive('BetterBuildBuy.zip', { groupId: 'cf:555' })
+    const scan = cleanScan({ files: [zip], labels: { 'cf:555': 'Better BuildBuy' }, symptom: 'broken-ui' })
+    expect(only(scan, 'known-ui-mod')).toEqual([])
+  })
+
+  it('an XML Injector zip or notes file alone never says the library is missing', () => {
+    expect(only(withFiles([archive('xml_injector.zip')]), 'missing-dependency')).toEqual([])
+    expect(only(withFiles([other('Notes/xml_injector_notes.txt')]), 'missing-dependency')).toEqual([])
   })
 })

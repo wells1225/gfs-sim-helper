@@ -2,11 +2,24 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Handlers } from '../../shared/ipc.ts'
 import type { LocateView, Progress, Settings, Symptom } from '../../shared/model.ts'
+import {
+  beginSnapshotCommit,
+  endSnapshotCommit,
+  folderWriteEpoch,
+  hasActiveFolderWrite,
+  waitForFolderWrites
+} from '../autofix/index.ts'
 import { locate } from '../locate/index.ts'
 import type { AppContext } from '../ports.ts'
 import { buildReport } from '../report/index.ts'
 import { runScan, sameFolderPath } from './index.ts'
-import { folderFingerprint, recordScanSnapshot } from './snapshot.ts'
+import {
+  folderFingerprint,
+  recordScanSnapshot,
+  removeScanSnapshot,
+  writeScanSnapshot,
+  type RecordScanSnapshotOutcome
+} from './snapshot.ts'
 
 export type ScanChannel =
   | 'settings:get'
@@ -26,11 +39,16 @@ const VALID_SYMPTOMS = new Set<Symptom>([
   'closes',
   'freezes',
   'wont-load',
+  'broken-ui',
+  'mods-not-showing',
+  'world-select-loop',
   'one-save-or-lot',
   'not-sure'
 ])
 
 const PROGRESS_THROTTLE_MS = 100
+/** How many times a check-up looks again when her files change while it runs, before it gives up. */
+const MAX_WRITE_RETRIES = 3
 
 async function readSettings(settingsPath: string): Promise<Settings> {
   try {
@@ -176,47 +194,125 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
         }
       }
 
-      const result = await runScan(
-        ctx.scan,
-        {
-          ...located,
-          folder,
-          symptom
-        },
-        emitProgress
-      )
+      // A change to her files that starts or finishes while this look runs (an undo, a fix, auto-fix) makes it a look
+      // from before: it is thrown away, never published or returned, and the folder is looked at again once the
+      // change has ended. A snapshot a thrown-away look saved is put back before the snapshot lock is let go, so the
+      // next look to take the lock (this one again, or another check-up) always compares against the real baseline.
+      for (let attempt = 0; attempt < MAX_WRITE_RETRIES; attempt += 1) {
+        await waitForFolderWrites(ctx, folder.path)
+        const epochBefore = folderWriteEpoch(ctx, folder.path)
+        const changedSince = (): boolean =>
+          hasActiveFolderWrite(ctx, folder.path) || folderWriteEpoch(ctx, folder.path) !== epochBefore
 
-      if (result.status === 'done') {
+        const result = await runScan(
+          ctx.scan,
+          {
+            ...located,
+            folder,
+            symptom
+          },
+          emitProgress
+        )
+        if (result.status !== 'done') {
+          // A look that failed because her files moved under it is tried again, not handed back as a failure.
+          if (changedSince()) continue
+          return result
+        }
+        if (changedSince()) {
+          continue
+        }
+
         const folderHash = folderFingerprint(result.scan.folder.path)
-        const { changes, stale } = await withFolderSnapshotLock(folderHash, async () => {
+        const outcome = await withFolderSnapshotLock(folderHash, async () => {
+          if (changedSince()) {
+            return { kind: 'retry' as const }
+          }
           const completedForFolder = latestCompletedFolderSeq.get(folderHash) ?? 0
           if (seq < completedForFolder) {
-            return { changes: null, stale: true }
+            return { kind: 'stale' as const, changes: null }
           }
-          const computed = await recordScanSnapshot(ctx.gate, ctx.paths.stateDir, result.scan, {
-            redact: ctx.redact
+          let recorded: RecordScanSnapshotOutcome | null = null
+          // Saved as staged: until it is saved as accepted below, the file still gives back the last accepted
+          // snapshot (or none), so a thrown-away look is never the baseline, even across a restart.
+          const changes = await recordScanSnapshot(ctx.gate, ctx.paths.stateDir, result.scan, {
+            redact: ctx.redact,
+            staged: true,
+            shouldWrite: () => !changedSince(),
+            onRecordOutcome: (o) => {
+              recorded = o
+            }
           })
-          latestCompletedFolderSeq.set(folderHash, seq)
-          return { changes: computed, stale: false }
+          const outcomeOf = recorded as RecordScanSnapshotOutcome | null
+          const wrote = outcomeOf?.wrote === true
+          // Thrown away: put back what was saved before (or nothing, when there was no accepted one) while the lock
+          // is held. Only a save the gate really made is put back: a folder at the path fails the save, so it is
+          // never removed. A put-back that fails still leaves the staged file, which reads as the old baseline.
+          // True only when the gate put it back.
+          const putBack = async (): Promise<boolean> => {
+            if (!wrote || !outcomeOf) return false
+            if (outcomeOf.prevState === 'ok' && outcomeOf.prevSnapshot) {
+              return await writeScanSnapshot(ctx.gate, ctx.paths.stateDir, outcomeOf.prevSnapshot).catch(() => false)
+            }
+            return await removeScanSnapshot(ctx.gate, ctx.paths.stateDir, folderHash)
+          }
+          if (changedSince()) {
+            await putBack()
+            return { kind: 'retry' as const }
+          }
+          // Accepted: with no await after the last check, the seq moves, the look is published, and the folder is
+          // marked as having its accepted look saved. A change to her files that starts now waits for that save, so
+          // the save never runs across a change and a thrown-away look is never on disk as accepted, even across a
+          // restart. If the save fails, the staged file still reads as the last accepted snapshot.
+          beginSnapshotCommit(ctx, folder.path)
+          try {
+            latestCompletedFolderSeq.set(folderHash, seq)
+            const scan = { ...result.scan, changes }
+            // Equal is this same call trying again after a change to her files: its fresh look is published.
+            if (seq >= latestCompletedScanSeq) {
+              latestCompletedScanSeq = seq
+              ctx.session.scan = scan
+            }
+            if (wrote && outcomeOf?.nextSnapshot) {
+              await writeScanSnapshot(ctx.gate, ctx.paths.stateDir, outcomeOf.nextSnapshot).catch(() => false)
+            }
+            return { kind: 'ok' as const, scan }
+          } finally {
+            endSnapshotCommit(ctx, folder.path)
+          }
         })
-        const scan = { ...result.scan, changes }
-        if (!stale && seq > latestCompletedScanSeq) {
-          latestCompletedScanSeq = seq
-          ctx.session.scan = scan
+        if (outcome.kind === 'retry') {
+          continue
         }
-        return { status: 'done', scan }
+        if (outcome.kind === 'ok') {
+          return { status: 'done', scan: outcome.scan }
+        }
+        // An older look that a newer one already replaced: handed back without changes, never published.
+        if (changedSince()) {
+          continue
+        }
+        return { status: 'done', scan: { ...result.scan, changes: null } }
       }
 
-      return result
+      return {
+        status: 'failed',
+        why: 'unexpected',
+        detail: 'Your Mods folder changed while the check-up was running. Try checking again.'
+      }
     },
 
     async 'game:check'() {
       return await ctx.gameState()
     },
 
-    async 'report:build'() {
+    async 'report:build'(req) {
       await ctx.startupRecovery()
-      if (!ctx.session.scan) {
+      // A report for one folder (the one a 50/50 test tested) never packs the check-up of another.
+      const wanted: unknown = req && typeof req === 'object' ? (req as { folderPath?: unknown }).folderPath : undefined
+      const folderMismatch =
+        typeof wanted === 'string' &&
+        wanted.length > 0 &&
+        (ctx.session.scan === null || !sameFolderPath(ctx.session.scan.folder.path, wanted))
+      if (!ctx.session.scan || folderMismatch) {
         return {
           status: 'failed',
           why: 'no-scan',

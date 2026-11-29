@@ -15,6 +15,8 @@ import { useEffect, useState } from 'react'
 import type { Finding, Progress, Severity, Symptom } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { AskEntry } from '../assist/AskEntry.tsx'
+import { AutoFixPanel } from '../autofix/AutoFixPanel.tsx'
+import { ExceptionVerdictCard } from '../autofix/ExceptionVerdictCard.tsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -22,6 +24,7 @@ import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { FiftyEntry } from '../fiftyfifty/FiftyEntry.tsx'
+import { ModStatusCard } from '../modstatus/ModStatusCard.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
@@ -89,6 +92,15 @@ function healthySubtext(symptom: Symptom): string {
   }
   if (symptom === 'freezes') {
     return 'If your game still freezes or gets stuck, you can try the 50/50 test or send a report to Tyler so he can take a closer look.'
+  }
+  if (symptom === 'broken-ui') {
+    return 'If your menus or buttons still look broken, try setting aside any UI mods (like UI Cheats, More Columns, or Better BuildBuy) or use the 50/50 test.'
+  }
+  if (symptom === 'mods-not-showing') {
+    return 'If your mods still do not appear in-game, check that you picked the right Sims 4 folder and that script mods are enabled in Game Options.'
+  }
+  if (symptom === 'world-select-loop') {
+    return 'If clicking a household still bounces back to the map, try the 50/50 test starting with your script mods, or send a report to Tyler.'
   }
   if (symptom === 'one-save-or-lot') {
     return 'If one save or lot still has trouble, sending a report to Tyler is the easiest next step so he can take a closer look.'
@@ -385,6 +397,10 @@ export function CheckUp() {
 
       <CoverageNotice inventory={scan.inventory} />
 
+      <ExceptionVerdictCard verdict={scan.exceptionVerdict} />
+
+      <AutoFixPanel scan={scan} />
+
       <ChangesCard changes={scan.changes} />
 
       {groupedFindings.map((group) => {
@@ -407,6 +423,8 @@ export function CheckUp() {
           </section>
         )
       })}
+
+      <ModStatusCard scan={scan} />
 
       <RecentErrorsCard logs={scan.logs} />
 

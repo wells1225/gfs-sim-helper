@@ -15,6 +15,7 @@ import type { GateDeps, GateResult, WriteOp, WriteRequest } from '../ports.ts'
 export type Zone =
   | 'forbidden'
   | 'mods'
+  | 'resource-cfg'
   | 'caches'
   | 'options'
   | 'app-data'
@@ -45,19 +46,31 @@ type WriteUse = 'mkdir' | 'copy-to' | 'move' | 'write-create' | 'write-replace' 
 // The table in briefs/pr-08.md. An op in any other zone is refused. Nothing in Mods is ever
 // removed or overwritten, and nothing but a cache is ever removed from the Sims folder. The mod folder takes
 // only her request file and its folder, and only for a mod-request (modFolderWrite says which names).
+// The one exception in Mods (v0.5.0) is Mods/Resource.cfg, a zone of its own: that one file may be replaced
+// (replaceWhatIsThere says when), and moved like a mod. It is never made in place and never removed, so a
+// missing one is written in app data and moved in, and Undo moves it back out.
 const WRITE_ZONES: Record<WriteUse, readonly Zone[]> = {
   mkdir: ['mods', 'app-data', 'mod-folder'],
   'copy-to': ['app-data'],
-  move: ['mods', 'app-data'],
+  move: ['mods', 'resource-cfg', 'app-data'],
   'write-create': ['app-data', 'report', 'mod-folder'],
-  'write-replace': ['options', 'app-data'],
+  'write-replace': ['options', 'resource-cfg', 'app-data'],
   remove: ['caches', 'app-data']
 }
 // The source of a copy is only read: anywhere in the Sims folder (saves too: that is the backup) or app data,
 // and a delivered mod in the mod folder for a mod-install (modFolderRead says which).
-const READ_ZONES: readonly Zone[] = ['forbidden', 'mods', 'caches', 'options', 'sims-other', 'app-data', 'mod-folder']
+const READ_ZONES: readonly Zone[] = [
+  'forbidden',
+  'mods',
+  'resource-cfg',
+  'caches',
+  'options',
+  'sims-other',
+  'app-data',
+  'mod-folder'
+]
 // A write to one of these needs the game closed and a verified backup.
-const GUARDED_ZONES: readonly Zone[] = ['mods', 'caches', 'options']
+const GUARDED_ZONES: readonly Zone[] = ['mods', 'resource-cfg', 'caches', 'options']
 
 // Letter case as an allow check may ignore it: A to Z and nothing else. Windows keeps its own table for the
 // other letters, and JavaScript lower-casing knows pairs that table does not (the Kelvin sign becomes k).
@@ -70,6 +83,7 @@ const SIMS_FOLDER_NAMES = new Set(LOCALIZED_SIMS_FOLDER_NAMES.map(normalizeSimsF
 const CACHE_KINDS = new Map<string, 'file' | 'folder'>(
   CACHE_NAMES.map((name) => [fold(name.replace(/\/$/, '')), name.endsWith('/') ? 'folder' : 'file'])
 )
+const RESOURCE_CFG_NAME = 'resource.cfg'
 const REPORT_NAME = /^Sims Helper report \d{8}-\d{6}\.zip$/
 // save-new-slot (briefs/pr-15.md, round 7): the one name in saves/ the gate ever writes. Eight lower-case hex
 // digits, the first one 0: EA's helpers report saves starting with another digit failing to load.
@@ -164,6 +178,9 @@ export function sortPath(pathApi: PlatformPath, roots: GateRoots, target: unknow
     const inside = partsBelow(parts, simsParts, fold)
     if (inside !== null) {
       const first = inside[0] === undefined ? '' : fold(inside[0])
+      // Exactly <Sims folder>/Mods/Resource.cfg, by its name alone. A folder deeper, a longer name or a letter
+      // beyond A to Z is a file in Mods like any other.
+      if (first === 'mods' && inside.length === 2 && fold(inside[1]!) === RESOURCE_CFG_NAME) return sorted('resource-cfg')
       if (first === 'mods') return sorted('mods', inside.length === 1)
       if (inside.length === 1 && CACHE_KINDS.has(first)) return sorted('caches')
       if (inside.length === 1 && first === 'options.ini') return sorted('options')
@@ -679,10 +696,33 @@ async function checkWrite(
     if (await isAlsoInForbidden(ground, glance, target)) return savesOrTray(target)
     if (named.zone === 'app-data' && !(await leadsToItsOwnName(ground, target, real))) return linkEscape(target)
     if (named.zone === 'mod-folder' && !leadsToItsOwnModName(ground, target, real)) return linkEscape(target)
+    if (named.zone === 'resource-cfg' && use === 'write-replace') {
+      const refusal = await replaceWhatIsThere(target)
+      if (refusal !== null) return refusal
+    }
     return { path: target, real }
   } catch (err) {
     return err instanceof LinkToNowhere ? linkEscape(target) : checkFailed(target)
   }
+}
+
+/**
+ * Mods/Resource.cfg is replaced only where a plain file with one name already stands. A replace of a missing
+ * file would make one in Mods, which nothing may do and Undo could not take back. A file with a second name
+ * is one file with something the gate cannot see, somewhere it cannot name. Null when the replace may go on;
+ * an error is thrown on, and the caller answers check-failed.
+ */
+async function replaceWhatIsThere(target: string): Promise<GateRefusal | null> {
+  let found: BigIntStats
+  try {
+    found = await lstat(target, { bigint: true })
+  } catch (err) {
+    if (isMissing(err)) return outside(target)
+    throw err
+  }
+  if (found.isSymbolicLink()) return linkEscape(target)
+  if (!found.isFile()) return outside(target)
+  return found.nlink > 1n ? linkEscape(target) : null
 }
 
 async function checkRead(asked: Asked, ground: Ground, glance: Glance, target: string): Promise<Lead | GateRefusal> {
@@ -1124,10 +1164,15 @@ async function twoNamesOfOneFile(one: string, other: string): Promise<boolean> {
   }
 }
 
-/** Makes the folders above a new file, in the two zones where the gate may make folders. */
+/**
+ * Makes the folders above a new file, in the two zones where the gate may make folders. Resource.cfg sits
+ * directly in Mods, so the folder above it is Mods itself.
+ */
 async function makeParent(target: string, roots: GateRoots): Promise<void> {
   const { zone } = sortPath(nativePath, roots, target)
-  if (zone === 'mods' || zone === 'app-data') await mkdir(nativePath.dirname(target), { recursive: true })
+  if (zone === 'mods' || zone === 'resource-cfg' || zone === 'app-data') {
+    await mkdir(nativePath.dirname(target), { recursive: true })
+  }
 }
 
 // A temp file and its target are two names in one folder, and the temp name is random and the gate's own.

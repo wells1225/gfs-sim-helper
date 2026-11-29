@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ModFolderState, ModRequest } from '../../shared/model.ts'
+import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
+import { hasActiveFolderWrite } from '../autofix/index.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext } from '../ports.ts'
 import { createContext } from '../services.ts'
 import { buildInventory } from '../inventory/index.ts'
 import { scriptTooDeep } from '../rules/rules.ts'
+import { scanHandlers } from '../scan/handlers.ts'
 import { requestsHandlers } from './handlers.ts'
 import { modFolderRoot, resetModFolderRoot } from './mod-folder.ts'
 import { safeModFolderName } from './names.ts'
@@ -996,5 +999,116 @@ describe('requests:install and Undo', () => {
       expect(outcome.detail).toMatch(/History/i)
     }
     expect(await readdir(join(w.simsFolder, 'Mods'))).toEqual(['existing.package'])
+  })
+})
+
+describe('requests:install and check-ups of the same folder (re-check 19)', () => {
+  function scanOf(folderPath: string) {
+    const base = sampleScan()
+    return { ...base, folder: { ...base.folder, path: folderPath } }
+  }
+
+  /** Pauses the install once its moves into Mods are about to start. */
+  function pauseInstall(w: TestWorld) {
+    let reach!: () => void
+    let release!: () => void
+    const reached = new Promise<void>((r) => (reach = r))
+    const released = new Promise<void>((r) => (release = r))
+    const realRunAction = w.ctx.safety.runAction
+    let writeActive: boolean | null = null
+    w.ctx.safety = {
+      ...w.ctx.safety,
+      async runAction(plan, onProgress) {
+        writeActive = hasActiveFolderWrite(w.ctx, w.simsFolder)
+        reach()
+        await released
+        return realRunAction(plan, onProgress)
+      }
+    }
+    return { reached, release, writeActive: () => writeActive }
+  }
+
+  async function readyDelivery(w: TestWorld, id: string) {
+    await saveModFolderState(w, w.modFolder)
+    await writeRequestFile(w.modFolder, id)
+    await writeGoodDelivery(w.modFolder, id, {
+      title: 'Outfit Reactions',
+      files: [
+        { name: 'outfit_reactions.package', content: 'DBPF-outfit-reactions' },
+        { name: 'outfit_reactions.ts4script', content: 'PK-script-bytes' }
+      ]
+    })
+  }
+
+  it('holds a check-up back until every file is in, then shows the whole mod', async () => {
+    const w = await createWorld()
+    const id = 'r-20261126-143000-cu01'
+    await readyDelivery(w, id)
+    const pause = pauseInstall(w)
+
+    const install = w.handlers['requests:install']({ requestId: id })
+    await pause.reached
+    expect(pause.writeActive()).toBe(true)
+
+    let scanSettled = false
+    const scan = scanHandlers(w.ctx)['scan:run']({ folderPath: w.simsFolder, symptom: 'closes' })
+    void scan.then(() => (scanSettled = true))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(scanSettled).toBe(false)
+    expect(w.ctx.session.scan).toBeNull()
+
+    pause.release()
+    expect((await install).status).toBe('done')
+    expect(hasActiveFolderWrite(w.ctx, w.simsFolder)).toBe(false)
+    const result = await scan
+    expect(result.status).toBe('done')
+    if (result.status !== 'done') return
+    const paths = result.scan.inventory.files.map((f) => f.relPath).sort()
+    expect(paths.filter((p) => p.includes('From Tyler'))).toHaveLength(2)
+  })
+
+  it('clears the check-up of the folder it installed into', async () => {
+    const w = await createWorld()
+    const id = 'r-20261126-143000-cu02'
+    await readyDelivery(w, id)
+    w.ctx.session.scan = scanOf(w.simsFolder)
+
+    expect((await w.handlers['requests:install']({ requestId: id })).status).toBe('done')
+    expect(w.ctx.session.scan).toBeNull()
+  })
+
+  it('clears the check-up of that folder when the install stops part way', async () => {
+    const w = await createWorld()
+    const id = 'r-20261126-143000-cu03'
+    await readyDelivery(w, id)
+    w.ctx.session.scan = scanOf(w.simsFolder)
+    w.ctx.safety = {
+      ...w.ctx.safety,
+      async runAction() {
+        expect(hasActiveFolderWrite(w.ctx, w.simsFolder)).toBe(true)
+        return { status: 'stopped-part-way', entry: sampleJournalEntry(), detail: 'one file moved' }
+      }
+    }
+
+    expect((await w.handlers['requests:install']({ requestId: id })).status).toBe('stopped-part-way')
+    expect(w.ctx.session.scan).toBeNull()
+    expect(hasActiveFolderWrite(w.ctx, w.simsFolder)).toBe(false)
+  })
+
+  it('keeps a check-up of another folder that finished while it installed', async () => {
+    const w = await createWorld()
+    const id = 'r-20261126-143000-cu04'
+    await readyDelivery(w, id)
+    const pause = pauseInstall(w)
+
+    const install = w.handlers['requests:install']({ requestId: id })
+    await pause.reached
+    // Install goes to the folder it resolved first; a check-up of another folder lands meanwhile.
+    const other = scanOf(join(w.root, 'Elsewhere', 'The Sims 4'))
+    w.ctx.session.scan = other
+    pause.release()
+
+    expect((await install).status).toBe('done')
+    expect(w.ctx.session.scan).toBe(other)
   })
 })

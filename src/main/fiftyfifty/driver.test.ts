@@ -28,6 +28,8 @@ import {
   type FiftyDeps
 } from './index.ts'
 import { readSaved } from './store.ts'
+import { folderWriteEpoch, hasActiveFolderWrite, waitForFolderWrites } from '../autofix/index.ts'
+import type { AppContext } from '../ports.ts'
 import { makeGroups } from './testing.ts'
 
 const FOLDER = 'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4'
@@ -293,11 +295,95 @@ describe('start', () => {
     expect(await loadState(deps)).toEqual(state)
   })
 
+  it('Smart 50/50: a mod a log names, then a newly changed one, go aside first', async () => {
+    const deps = makeDeps()
+    const groups = makeGroups(6, 3) // g0 and g3 are script mods
+    const base = scanWith(groups)
+    const named = { ...base.findings[0]!, id: 'log-names-mod:dir:g5', rule: 'log-names-mod' as const, groupIds: ['dir:g5'] }
+    const scan: Scan = {
+      ...base,
+      inventory: { ...base.inventory, files: [] },
+      findings: [named],
+      changes: {
+        sinceAt: '2026-11-20T00:00:00.000Z',
+        gameVersion: null,
+        added: [{ groupId: 'dir:g4', label: 'Group 004', hasScript: false }],
+        updated: [],
+        removed: []
+      }
+    }
+    const state = stateOf(await start(deps, scan))
+    expect(state.suspects.slice(0, 2)).toEqual(['dir:g5', 'dir:g4'])
+    expect(state.suspects).toHaveLength(6)
+    expect(new Set(state.suspects)).toEqual(new Set(groups.map((g) => g.id)))
+    expect(JSON.parse(await readFile(join(paths.stateDir, 'fiftyfifty.json'), 'utf8'))).not.toHaveProperty('priorityGroupIds')
+  })
+
   it('returns the session already running instead of starting another', async () => {
     const deps = makeDeps()
     const first = stateOf(await start(deps, scanWith(makeGroups(8))))
     const again = stateOf(await start(deps, scanWith(makeGroups(3))))
     expect(again).toEqual(first)
+  })
+})
+
+describe('a round counts as a change to her Mods folder', () => {
+  it('marks the folder as being written across every move, so a check-up waits and the old look is dropped', async () => {
+    const session: AppContext['session'] = { scan: null }
+    const deps: FiftyDeps = { ...makeDeps(), session }
+    const ctx = { session } as AppContext
+    stateOf(await start(deps, scanWith(makeGroups(8))))
+    session.scan = scanWith(makeGroups(8))
+
+    const seen: boolean[] = []
+    const realPutBack = fixes.putBack.bind(fixes)
+    const realSetAside = fixes.setAside.bind(fixes)
+    fixes.putBack = async (...args) => {
+      seen.push(hasActiveFolderWrite(ctx, FOLDER))
+      return realPutBack(...args)
+    }
+    let release!: () => void
+    let pausedOnce = false
+    fixes.setAside = async (...args) => {
+      seen.push(hasActiveFolderWrite(ctx, FOLDER))
+      if (!pausedOnce) {
+        pausedOnce = true
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return realSetAside(...args)
+    }
+
+    const epochBefore = folderWriteEpoch(ctx, FOLDER)
+    const round = beginRound(deps)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(pausedOnce).toBe(true)
+    expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(true)
+    let waited = false
+    const waiting = waitForFolderWrites(ctx, FOLDER).then(() => {
+      waited = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(waited).toBe(false)
+
+    release()
+    let state = stateOf(await round)
+    await waiting
+    expect(waited).toBe(true)
+    expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(false)
+    expect(folderWriteEpoch(ctx, FOLDER)).toBeGreaterThan(epochBefore)
+    expect(session.scan).toBeNull()
+
+    // Later rounds put some back and set others aside: the folder is marked across both.
+    session.scan = scanWith(makeGroups(8))
+    state = stateOf(await giveAnswer(deps, 'crashed', state.round))
+    expect(fixes.calls.some((c) => c.method === 'putBack')).toBe(true)
+    expect(session.scan).toBeNull()
+    expect((await stop(deps)).status).toBe('ok')
+    expect(seen.length).toBe(fixes.moves())
+    expect(seen.every(Boolean)).toBe(true)
+    expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(false)
   })
 })
 

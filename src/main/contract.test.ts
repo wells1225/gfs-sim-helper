@@ -48,6 +48,7 @@ import type {
 import { sampleFiftyFifty, sampleJournalEntry, sampleScan, sampleShareView } from '../shared/testing/sample.ts'
 import { appPaths } from './app-paths.ts'
 import { assistHandlers } from './assist/handlers.ts'
+import { autoFixHandlers } from './autofix/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import type { IpcMainInvokeEvent } from 'electron'
@@ -55,6 +56,7 @@ import { CHANGING_CHANNELS, collectHandlers, registerIpc, sanitizeIpcError } fro
 import type { Host } from './locate/host.ts'
 import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
 import { makerHandlers } from './maker/handlers.ts'
+import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
 import { modFolderRoot } from './requests/mod-folder.ts'
@@ -140,7 +142,9 @@ describe('contract', () => {
       saveCopiesHandlers(ctx),
       patchGuardHandlers(ctx),
       requestsHandlers(ctx),
-      makerHandlers(ctx)
+      makerHandlers(ctx),
+      autoFixHandlers(ctx),
+      modStatusHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -551,7 +555,9 @@ describe('auto-update contract (PR 13)', () => {
         'requests:install',
         'maker:build',
         'maker:install',
-        'maker:fix'
+        'maker:fix',
+        'autofix:run',
+        'autofix:undo-run'
       ])
     })
 

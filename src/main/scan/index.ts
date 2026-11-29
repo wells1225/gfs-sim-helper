@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { LocateView, Progress, Scan, ScanResult, SimsFolder, Symptom } from '../../shared/model.ts'
 import type { OnProgress, ScanDeps } from '../ports.ts'
+import { classifyExceptionVerdict } from '../rules/verdict.ts'
 
 export function normalizePathForCompare(value: string): string {
   const unified = value.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -74,7 +75,8 @@ export async function runScan(
       scan: {
         ...baseScan,
         tookMs,
-        findings
+        findings,
+        exceptionVerdict: classifyExceptionVerdict({ ...baseScan, findings })
       }
     }
   } catch (err) {

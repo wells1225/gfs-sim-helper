@@ -281,7 +281,7 @@ export async function listWaitingOnMods(ctx: AppContext): Promise<WaitingOnMod[]
       entry.action !== 'disable-group' ||
       entry.status !== 'done' ||
       entry.groupId === null ||
-      entry.origin.by !== 'fix'
+      (entry.origin.by !== 'fix' && entry.origin.by !== 'auto-fix')
     ) {
       continue
     }
@@ -339,7 +339,7 @@ export async function clearHoldingEntry(ctx: AppContext, entryId: string): Promi
     found.action !== 'disable-group' ||
     found.status !== 'done' ||
     found.groupId === null ||
-    found.origin.by !== 'fix'
+    (found.origin.by !== 'fix' && found.origin.by !== 'auto-fix')
   ) {
     return { kind: 'refused', why: 'not-found' }
   }

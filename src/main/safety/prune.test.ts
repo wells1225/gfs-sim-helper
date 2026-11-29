@@ -1698,3 +1698,120 @@ describe('backupSummary and pruneBackups', () => {
     expect(ws.gate.requests.length).toBe(mark)
   })
 })
+
+describe('a journal entry that repaired Resource.cfg', () => {
+  const ID = '20261128-101500-rc01'
+
+  /** Three verified backups, so there is something to clear, and the newest is the one the entry names. */
+  async function prunable(): Promise<{ ws: Workspace; backupId: string }> {
+    const ws = await makeWorkspace(TOOLS)
+    await makeVerifiedBackup(ws, 'item.package', 'one')
+    await makeVerifiedBackup(ws, 'item.package', 'two')
+    const newest = await makeVerifiedBackup(ws, 'item.package', 'three')
+    await mkdir(ws.paths.journalDir, { recursive: true })
+    return { ws, backupId: newest.id }
+  }
+
+  /** Writes a done entry with one applied move, its file in place at `to`, and answers whether prune still trusts the journal. */
+  async function canPruneWithMove(
+    ws: Workspace,
+    backupId: string,
+    action: 'repair-resource-cfg' | 'install-mod' | 'disable-group',
+    from: string,
+    to: string
+  ): Promise<boolean> {
+    await mkdir(dirname(to), { recursive: true })
+    await writeFile(to, 'Priority 500\n')
+    const entry = sampleJournalEntry({
+      id: ID,
+      action,
+      folderPath: ws.simsFolder,
+      backupId,
+      status: 'done',
+      undo: 'can-undo',
+      steps: [{ kind: 'move', from, to, bytes: 13, sha256: await sha256File(to), state: 'applied' }]
+    })
+    await writeFile(join(ws.paths.journalDir, `${ID}.json`), JSON.stringify(entry))
+    return (await backupSummary(ws.deps, ws.simsFolder)).canPrune
+  }
+
+  const own = (ws: Workspace, ...rel: string[]): string => join(ws.paths.holdingDir, ID, ...rel)
+
+  it('is trusted when it moved a staged copy from its own holding folder to Mods/Resource.cfg', async () => {
+    const { ws, backupId } = await prunable()
+    expect(
+      await canPruneWithMove(ws, backupId, 'repair-resource-cfg', own(ws, 'Mods', 'Resource.cfg'), join(ws.mods, 'Resource.cfg'))
+    ).toBe(true)
+    const pruned = await pruneBackups(ws.deps, ws.simsFolder)
+    expect(pruned.status).toBe('done')
+    expect(await readFile(join(ws.mods, 'Resource.cfg'), 'utf8')).toBe('Priority 500\n')
+  })
+
+  it('is trusted whatever the staged copy is called in its own holding folder', async () => {
+    const { ws, backupId } = await prunable()
+    expect(await canPruneWithMove(ws, backupId, 'repair-resource-cfg', own(ws, 'staged.cfg'), join(ws.mods, 'Resource.cfg'))).toBe(true)
+  })
+
+  it.each([
+    ['another file in Mods', ['Mods', 'x.package']],
+    ['a Resource.cfg in a folder in Mods', ['Mods', 'Sub', 'Resource.cfg']],
+    ['a longer name', ['Mods', 'Resource.cfg.bak']],
+    ['a Resource.cfg beside Mods', ['Resource.cfg']],
+    ['Options.ini', ['Options.ini']],
+    ['a name inside Resource.cfg', ['Mods', 'Resource.cfg', 'x']]
+  ])('is not trusted, and nothing is cleared, when its move from holding ends at %s', async (_name, rel) => {
+    const { ws, backupId } = await prunable()
+    const to = join(ws.simsFolder, ...rel)
+    if (rel.at(-1) === 'x') await rm(join(ws.mods, 'Resource.cfg'), { recursive: true, force: true })
+    const mark = ws.gate.requests.length
+    expect(await canPruneWithMove(ws, backupId, 'repair-resource-cfg', own(ws, 'Mods', 'Resource.cfg'), to)).toBe(false)
+    expect(await pruneBackups(ws.deps, ws.simsFolder)).toEqual({ status: 'refused', why: 'unsafe-state' })
+    expect(ws.gate.requests.length).toBe(mark)
+  })
+
+  it('is not trusted when the staged copy came from another entry, from holding itself, or went back into holding', async () => {
+    for (const [from, to] of [
+      [(ws: Workspace) => join(ws.paths.holdingDir, 'other-entry', 'Mods', 'Resource.cfg'), (ws: Workspace) => join(ws.mods, 'Resource.cfg')],
+      [(ws: Workspace) => join(ws.paths.holdingDir, 'Resource.cfg'), (ws: Workspace) => join(ws.mods, 'Resource.cfg')],
+      [(ws: Workspace) => own(ws, 'Mods', 'Resource.cfg'), (ws: Workspace) => own(ws, 'again', 'Resource.cfg')]
+    ] as const) {
+      const { ws, backupId } = await prunable()
+      expect(await canPruneWithMove(ws, backupId, 'repair-resource-cfg', from(ws), to(ws))).toBe(false)
+    }
+  })
+
+  it('an install may still end anywhere in the Sims folder, and no other action may start in holding', async () => {
+    const a = await prunable()
+    expect(
+      await canPruneWithMove(a.ws, a.backupId, 'install-mod', own(a.ws, 'Mods', 'x.package'), join(a.ws.mods, 'From Tyler', 'x.package'))
+    ).toBe(true)
+    const b = await prunable()
+    expect(
+      await canPruneWithMove(b.ws, b.backupId, 'disable-group', own(b.ws, 'Mods', 'Resource.cfg'), join(b.ws.mods, 'Resource.cfg'))
+    ).toBe(false)
+  })
+
+  it('is trusted when it edited Mods/Resource.cfg and kept the old file in its own holding folder', async () => {
+    const { ws, backupId } = await prunable()
+    const cfg = join(ws.mods, 'Resource.cfg')
+    const savedCopy = own(ws, 'edits', 'Resource.cfg')
+    await writeFile(cfg, 'Priority 500\nnew\n')
+    await mkdir(dirname(savedCopy), { recursive: true })
+    await writeFile(savedCopy, 'old\n')
+    const entry = sampleJournalEntry({
+      id: ID,
+      action: 'repair-resource-cfg',
+      folderPath: ws.simsFolder,
+      backupId,
+      status: 'done',
+      undo: 'can-undo',
+      steps: [
+        { kind: 'edit', path: cfg, savedCopy, beforeSha256: await sha256File(savedCopy), afterSha256: await sha256File(cfg), state: 'applied' }
+      ]
+    })
+    await writeFile(join(ws.paths.journalDir, `${ID}.json`), JSON.stringify(entry))
+    expect((await backupSummary(ws.deps, ws.simsFolder)).canPrune).toBe(true)
+    expect((await pruneBackups(ws.deps, ws.simsFolder)).status).toBe('done')
+    expect(await readFile(savedCopy, 'utf8'), 'the old file is still there for Undo').toBe('old\n')
+  })
+})

@@ -223,9 +223,12 @@ describe('scan snapshot persistence and diff', () => {
     expect(result.scan.changes).toBeNull()
     expect(ctx.session.scan?.changes).toBeNull()
 
-    expect(gateRequests).toHaveLength(1)
-    expect(gateRequests[0]?.reason).toBe('state')
-    expect(gateRequests[0]?.folderPath).toBeNull()
+    // Two-phase commit: staged write, then finalize
+    expect(gateRequests).toHaveLength(2)
+    for (const req of gateRequests) {
+      expect(req?.reason).toBe('state')
+      expect(req?.folderPath).toBeNull()
+    }
 
     const expectedHash = folderFingerprint(simsDir)
     const expectedPath = snapshotPathFor(stateDir, expectedHash)

@@ -112,7 +112,7 @@ export interface GateDeps {
 
 export type PlannedStep =
   | { kind: 'move'; from: string; to: string; expect?: { bytes: number; sha256: Sha256 } } // expect: runAction refuses 'file-changed' if the source differs
-  | { kind: 'edit'; path: string; newText: string; beforeSha256: Sha256 } // the file's hash when it was read; runAction refuses 'file-changed' if it differs
+  | { kind: 'edit'; path: string; newText: string; newBytes?: Uint8Array; beforeSha256: Sha256 } // newBytes preserves exact encoding (e.g. UTF-16LE Options.ini)
   | { kind: 'remove-cache'; path: string }
 
 export interface ActionPlan {
@@ -131,9 +131,21 @@ export interface ActionPlan {
 export interface PlanFixAt {
   holdingDir: string
   entryId: string
+  origin?: JournalOrigin // defaults to { by: 'fix' }
   optionsText?: string // Options.ini as read, for 'turn-mods-on'
+  optionsEncoding?: 'utf8' | 'utf16le-bom' // preserves UTF-16LE Options.ini encoding on edit
+  optionsBeforeSha256?: Sha256 // exact raw byte hash for UTF-16LE Options.ini
+  resourceCfgExists?: boolean // for 'repair-resource-cfg': true = edit existing, false = move staged copy from holding
+  resourceCfgBeforeSha256?: Sha256 // raw byte hash of existing Resource.cfg when resourceCfgExists is true
   existingCaches?: readonly string[] // the CACHE_NAMES present now, for 'clear-caches'
   existingModPaths?: readonly RelPath[] // destinations already taken, for 'move-script-up'
+  skipClashes?: boolean // when true, move-script-up skips clashing destinations instead of refusing all
+}
+
+export interface ApplyFixOptions {
+  origin?: JournalOrigin
+  skipClashes?: boolean
+  onSkippedClashes?: (clashes: RelPath[]) => void
 }
 
 export type OnProgress = (progress: Progress) => void
@@ -166,11 +178,11 @@ export type GroupsOutcome =
   | { status: 'stopped-part-way'; entries: JournalEntry[]; detail: string }
 
 export interface Fixes {
-  // PR 10
-  apply(scan: Scan, request: FixRequest, onProgress?: OnProgress): Promise<FixOutcome>
+  // PR 10, extended v0.5.0
+  apply(scan: Scan, request: FixRequest, onProgress?: OnProgress, options?: ApplyFixOptions): Promise<FixOutcome>
   setAside(folderPath: string, groups: ModGroup[], origin: JournalOrigin, onProgress?: OnProgress): Promise<GroupsOutcome>
   putBack(folderPath: string, groupIds: string[], onProgress?: OnProgress): Promise<GroupsOutcome>
-  clearCaches(folderPath: string): Promise<FixOutcome>
+  clearCaches(folderPath: string, origin?: JournalOrigin): Promise<FixOutcome>
   disabledGroups(folderPath: string): Promise<DisabledGroup[]>
 }
 
@@ -178,6 +190,7 @@ export interface FixDeps {
   safety: Safety
   paths: AppPaths
   newId(): string
+  gate?: Gate // v0.5.0: stages a fresh Resource.cfg in holding for 'repair-resource-cfg'
 }
 
 export interface DisableMechanism {
@@ -341,7 +354,16 @@ export interface AppContext {
   startupRecovery(): Promise<StartupRecovery>
   busy(): boolean // true while a gate write, a safety or fixes call, or a changing IPC call runs; update:install refuses 'busy' then
   holdBusy?(): () => void // keeps busy() true until the returned function is called; registerIpc holds it for each CHANGING_CHANNELS call
-  session: { scan: Scan | null } // the last finished scan
+  // The last finished scan, and a count per folder (normalizeFolderPath) of started and finished writes to her files
+  // there: a check-up that saw the count move while it ran looked before the change, so it is never published. A
+  // folder with a write still running is in activeFolderWrites; a check-up waits for it to end before it looks.
+  session: {
+    scan: Scan | null
+    folderWriteEpochs?: Map<string, number>
+    activeFolderWrites?: Map<string, { count: number; waiters: Array<() => void> }>
+    // A check-up saving its accepted look of a folder (normalizeFolderPath); a change to that folder waits for it.
+    activeSnapshotCommits?: Map<string, { count: number; waiters: Array<() => void> }>
+  }
   emit(progress: Progress): void // sends the 'progress' event to the window
   reveal(file: string): void // shows a file in Explorer
 }

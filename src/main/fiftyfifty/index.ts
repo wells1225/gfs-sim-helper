@@ -8,6 +8,7 @@ import type {
   FixRefusal,
   Scan
 } from '../../shared/model.ts'
+import { beginFolderWrite, endFolderWrite, prioritizeSmartFiftyGroups, sameFolder } from '../autofix/index.ts'
 import type { AppContext, GroupsOutcome, OnProgress } from '../ports.ts'
 import { answer, begin } from './machine.ts'
 import { clearState, loadState, readSaved, saveState } from './store.ts'
@@ -16,7 +17,7 @@ export { answer, begin } from './machine.ts'
 export { loadState } from './store.ts'
 
 export type FiftyDeps = Pick<AppContext, 'fixes' | 'safety' | 'gate' | 'paths' | 'clock' | 'newId' | 'host'> &
-  Partial<Pick<AppContext, 'emit'>>
+  Partial<Pick<AppContext, 'emit' | 'session'>>
 
 /** A step that did not finish: the caller adds the state it was working on. */
 export type Problem =
@@ -133,6 +134,23 @@ async function arrange(deps: FiftyDeps, state: FiftyFifty, want: string[]): Prom
   return null
 }
 
+/**
+ * Runs the moves of one step as one change to her folder: a check-up waits for it, one that overlapped it is thrown
+ * away, and the last look at the folder is dropped, since it shows the mods as they were before the step.
+ */
+async function writingFolder<T>(deps: FiftyDeps, folderPath: string, work: () => Promise<T>): Promise<T> {
+  const session = deps.session
+  if (!session) return work()
+  await beginFolderWrite({ session }, folderPath)
+  try {
+    return await work()
+  } finally {
+    const scan = session.scan
+    if (scan && sameFolder(scan.folder.path, folderPath)) session.scan = null
+    endFolderWrite({ session }, folderPath, true)
+  }
+}
+
 /** "Nothing to clear" is fine: the caches were already gone. */
 async function clearCachesProblem(deps: FiftyDeps, folderPath: string): Promise<Problem | null> {
   const caches = await deps.fixes.clearCaches(folderPath)
@@ -164,10 +182,12 @@ async function stopDamaged(deps: FiftyDeps, savedFolder: string | null): Promise
   }
 
   for (const folderPath of folders) {
-    const off = await deps.fixes.disabledGroups(folderPath)
-    const ours = off.filter((d) => d.origin === 'fifty-fifty').map((d) => d.groupId)
-    const moved = ours.length > 0 ? await moveProblem(() => deps.fixes.putBack(folderPath, ours, deps.emit)) : null
-    const problem = moved ?? (await clearCachesProblem(deps, folderPath))
+    const problem = await writingFolder(deps, folderPath, async () => {
+      const off = await deps.fixes.disabledGroups(folderPath)
+      const ours = off.filter((d) => d.origin === 'fifty-fifty').map((d) => d.groupId)
+      const moved = ours.length > 0 ? await moveProblem(() => deps.fixes.putBack(folderPath, ours, deps.emit)) : null
+      return moved ?? (await clearCachesProblem(deps, folderPath))
+    })
     if (problem) return damagedProblem(deps, folders, problem)
   }
 
@@ -215,7 +235,9 @@ export async function start(deps: FiftyDeps, scan: Scan | null): Promise<FiftyRe
   const state = begin(groups, {
     id: deps.newId(),
     startedAt: deps.clock.now().toISOString(),
-    folderPath: scan.folder.path
+    folderPath: scan.folder.path,
+    // Smart 50/50: mods a log or a UI check flagged, then newly changed script and UI mods, go aside first.
+    priorityGroupIds: prioritizeSmartFiftyGroups(scan)
   })
   return saveOrProblem(deps, state)
 }
@@ -238,11 +260,11 @@ export async function beginRound(deps: FiftyDeps): Promise<FiftyResult> {
     if (problem) return withState(problem, state)
   }
 
-  const moved = await arrange(deps, state, state.parked)
-  if (moved) return withState(moved, state)
-
-  const cleared = await clearCachesProblem(deps, state.folderPath)
-  if (cleared) return withState(cleared, state)
+  const problem = await writingFolder(deps, state.folderPath, async () => {
+    const moved = await arrange(deps, state, state.parked)
+    return moved ?? (await clearCachesProblem(deps, state.folderPath))
+  })
+  if (problem) return withState(problem, state)
 
   const nextPhase = state.culprit !== null ? 'found' : 'awaiting-answer'
   return saveOrProblem(deps, { ...state, phase: nextPhase })
@@ -266,7 +288,7 @@ export async function giveAnswer(
     return saveOrProblem(deps, { ...state, phase: 'ready-to-test' })
   }
   if (next.phase === 'stopped') {
-    const moved = await arrange(deps, state, [])
+    const moved = await writingFolder(deps, state.folderPath, () => arrange(deps, state, []))
     if (moved) return withState(moved, state)
     const problem = await clearState(deps)
     return problem ? withState(problem, state) : { status: 'ok', state: next }
@@ -307,7 +329,7 @@ async function makeHers(deps: FiftyDeps, state: FiftyFifty, culprit: string): Pr
   }
 
   const now = (await deps.fixes.disabledGroups(state.folderPath)).find((d) => d.groupId === culprit)
-  if (now?.origin === 'fix') return null
+  if (now?.origin === 'fix' || now?.origin === 'auto-fix') return null
   if (now) return { status: 'stopped-part-way', detail: 'The mod is still set aside by the 50/50 test.' }
   if (!group) return null
   return moveProblem(() =>
@@ -319,7 +341,7 @@ export async function stop(deps: FiftyDeps): Promise<FiftyStopResult> {
   const saved = await readSaved(deps)
   if (saved.kind === 'damaged') return stopDamaged(deps, saved.folderPath)
   if (saved.kind === 'none') return { status: 'ok', state: null }
-  const moved = await arrange(deps, saved.state, [])
+  const moved = await writingFolder(deps, saved.state.folderPath, () => arrange(deps, saved.state, []))
   return moved ? withState(moved, saved.state) : endSession(deps, saved.state, [])
 }
 
@@ -327,6 +349,9 @@ export async function finish(deps: FiftyDeps, keep: 'keep-set-aside' | 'put-back
   const state = await loadState(deps)
   if (!state || state.phase !== 'found' || !state.culprit) return NO_SESSION
   const kept = keep === 'keep-set-aside'
-  const moved = kept ? await makeHers(deps, state, state.culprit) : await arrange(deps, state, [])
+  const culprit = state.culprit
+  const moved = await writingFolder(deps, state.folderPath, () =>
+    kept ? makeHers(deps, state, culprit) : arrange(deps, state, [])
+  )
   return moved ? withState(moved, state) : endSession(deps, state, kept ? [state.culprit] : [])
 }

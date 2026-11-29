@@ -1,9 +1,11 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts'
 import { assistHandlers } from './assist/handlers.ts'
+import { autoFixHandlers } from './autofix/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import { makerHandlers } from './maker/handlers.ts'
+import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import type { AppContext } from './ports.ts'
 import { requestsHandlers } from './requests/handlers.ts'
@@ -26,7 +28,9 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     saveCopiesHandlers(ctx),
     patchGuardHandlers(ctx),
     requestsHandlers(ctx),
-    makerHandlers(ctx)
+    makerHandlers(ctx),
+    autoFixHandlers(ctx),
+    modStatusHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -130,7 +134,12 @@ export const CHANGING_CHANNELS = {
   'maker:build': true,
   'maker:install': true,
   'maker:fix-preview': false,
-  'maker:fix': true
+  'maker:fix': true,
+  'autofix:preview': false,
+  'autofix:run': true,
+  'autofix:undo-run': true,
+  'modstatus:check': false,
+  'modstatus:open-link': false
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

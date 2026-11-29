@@ -76,7 +76,11 @@ async function journalSteps(
       const before = await fileHash(planned.path)
       // The planner built newText from the file as it read it. Changed since then: the edit would undo that change.
       if (before === null || before !== planned.beforeSha256) return null
-      const data = new TextEncoder().encode(planned.newText)
+      // newBytes are the exact bytes to write (UTF-16LE Options.ini with its byte order mark, say); without them
+      // the text goes out as UTF-8. The copy is the plan's no longer: what was hashed here is what gets written.
+      const given: unknown = planned.newBytes
+      if (given !== undefined && !(given instanceof Uint8Array)) return null
+      const data = given === undefined ? new TextEncoder().encode(planned.newText) : new Uint8Array(given)
       let name = basename(planned.path)
       for (let n = 2; savedNames.has(name.toLowerCase()); n += 1) {
         const ext = extname(planned.path)
@@ -202,13 +206,31 @@ async function isHoldingCopy(deps: SafetyDeps, entry: JournalEntry, file: string
   return await fromLeadsToItsOwnName(entry.folderPath, modsSide)
 }
 
-/** install-mod only: `from` is the checked copy still in this entry's own holding folder, and `to` is the same file placed in Mods. */
+/** True only for exactly <Sims folder>/Mods/Resource.cfg, by its name: A to Z without letter case, nothing deeper. */
+function isResourceCfg(folderPath: string, target: string): boolean {
+  const sims = folderPath.length > 1 && folderPath.endsWith(sep) ? folderPath.slice(0, -1) : folderPath
+  return fold(target) === fold(`${sims}${sep}Mods${sep}Resource.cfg`)
+}
+
+/**
+ * The two actions that move a file from the app's holding folder into Mods: an install from Tyler, to anywhere in
+ * Mods, and a repair of a missing Resource.cfg, to Mods/Resource.cfg and nowhere else.
+ */
+function movesInFromHolding(entry: JournalEntry, step: Extract<JournalStep, { kind: 'move' }>): boolean {
+  if (entry.action === 'install-mod') return true
+  return entry.action === 'repair-resource-cfg' && isResourceCfg(entry.folderPath, step.to)
+}
+
+/**
+ * install-mod and repair-resource-cfg only: `from` is the checked copy still in this entry's own holding folder,
+ * and `to` is the same file placed in Mods.
+ */
 async function isInstallSourceLeft(
   deps: SafetyDeps,
   entry: JournalEntry,
   step: Extract<JournalStep, { kind: 'move' }>
 ): Promise<boolean> {
-  if (entry.action !== 'install-mod' || !isSafeId(entry.id)) return false
+  if (!movesInFromHolding(entry, step) || !isSafeId(entry.id)) return false
   const own = join(deps.paths.holdingDir, entry.id)
   if (!isInside(step.from, own) || samePath(step.from, own)) return false
   if (isInside(step.to, deps.paths.holdingDir)) return false
@@ -424,7 +446,8 @@ export async function revert(deps: SafetyDeps, entry: JournalEntry, onProgress?:
   // An install whose move to another drive was cut off after the copy has the same file in holding and in Mods. The
   // file in Mods can never be removed, so the identical copy in this entry's own holding folder is, hashed again just
   // before, and the ordinary move back below then runs. A refused or failed remove leaves the step copy-left.
-  if (entry.action === 'install-mod') {
+  // A repair that moved a fresh Resource.cfg in is the same case, for that one file (isInstallSourceLeft says which).
+  if (entry.action === 'install-mod' || entry.action === 'repair-resource-cfg') {
     for (const [i, step] of entry.steps.entries()) {
       if (step.kind !== 'move' || step.state !== 'applied') continue
       const now = await inspect(step)

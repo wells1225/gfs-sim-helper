@@ -83,7 +83,30 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'requests:folder': { kind: 'not-set' },
   'requests:list': [],
   'maker:status': MAKER_NOT_READY,
-  'maker:list': []
+  'maker:list': [],
+  'autofix:preview': (req) => ({
+    planId: 'fake-plan',
+    issue: req?.issue ?? 'other',
+    headline: 'No automatic fixes are needed right now',
+    summary: 'Nothing in your Mods folder matched an automatic fix.',
+    steps: [],
+    advisories: [],
+    canOfferAi: false,
+    aiUsed: false,
+    aiVerdict: null,
+    aiExplanation: null,
+    recommendSmartFiftyFifty: false,
+    prioritizedFiftyGroupIds: []
+  }),
+  'modstatus:check': {
+    checkedAt: '2026-11-28T00:00:00.000Z',
+    gameVersion: null,
+    source: 'local-only',
+    onlineStatus: 'idle',
+    entries: [],
+    unknownCount: 0
+  },
+  'modstatus:open-link': 'opened'
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

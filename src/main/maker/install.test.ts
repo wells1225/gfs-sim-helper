@@ -5,7 +5,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writ
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { FixOutcome, MakerProject } from '../../shared/model.ts'
+import type { FixOutcome, MakerProject, Scan } from '../../shared/model.ts'
 import { appPaths } from '../app-paths.ts'
 import type { Host } from '../locate/host.ts'
 import { locate } from '../locate/index.ts'
@@ -15,7 +15,7 @@ import { runScan } from '../scan/index.ts'
 import { createContext } from '../services.ts'
 import { makerHandlers } from './handlers.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { reconcileProjectInstall, safeMakerFolderName } from './install.ts'
+import { readJournalStrict, reconcileProjectInstall, safeMakerFolderName } from './install.ts'
 import { createMakerStore } from './store.ts'
 
 const USER = 'LilaSecretUser'
@@ -1070,6 +1070,111 @@ describe('maker:install after the R3 re-check', () => {
     const listed = await w.handlers['maker:list']()
     expect(listed).toHaveLength(1)
     expect(listed[0]?.id).toBe(v1.id)
+  })
+})
+
+describe('maker:install after the rebase onto auto-fix', () => {
+  async function installedEntry(w: World): Promise<{ file: string; base: Record<string, unknown> }> {
+    const v1 = await buildMixed(w)
+    const first = await w.handlers['maker:install']({ projectId: v1.id })
+    expectDone(first)
+    const file = join(w.journalDir, `${first.entry.id}.json`)
+    return { file, base: JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown> }
+  }
+
+  it('reads a whole repair-resource-cfg entry and a whole auto-fix origin as whole History', async () => {
+    const w = await makeWorld()
+    const { file, base } = await installedEntry(w)
+    await writeFile(file, JSON.stringify({ ...base, action: 'repair-resource-cfg', groupId: null, groupLabel: null }))
+    expect((await readJournalStrict(w.journalDir)).ok).toBe(true)
+    for (const issue of ['crashing', 'broken-ui', 'mods-not-showing', 'world-select-loop', 'other']) {
+      await writeFile(file, JSON.stringify({ ...base, origin: { by: 'auto-fix', runId: 'run-1', issue } }))
+      expect((await readJournalStrict(w.journalDir)).ok).toBe(true)
+    }
+  })
+
+  it('reads a malformed auto-fix origin as damaged History', async () => {
+    const w = await makeWorld()
+    const { file, base } = await installedEntry(w)
+    const bad: unknown[] = [
+      { by: 'auto-fix', runId: '', issue: 'crashing' },
+      { by: 'auto-fix', runId: 7, issue: 'crashing' },
+      { by: 'auto-fix', issue: 'crashing' },
+      { by: 'auto-fix', runId: 'run-1', issue: 'lagging' },
+      { by: 'auto-fix', runId: 'run-1', issue: 'toString' },
+      { by: 'auto-fix', runId: 'run-1' }
+    ]
+    for (const origin of bad) {
+      await writeFile(file, JSON.stringify({ ...base, origin }))
+      expect((await readJournalStrict(w.journalDir)).ok).toBe(false)
+    }
+  })
+
+  function scanOf(path: string): Scan {
+    return { folder: { path } } as unknown as Scan
+  }
+  const writes = (w: World): number =>
+    [...(w.ctx.session.activeFolderWrites?.values() ?? [])].reduce((sum, slot) => sum + slot.count, 0)
+  const epoch = (w: World): number => [...(w.ctx.session.folderWriteEpochs?.values() ?? [])].reduce((a, b) => a + b, 0)
+
+  it('an install counts as a write to her folder and forgets the check-up of that folder only', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const before = epoch(w)
+    let writingDuring = -1
+    const run = w.ctx.safety.runAction
+    w.ctx.safety.runAction = async (plan, onProgress) => {
+      writingDuring = writes(w)
+      // A check-up of another Sims folder lands while the install runs (set here: the install resolves its folder
+      // from the check-up first).
+      w.ctx.session.scan = scanOf(join(w.root, 'Another Sims 4'))
+      return await run(plan, onProgress)
+    }
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    expect(writingDuring).toBe(1)
+    expect(writes(w)).toBe(0)
+    expect(epoch(w)).toBe(before + 2)
+    expect(w.ctx.session.scan).not.toBeNull()
+  })
+
+  it('a done install forgets the check-up of the same folder, however its path is spelled', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const run = w.ctx.safety.runAction
+    w.ctx.safety.runAction = async (plan, onProgress) => {
+      w.ctx.session.scan = scanOf(w.simsFolder.replaceAll('/', '\\').toUpperCase() + '\\')
+      return await run(plan, onProgress)
+    }
+    expectDone(await w.handlers['maker:install']({ projectId: v1.id }))
+    expect(w.ctx.session.scan).toBeNull()
+  })
+
+  it('a refused install keeps the check-up and moves the epoch only for its start', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    const scan = scanOf(w.simsFolder)
+    w.ctx.session.scan = scan
+    w.refuseInstall = true
+    const before = epoch(w)
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    expect(writes(w)).toBe(0)
+    expect(epoch(w)).toBe(before + 1)
+    expect(w.ctx.session.scan).toBe(scan)
+  })
+
+  it('an install that throws releases the write, forgets the check-up, and keeps holding', async () => {
+    const w = await makeWorld()
+    const v1 = await buildMixed(w)
+    w.ctx.session.scan = scanOf(w.simsFolder)
+    const before = epoch(w)
+    w.ctx.safety.runAction = async () => {
+      throw new Error('cut off')
+    }
+    expect(await w.handlers['maker:install']({ projectId: v1.id })).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    expect(writes(w)).toBe(0)
+    expect(epoch(w)).toBe(before + 2)
+    expect(w.ctx.session.scan).toBeNull()
+    expect((await filesUnder(w.holdingDir)).length).toBeGreaterThan(0)
   })
 })
 

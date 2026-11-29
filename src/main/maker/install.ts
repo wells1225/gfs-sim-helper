@@ -4,7 +4,8 @@
 // moved into holding/<entryId>/replaced/ first, so one Undo, or recovery after a crash, brings the old one back.
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import type { ActionKind, FixOutcome, JournalEntry, MakerModFileSpec } from '../../shared/model.ts'
+import type { ActionKind, AutoFixIssue, FixOutcome, JournalEntry, MakerModFileSpec } from '../../shared/model.ts'
+import { beginFolderWrite, endFolderWrite, sameFolder } from '../autofix/index.ts'
 import { sha256File } from '../fs-read.ts'
 import type { ActionPlan, AppContext } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
@@ -63,7 +64,15 @@ const ACTIONS: Readonly<Record<ActionKind, true>> = {
   'disable-group': true,
   'share-receive': true,
   'share-restore': true,
-  'install-mod': true
+  'install-mod': true,
+  'repair-resource-cfg': true
+}
+const AUTO_FIX_ISSUES: Readonly<Record<AutoFixIssue, true>> = {
+  crashing: true,
+  'broken-ui': true,
+  'mods-not-showing': true,
+  'world-select-loop': true,
+  other: true
 }
 const STATUSES: readonly unknown[] = ['in-progress', 'done', 'undone', 'needs-attention']
 const STEP_STATES: readonly unknown[] = ['pending', 'applied', 'reverted']
@@ -92,6 +101,13 @@ function isWholeOrigin(value: unknown): boolean {
         typeof origin['shareId'] === 'string' &&
         origin['shareId'].length > 0 &&
         (origin['seq'] === null || isNonNegInt(origin['seq']))
+      )
+    case 'auto-fix':
+      return (
+        typeof origin['runId'] === 'string' &&
+        origin['runId'].length > 0 &&
+        typeof origin['issue'] === 'string' &&
+        Object.hasOwn(AUTO_FIX_ISSUES, origin['issue'])
       )
     default:
       return false
@@ -657,12 +673,28 @@ async function installLocked(ctx: AppContext, store: MakerStore, projectId: stri
     steps: [...asideSteps, ...installSteps]
   }
 
+  // The moves into Mods count as a write to her folder, so a check-up waits for every file and never keeps a
+  // half-installed mod as its baseline. Anything moved clears the check-up of that folder (never another's).
   let outcome: FixOutcome
+  let changedDisk = false
+  const forgetCheckUp = (): void => {
+    if (ctx.session.scan && sameFolder(ctx.session.scan.folder.path, simsFolderPath)) ctx.session.scan = null
+  }
+  await beginFolderWrite(ctx, simsFolderPath)
   try {
     outcome = await ctx.safety.runAction(plan, (p) => ctx.emit(p))
+    if (outcome.status !== 'refused') {
+      changedDisk = true
+      forgetCheckUp()
+    }
   } catch {
     // What ran is unknown: holding/<entryId> may hold her old version now, so it is left for recovery and History.
+    // A throw may come after some moves, so check-ups look again rather than trust a look from before.
+    changedDisk = true
+    forgetCheckUp()
     return NOT_STARTED
+  } finally {
+    endFolderWrite(ctx, simsFolderPath, changedDisk)
   }
   // A refused action moved nothing: the staged copy goes, and the old version never left Mods.
   if (outcome.status === 'refused') await cleanupHolding(ctx, holdingEntryDir)

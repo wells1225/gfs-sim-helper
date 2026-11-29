@@ -2,6 +2,7 @@
 import * as words from '../../shared/copy/findings.ts'
 import type { FindingWords } from '../../shared/copy/findings.ts'
 import type { Certainty, Finding, LogKind, ModFile, ModGroup, RelPath, RuleId, Scan, Severity } from '../../shared/model.ts'
+import { isLibraryScriptFile, KNOWN_MODS, type KnownModSignature, matchKnownMod, matchKnownUiMods } from '../modstatus/catalog.ts'
 import { buildEntryIndex, type EntryOwner, matchHint } from './hints.ts'
 
 export type ScanInput = Omit<Scan, 'findings'>
@@ -9,9 +10,12 @@ export type Rule = (scan: ScanInput) => Finding[]
 
 const RULE_KIND: Record<RuleId, { severity: Severity; certainty: Certainty }> = {
   'mods-off': { severity: 'stop', certainty: 'file-problem' },
+  'broken-resource-cfg': { severity: 'stop', certainty: 'file-problem' },
   'folder-in-onedrive': { severity: 'warn', certainty: 'worth-testing' },
   'two-sims-folders': { severity: 'warn', certainty: 'worth-testing' },
   'log-names-mod': { severity: 'warn', certainty: 'likely' },
+  'known-ui-mod': { severity: 'warn', certainty: 'likely' },
+  'missing-dependency': { severity: 'warn', certainty: 'likely' },
   'script-too-deep': { severity: 'warn', certainty: 'file-problem' },
   'package-too-deep': { severity: 'warn', certainty: 'file-problem' },
   'archive-in-mods': { severity: 'warn', certainty: 'file-problem' },
@@ -171,6 +175,10 @@ export const scriptTooDeep: Rule = (scan) => {
 export const packageTooDeep: Rule = (scan) => {
   const cfg = scan.inventory.resourceCfg
   if (cfg.status === 'unreadable') return []
+  // A Resource.cfg that loads no folder at all is broken: broken-resource-cfg repairs it. Moving every package up
+  // to the top of Mods instead would flatten all of her CC. A custom one that loads folders by name
+  // (`Overrides/High/*.package`) loads more than its wildcard depth says, so nothing it loads is moved.
+  if (cfg.status === 'ok' && (cfg.maxPackageDepth === 0 || cfg.hasNamedSubfolders)) return []
   const maxDepth = cfg.status === 'ok' ? cfg.maxPackageDepth : DEFAULT_PACKAGE_DEPTH
   const deep = scan.inventory.files.filter((f) => f.kind === 'package' && f.depth > maxDepth)
   if (deep.length === 0) return []
@@ -325,12 +333,257 @@ export const crashWithoutCause: Rule = (scan) => {
   ]
 }
 
+export const brokenResourceCfg: Rule = (scan) => {
+  if (scan.inventory.modsDirState !== 'present') return []
+  const cfg = scan.inventory.resourceCfg
+  let problem: 'missing' | 'zero-depth' | 'unreadable'
+  let evidence: string
+  if (cfg.status === 'unreadable') {
+    problem = 'unreadable'
+    evidence = `Mods/Resource.cfg could not be read: ${cfg.detail}`
+  } else if (cfg.status === 'ok' && cfg.maxPackageDepth === 0 && !cfg.hasNamedSubfolders) {
+    // A custom file that loads named folders (PackedFile Overrides/*.package) is her choice, never replaced.
+    problem = 'zero-depth'
+    evidence = 'Mods/Resource.cfg loads packages only at the top of Mods, none in folders'
+  } else if (cfg.status === 'missing' && scan.inventory.files.some(isMod)) {
+    problem = 'missing'
+    evidence = 'Mods/Resource.cfg is missing'
+  } else {
+    return []
+  }
+  // An unreadable file cannot be backed up before it is replaced, so the repair is refused: offer advice only.
+  const fixes = problem === 'unreadable' ? [] : [{ fix: 'repair-resource-cfg' as const }]
+  return [finding('broken-resource-cfg', words.brokenResourceCfgWords({ problem }), { evidence: [evidence], fixes })]
+}
+
+function filesByGroupOf(files: readonly ModFile[]): Map<string, ModFile[]> {
+  const byGroup = new Map<string, ModFile[]>()
+  for (const file of files) {
+    const list = byGroup.get(file.groupId)
+    if (list) list.push(file)
+    else byGroup.set(file.groupId, [file])
+  }
+  return byGroup
+}
+
+function byGroupLabel(groups: ReadonlyMap<string, ModGroup>): (a: Finding, b: Finding) => number {
+  return (a, b) => {
+    const byLabel = labelOf(groups, a).localeCompare(labelOf(groups, b), 'en', { sensitivity: 'base' })
+    return byLabel !== 0 ? byLabel : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  }
+}
+
+function baseNameOf(relPath: string): string {
+  const path = relPath.toLowerCase().replaceAll('\\', '/')
+  return path.slice(path.lastIndexOf('/') + 1)
+}
+
+/**
+ * The file is the known mod by its own name or, for a script, by its zip entries. Folder names never count, so CC
+ * she keeps in a "UI Cheats" folder is never taken for the UI mod.
+ */
+export function fileMatchesKnownMod(file: ModFile, sig: KnownModSignature): boolean {
+  // A core library is only ever its own script: a snippet .package named after it is a mod that needs it.
+  if (sig.category === 'core-library') return isLibraryScriptFile(file, sig)
+  const name = baseNameOf(file.relPath)
+  if (sig.patterns.some((pat) => name.includes(pat))) return true
+  if (file.kind === 'script' && file.script.status === 'ok' && sig.scriptEntryPatterns) {
+    const entries = file.script.entries
+    if (sig.scriptEntryPatterns.some((pat) => entries.some((entry) => entry.toLowerCase().replaceAll('\\', '/').includes(pat)))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * A known menu-changing mod, only when something says the menus are in trouble: she picked broken menus, the game
+ * wrote a UI error log, or the mod is older than the game update. A healthy setup with UI Cheats stays quiet.
+ * A group a log already names is left to log-names-mod, so one mod never gets two cards.
+ * If a known UI mod sits inside a mixed top-level folder alongside unrelated CC/mods, only the matched UI files
+ * are targeted via set-aside-files so clothes and furniture in that folder are never moved.
+ */
+export const knownUiMod: Rule = (scan) => {
+  const brokenUi = scan.symptom === 'broken-ui'
+  const uiLog = scan.logs.some((l) => l.kind === 'uiException')
+  const updatedAt = scan.facts.gameUpdatedAt === null ? Number.NaN : timeOf(scan.facts.gameUpdatedAt)
+  const byGroup = filesByGroupOf(scan.inventory.files)
+  const candidates: {
+    group: ModGroup
+    sig: KnownModSignature
+    files: ModFile[]
+    matchedFiles: ModFile[]
+    mixedFolder: boolean
+    reason: 'broken-ui' | 'ui-log' | 'outdated'
+  }[] = []
+  for (const group of scan.inventory.groups) {
+    const files = byGroup.get(group.id) ?? []
+    const modFiles = files.filter(isMod)
+    // Every known UI mod in the group gets its own check: fresh UI Cheats never hides an old More Columns beside it.
+    for (const sig of matchKnownUiMods(group, files)) {
+      const matchedFiles = modFiles.filter((f) => fileMatchesKnownMod(f, sig))
+      // A folder with no file named like the mod: nothing says which files are the mod, so nothing is offered.
+      if (group.source === 'folder' && matchedFiles.length === 0) continue
+      // Mixed when anything in the folder is not this mod, archives and other files too: moving the folder moves them.
+      const matchedPaths = new Set(matchedFiles.map((f) => f.relPath.toLowerCase()))
+      const allGroupPaths = new Set([...group.files.map((p) => p.toLowerCase()), ...files.map((f) => f.relPath.toLowerCase())])
+      const mixedFolder = group.source === 'folder' && [...allGroupPaths].some((p) => !matchedPaths.has(p))
+      const targetFiles = mixedFolder ? matchedFiles : modFiles
+      // Same as Mod status: any of the mod's own files older than the update (a bad date or no update date never counts).
+      const outdated = targetFiles.some((f) => timeOf(f.modifiedAt) < updatedAt)
+      const reason = brokenUi ? 'broken-ui' : uiLog ? 'ui-log' : outdated ? 'outdated' : null
+      if (reason === null) continue
+      candidates.push({ group, sig, files: modFiles, matchedFiles, mixedFolder, reason })
+    }
+  }
+  if (candidates.length === 0) return []
+  const named = new Set(logNamesMod(scan).flatMap((f) => f.groupIds))
+  return candidates
+    .filter((c) => !named.has(c.group.id))
+    .sort(
+      (a, b) =>
+        a.group.label.localeCompare(b.group.label, 'en', { sensitivity: 'base' }) ||
+        a.sig.displayName.localeCompare(b.sig.displayName, 'en', { sensitivity: 'base' }) ||
+        (a.group.id < b.group.id ? -1 : a.group.id > b.group.id ? 1 : 0)
+    )
+    .map(({ group, sig, files, matchedFiles, mixedFolder, reason }) => {
+      const targetRelPaths = (mixedFolder ? matchedFiles : files).map((f) => f.relPath)
+      const modName = mixedFolder ? { label: sig.displayName, source: 'curseforge' as const } : group
+      return finding('known-ui-mod', words.knownUiModWords({ mod: modName, reason }), {
+        // One id per mod in the group, so the next mod's card keeps its id after the first is set aside.
+        id: `known-ui-mod:${group.id}:${sig.id}`,
+        evidence: [
+          `Known UI mod: ${sig.displayName}`,
+          ...(mixedFolder ? [`Only targeting ${matchedFiles.length} matching UI file(s) inside mixed folder`] : []),
+          reason === 'broken-ui'
+            ? 'She said menus or buttons look broken'
+            : reason === 'ui-log'
+              ? `UI error log: ${scan.logs.filter((l) => l.kind === 'uiException').map((l) => l.file).join(', ')}`
+              : `Game updated ${scan.facts.gameUpdatedAt}; newest file of this mod is older`
+        ],
+        files: targetRelPaths,
+        groupIds: [group.id],
+        fixes: mixedFolder
+          ? [{ fix: 'set-aside-files', files: targetRelPaths }]
+          : [{ fix: 'disable-group', groupId: group.id }]
+      })
+    })
+}
+
+interface SharedLibrary {
+  id: string // the catalog id
+  name: string // what she reads
+  refs: readonly string[] // lower-case names a dependent mentions in a file name or a script entry
+}
+
+const SHARED_LIBRARIES: readonly SharedLibrary[] = [
+  {
+    id: 'xml-injector',
+    name: 'XML Injector',
+    refs: ['xml_injector', 'xmlinjector']
+  },
+  {
+    id: 'lot51-core',
+    name: 'Lot 51 Core Library',
+    refs: ['lot51_core', 'lot51core']
+  }
+]
+
+// Known script mods that ship their .ts4script together with .package files from the same download.
+const NEEDS_COMPANION_PACKAGE = new Set(['ui-cheats', 'better-buildbuy', 'tool', 'wickedwhims', 'wonderfulwhims', 'basemental', 'sacrificial'])
+
+function lowerPath(relPath: string): string {
+  return relPath.toLowerCase().replaceAll('\\', '/')
+}
+
+/** The file names the library by its own name or, for a script, its zip entries. The folders it sits in never count. */
+function mentions(files: readonly ModFile[], refs: readonly string[]): boolean {
+  return files.some((file) => {
+    const name = baseNameOf(file.relPath)
+    if (refs.some((ref) => name.includes(ref))) return true
+    return file.kind === 'script' && file.script.status === 'ok' && file.script.entries.some((e) => refs.some((ref) => lowerPath(e).includes(ref)))
+  })
+}
+
+/** A script that is the library itself, wherever it sits, by the catalog's own name and top-module test. */
+function isLibraryScript(file: ModFile, library: SharedLibrary): boolean {
+  const sig = KNOWN_MODS.find((m) => m.id === library.id)
+  return !!sig && isLibraryScriptFile(file, sig)
+}
+
+/**
+ * Read-only: a shared library that other mods mention but that is not installed, and a known script mod whose
+ * .package files are missing. The library is installed when any script file is it by its own name or zip entries (a
+ * "Script Mods" folder may hold it beside other mods). A snippet .package named after XML Injector is a mod that
+ * needs it, never the library itself.
+ */
+export const missingDependency: Rule = (scan) => {
+  const byGroup = filesByGroupOf(scan.inventory.files)
+  const groups = new Map<string, ModGroup>(scan.inventory.groups.map((g) => [g.id, g]))
+  const matched = new Map<string, KnownModSignature | null>()
+  for (const group of scan.inventory.groups) matched.set(group.id, matchKnownMod(group, byGroup.get(group.id) ?? []))
+  const out: Finding[] = []
+  const installedModFiles = scan.inventory.files.filter(isMod)
+
+  for (const library of SHARED_LIBRARIES) {
+    // Only a script that is the library counts: a group named after it may hold a snippet beside an unrelated script.
+    const installed = scan.inventory.files.some((f) => isLibraryScript(f, library))
+    if (installed) continue
+    // Only installed mods count as needing it: a zip or a notes file that mentions it needs nothing.
+    const files = installedModFiles.filter((f) => mentions([f], library.refs)).map((f) => f.relPath)
+    const dependents = scan.inventory.groups.filter((g) => mentions((byGroup.get(g.id) ?? []).filter(isMod), library.refs))
+    if (dependents.length === 0) continue
+    out.push(
+      finding('missing-dependency', words.missingDependencyWords({ libraryName: library.name, dependentCount: dependents.length, kind: 'library' }), {
+        id: `missing-dependency:${library.id}`,
+        evidence: [`No ${library.name} script found in Mods`, ...files.map((f) => `Mentions ${library.name}: ${f}`)],
+        files,
+        groupIds: dependents.map((g) => g.id)
+      })
+    )
+  }
+
+  const companions: Finding[] = []
+  for (const group of scan.inventory.groups) {
+    const files = byGroup.get(group.id) ?? []
+    const allScripts = files.filter((f) => f.kind === 'script')
+    if (allScripts.length === 0) continue
+    // Every known mod that needs a package and has a script here, not only the first one the folder matches.
+    const primary = matched.get(group.id) ?? null
+    const needing = KNOWN_MODS.filter(
+      (sig) => NEEDS_COMPANION_PACKAGE.has(sig.id) && (sig.id === primary?.id || allScripts.some((f) => fileMatchesKnownMod(f, sig)))
+    )
+    for (const sig of needing) {
+      // Only a package that is this mod counts, wherever it sits; unrelated CC beside the script is not its companion.
+      if (scan.inventory.files.some((f) => f.kind === 'package' && fileMatchesKnownMod(f, sig))) continue
+      const own = allScripts.filter((f) => fileMatchesKnownMod(f, sig))
+      const scripts = (own.length > 0 ? own : allScripts).map((f) => f.relPath)
+      const isPrimary = sig.id === primary?.id
+      // A folder holding anything beside this mod's scripts is named by the mod itself, never by the folder.
+      const onlyThisMod = own.length === 0 || own.length === allScripts.length
+      const modLabel = isPrimary && onlyThisMod ? group.label : sig.displayName
+      companions.push(
+        finding('missing-dependency', words.missingDependencyWords({ libraryName: '', dependentCount: 1, kind: 'companion-package', modLabel }), {
+          id: isPrimary ? `missing-dependency:companion:${group.id}` : `missing-dependency:companion:${group.id}:${sig.id}`,
+          evidence: [`${sig.displayName}: no .package file found beside ${scripts.join(', ')}`],
+          files: scripts,
+          groupIds: [group.id]
+        })
+      )
+    }
+  }
+  return [...out, ...companions.sort(byGroupLabel(groups))]
+}
+
 /** In the order findings of the same severity are shown. */
 export const RULES: readonly (readonly [RuleId, Rule])[] = [
   ['mods-off', modsOff],
+  ['broken-resource-cfg', brokenResourceCfg],
   ['folder-in-onedrive', folderInOneDrive],
   ['two-sims-folders', twoSimsFolders],
   ['log-names-mod', logNamesMod],
+  ['known-ui-mod', knownUiMod],
+  ['missing-dependency', missingDependency],
   ['script-too-deep', scriptTooDeep],
   ['package-too-deep', packageTooDeep],
   ['archive-in-mods', archiveInMods],

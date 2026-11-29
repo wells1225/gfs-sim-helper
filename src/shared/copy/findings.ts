@@ -168,3 +168,65 @@ export function crashWithoutCauseWords(input: { crashCount: number; hasMods: boo
     detail: `The crash ${logPhrase} when the game closed, not why, so the game did not say which mod (if any) caused it. The 50/50 test can find it step by step, starting with script mods.`
   }
 }
+
+export function brokenResourceCfgWords(input: { problem: 'missing' | 'zero-depth' | 'unreadable' }): FindingWords {
+  if (input.problem === 'missing') {
+    return {
+      title: 'Resource.cfg is missing from your mods folder',
+      detail:
+        'The Sims 4 uses a tiny file called Resource.cfg to know which folders inside Mods to load. Putting a fresh copy back helps your mods load properly.'
+    }
+  }
+  if (input.problem === 'zero-depth') {
+    return {
+      title: 'Resource.cfg is stopping mods in subfolders from loading',
+      detail:
+        'Right now your Resource.cfg file only loads files sitting right at the top of Mods, so anything inside a subfolder is skipped. Repairing it restores the standard Sims 4 setting.'
+    }
+  }
+  return {
+    title: 'Resource.cfg could not be read properly',
+    detail:
+      'Your Resource.cfg file could not be opened, which can stop custom content and mods from loading. Close The Sims 4 and anything else using your Mods folder, restart your PC, then run a fresh check-up so the helper can look again.'
+  }
+}
+
+export function knownUiModWords(input: { mod: ModName; reason: 'broken-ui' | 'ui-log' | 'outdated' }): FindingWords {
+  const mod = modPhrase(input.mod)
+  if (input.reason === 'ui-log') {
+    return {
+      title: `${capitalize(mod.name)} is a UI mod that often breaks menus`,
+      detail: `Your game wrote a UI error log and ${mod.name} changes the game's menus or buttons. Setting ${mod.itObject} aside is the fastest way to see if your menus come back, while keeping your clothes and furniture untouched.`
+    }
+  }
+  if (input.reason === 'broken-ui') {
+    return {
+      title: `${capitalize(mod.name)} changes menus and often breaks after updates`,
+      detail: `When buttons or menus look blank or scrambled, UI mods like ${mod.name} are the #1 cause. Setting ${mod.itObject} aside safely tests if that fixes your screen while leaving your clothes and furniture untouched.`
+    }
+  }
+  return {
+    title: `${capitalize(mod.name)} may need an update after your game patch`,
+    detail: `${capitalize(mod.name)} changes the game's UI and looks older than your latest Sims 4 update. UI mods almost always need a fresh version after a patch. Setting ${mod.itObject} aside until updated prevents broken menus.`
+  }
+}
+
+export function missingDependencyWords(input: {
+  libraryName: string
+  dependentCount: number
+  kind: 'library' | 'companion-package'
+  modLabel?: string
+}): FindingWords {
+  if (input.kind === 'companion-package') {
+    const label = input.modLabel ?? 'A script mod'
+    return {
+      title: `${label} looks like it is missing its package file`,
+      detail: `This script mod usually comes with matching .package files from the same download, and none were found beside it. Re-download the mod and copy both the .ts4script and .package files into Mods.`
+    }
+  }
+  const modsPhrase = input.dependentCount === 1 ? 'One of your mods' : `${input.dependentCount} of your mods`
+  return {
+    title: `${input.libraryName} looks missing`,
+    detail: `${modsPhrase} appears to need ${input.libraryName} to work properly, and we didn't spot it in your mods folder. Downloading the latest ${input.libraryName} from its creator usually brings missing menus and interactions back.`
+  }
+}

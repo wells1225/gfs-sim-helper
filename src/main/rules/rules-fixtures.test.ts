@@ -84,7 +84,9 @@ afterAll(async () => {
 
 describe('rules on the real fixtures', () => {
   it.each([
-    ['patch-day', ['mods-off']],
+    // v0.5.0: its UI Cheats is a lone .ts4script older than the game update, so the UI mod and its missing
+    // .package are flagged too.
+    ['patch-day', ['known-ui-mod', 'missing-dependency', 'mods-off']],
     ['onedrive', ['folder-in-onedrive', 'two-sims-folders']],
     ['exceptions', ['log-names-mod']],
     ['nested-scripts', ['package-too-deep', 'script-too-deep']],
@@ -107,6 +109,20 @@ describe('rules on the real fixtures', () => {
     expect(findings.some((f) => f.rule === 'crash-without-cause')).toBe(false)
     // The fixture does hold a crash log; the rule stays quiet only because a mod is named.
     expect(scans.get('exceptions')!.logs.some((l) => l.kind === 'crash')).toBe(true)
+  })
+
+  it('patch-day: the UI mod is flagged as outdated and its companion package as missing, with no fix for the second', () => {
+    const findings = findingsFor('patch-day')
+    const ui = findings.filter((f) => f.rule === 'known-ui-mod')
+    expect(ui).toHaveLength(1)
+    expect(ui[0]!.fixes).toEqual([{ fix: 'disable-group', groupId: ui[0]!.groupIds[0] }])
+    const deps = findings.filter((f) => f.rule === 'missing-dependency')
+    expect(deps.map((f) => f.id)).toEqual([`missing-dependency:companion:${ui[0]!.groupIds[0]}`])
+    expect(deps[0]!.fixes).toEqual([])
+  })
+
+  it('every fixture writes a healthy Resource.cfg, so broken-resource-cfg never fires on them', () => {
+    for (const name of FIXTURES) expect(findingsFor(name).some((f) => f.rule === 'broken-resource-cfg'), name).toBe(false)
   })
 
   it('clean: nothing above info', () => {

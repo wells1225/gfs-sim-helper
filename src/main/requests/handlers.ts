@@ -4,6 +4,7 @@ import type { Handlers } from '../../shared/ipc.ts'
 import type { FixOutcome, JournalEntry, ModRequest, ModRequestSent } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
 import { locate } from '../locate/index.ts'
+import { beginFolderWrite, endFolderWrite, sameFolder } from '../autofix/index.ts'
 import type { ActionPlan, AppContext, WriteOp } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { exists, isSafeId } from '../safety/where.ts'
@@ -501,12 +502,28 @@ export function requestsHandlers(ctx: AppContext): Handlers<RequestsChannel> {
           }))
         }
 
+        // The moves into Mods count as a write to her folder, so a check-up waits for every file and never keeps a
+        // half-installed mod as its baseline. Anything moved clears the check-up of that folder (never another's).
         let outcome: FixOutcome
+        let changedDisk = false
+        const forgetCheckUp = (): void => {
+          if (ctx.session.scan && sameFolder(ctx.session.scan.folder.path, simsFolderPath)) ctx.session.scan = null
+        }
+        await beginFolderWrite(ctx, simsFolderPath)
         try {
           outcome = await ctx.safety.runAction(plan, (progress) => ctx.emit(progress))
+          if (outcome.status !== 'refused') {
+            changedDisk = true
+            forgetCheckUp()
+          }
         } catch {
+          // A throw may come after some moves, so check-ups look again rather than trust a look from before.
+          changedDisk = true
+          forgetCheckUp()
           await cleanupHolding(ctx, holdingEntryDir)
           return { status: 'refused', refusal: { why: 'not-started' } }
+        } finally {
+          endFolderWrite(ctx, simsFolderPath, changedDisk)
         }
 
         if (outcome.status === 'refused') {
