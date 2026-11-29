@@ -88,11 +88,11 @@ function renderScreen(route: Route, hasApi: boolean) {
     case 'save-copies':
       return <SaveCopiesScreen />
     case 'ask-tyler':
-      return <AskTylerScreen />
+      return <AskTylerScreen initialText={route.initialText} />
     case 'ask-tyler-setup':
       return <AskTylerSetupScreen />
     case 'mod-maker':
-      return <ModMakerScreen />
+      return <ModMakerScreen fixProjectId={route.fixProjectId} fixGroupId={route.fixGroupId} />
   }
 }
 
@@ -202,32 +202,32 @@ function Shell() {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <header className="border-b border-border bg-card/80 backdrop-blur-xs">
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3">
-          <div className="flex items-center gap-2.5">
-            <Emblem className="size-8" />
-            <span className="text-base font-semibold tracking-tight">{APP_TITLE}</span>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-5 py-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <Emblem className="size-8" />
+              <span className="text-base font-semibold tracking-tight">{APP_TITLE}</span>
+            </div>
+            {!recoveryPending && <PlayButton />}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {!recoveryPending && <PlayButton />}
-            <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
-              {navItems.map((item) => {
-                const active = route.screen === item.screen
-                return (
-                  <Button
-                    key={item.screen}
-                    variant={active ? 'secondary' : 'ghost'}
-                    size="sm"
-                    disabled={recoveryPending}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => go({ screen: item.screen })}
-                  >
-                    {item.label}
-                  </Button>
-                )
-              })}
-            </nav>
-          </div>
+          <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
+            {navItems.map((item) => {
+              const active = route.screen === item.screen
+              return (
+                <Button
+                  key={item.screen}
+                  variant={active ? 'secondary' : 'ghost'}
+                  size="sm"
+                  disabled={recoveryPending}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => go({ screen: item.screen })}
+                >
+                  {item.label}
+                </Button>
+              )
+            })}
+          </nav>
         </div>
       </header>
 

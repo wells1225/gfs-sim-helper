@@ -2,6 +2,11 @@ import type { IpcInvoke, SimsHelperApi } from '../../shared/ipc.ts'
 import type {
   BackupSummary,
   GameVersionWatch,
+  MakerBudgetSummary,
+  MakerBuildPreview,
+  MakerBuildResult,
+  MakerFixPreview,
+  MakerProject,
   MakerStatus,
   Progress,
   ShareView,
@@ -50,6 +55,98 @@ const SHARE_NOT_SET_UP: ShareView = {
 // No game update since last time, so no patch day banner (PR 16).
 const NO_GAME_UPDATE: GameVersionWatch = { current: null, lastSeen: null, changed: false, seenAt: null }
 
+export function sampleMakerBudget(overrides: Partial<MakerBudgetSummary> = {}): MakerBudgetSummary {
+  const monthlyCapCents = overrides.monthlyCapCents ?? 10_000
+  const monthlySpentCents = overrides.monthlySpentCents ?? 360
+  const monthlyRemainingCents =
+    overrides.monthlyRemainingCents ?? Math.max(0, monthlyCapCents - monthlySpentCents)
+  return {
+    monthKey: '2026-11',
+    monthlyCapCents,
+    monthlySpentCents,
+    monthlyRemainingCents,
+    perModCapCents: 400,
+    monthlyCapReached: monthlyRemainingCents <= 0,
+    damaged: false,
+    ...overrides
+  }
+}
+
+export function sampleMakerStatus(overrides: Partial<MakerStatus> = {}): MakerStatus {
+  const budget = overrides.budget ?? sampleMakerBudget()
+  const keyStatus = overrides.keyStatus ?? 'set'
+  return {
+    keyStatus,
+    budget,
+    canBuild: keyStatus === 'set' && !budget.monthlyCapReached && !budget.damaged,
+    ...overrides
+  }
+}
+
+export function sampleMakerProject(overrides: Partial<MakerProject> = {}): MakerProject {
+  return {
+    id: 'm-20261128-140000-hw01',
+    createdAt: '2026-11-28T14:00:00.000Z',
+    updatedAt: '2026-11-28T14:05:00.000Z',
+    title: 'Fast Homework',
+    prompt: 'Make teen and child Sims finish their school homework twice as fast without losing fun.',
+    summary: 'Cuts school homework time in half for teens and children while keeping fun steady.',
+    kind: 'script',
+    version: 1,
+    status: 'ready',
+    hasScript: true,
+    spentCents: 34,
+    perModCapReached: false,
+    installedFolder: null,
+    installedGroupId: null,
+    lastEntryId: null,
+    files: [
+      {
+        name: 'sims_helper_fast_homework.ts4script',
+        kind: 'ts4script',
+        bytes: 4_820,
+        sha256: 'a'.repeat(64)
+      }
+    ],
+    lastError: null,
+    ...overrides
+  }
+}
+
+export function sampleMakerBuildPreview(overrides: Partial<MakerBuildPreview> = {}): MakerBuildPreview {
+  return {
+    id: 'preview-maker-1',
+    projectId: 'm-20261128-140000-hw01',
+    text: [
+      'Game version: 1.129.39.1030',
+      'Packs she has: Seasons, High School Years',
+      '',
+      'Mod idea:',
+      'Make teen and child Sims finish their school homework twice as fast without losing fun.'
+    ].join('\n'),
+    eligibility: { kind: 'ok' },
+    estimatedMaxCents: 27,
+    ...overrides
+  }
+}
+
+export function sampleMakerFixPreview(overrides: Partial<MakerFixPreview> = {}): MakerFixPreview {
+  return {
+    id: 'fix-preview-1',
+    projectId: 'm-20261128-140000-hw01',
+    logFile: 'lastException_63887259912.txt',
+    text: [
+      'Game version: 1.129.39.1030',
+      'Error log: lastException_63887259912.txt',
+      'AttributeError: NoneType object has no attribute homework_speed',
+      '  at sims_helper_fast_homework/main.py:24'
+    ].join('\n'),
+    eligibility: { kind: 'ok' },
+    estimatedMaxCents: 32,
+    ...overrides
+  }
+}
+
 const MAKER_NOT_READY: MakerStatus = {
   keyStatus: 'not-set',
   budget: {
@@ -62,6 +159,12 @@ const MAKER_NOT_READY: MakerStatus = {
     damaged: false
   },
   canBuild: false
+}
+
+const DEFAULT_BUILD_RESULT: MakerBuildResult = {
+  status: 'ready',
+  project: sampleMakerProject(),
+  budget: sampleMakerBudget()
 }
 
 /**
@@ -83,7 +186,15 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'requests:folder': { kind: 'not-set' },
   'requests:list': [],
   'maker:status': MAKER_NOT_READY,
-  'maker:list': []
+  'maker:list': [],
+  'maker:preview': (req) =>
+    sampleMakerBuildPreview({
+      projectId: req.projectId ?? 'm-20261128-140000-hw01',
+      text: `Game version: 1.129.39.1030\n\nMod idea:\n${req.prompt}`
+    }),
+  'maker:build': DEFAULT_BUILD_RESULT,
+  'maker:fix-preview': null,
+  'maker:fix': DEFAULT_BUILD_RESULT
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

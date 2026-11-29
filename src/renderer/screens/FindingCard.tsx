@@ -9,7 +9,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { useState } from 'react'
-import type { Certainty, Finding, Severity } from '../../shared/model.ts'
+import type { Certainty, Finding, MakerProject, Severity } from '../../shared/model.ts'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
 import { Badge, type BadgeProps } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -57,7 +57,13 @@ const CERTAINTY_META: Record<
   }
 }
 
-export function FindingCard({ finding }: { finding: Finding }) {
+export function FindingCard({
+  finding,
+  makerProject = null
+}: {
+  finding: Finding
+  makerProject?: MakerProject | null
+}) {
   const [showAllFiles, setShowAllFiles] = useState(false)
   const severityStyle = SEVERITY_CARD_STYLE[finding.severity]
   const SeverityIcon = severityStyle.icon
@@ -91,7 +97,7 @@ export function FindingCard({ finding }: { finding: Finding }) {
       <CardContent className="gap-3">
         <p className="text-[0.9375rem] leading-relaxed text-foreground/90">{finding.detail}</p>
 
-        <FindingActions finding={finding} />
+        <FindingActions finding={finding} makerProject={makerProject} />
 
         {finding.files.length > 0 && (
           <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">

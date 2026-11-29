@@ -12,7 +12,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Finding, Progress, Severity, Symptom } from '../../shared/model.ts'
+import type { Finding, MakerProject, Progress, Severity, Symptom } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { AskEntry } from '../assist/AskEntry.tsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
@@ -22,6 +22,8 @@ import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { FiftyEntry } from '../fiftyfifty/FiftyEntry.tsx'
+import { MAKER_READY } from '../maker/feature.ts'
+import { matchFindingToMakerProject } from '../maker/words.ts'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
@@ -154,6 +156,28 @@ export function CheckUp() {
   const [progress, setProgress] = useState<Progress | null>(null)
   const [scanError, setScanError] = useState<{ why: string; detail: string } | null>(null)
   const [retryCount, setRetryCount] = useState(0)
+  const [makerProjects, setMakerProjects] = useState<MakerProject[]>([])
+
+  const hasLogNamesMod = scan !== null && scan.findings.some((finding) => finding.rule === 'log-names-mod')
+
+  useEffect(() => {
+    if (!MAKER_READY || !hasLogNamesMod) {
+      setMakerProjects([])
+      return
+    }
+    let cancelled = false
+    api
+      .invoke('maker:list')
+      .then((list) => {
+        if (!cancelled) setMakerProjects(list)
+      })
+      .catch(() => {
+        if (!cancelled) setMakerProjects([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [api, hasLogNamesMod, scan?.id])
 
   useEffect(() => {
     if (scan !== null) return
@@ -401,7 +425,11 @@ export function CheckUp() {
 
             <div className="flex flex-col gap-3">
               {group.items.map((finding) => (
-                <FindingCard key={finding.id} finding={finding} />
+                <FindingCard
+                  key={finding.id}
+                  finding={finding}
+                  makerProject={MAKER_READY ? matchFindingToMakerProject(finding, makerProjects) : null}
+                />
               ))}
             </div>
           </section>
