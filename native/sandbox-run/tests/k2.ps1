@@ -66,7 +66,10 @@ function Drain-Listener { while ($listener.Pending()) { $c = $listener.AcceptTcp
 try {
   # 3. Control run, outside the sandbox: every attempt must succeed, so the probe itself works.
   $blenderArgs = @('--background', '--factory-startup', '--python', $script, '--')
-  & $blenderExe @blenderArgs $documents $port $controlOut *> (Join-Path $controlOut 'log.txt')
+  # Start-Process with redirect files, not *>: Windows PowerShell 5.1 turns native stderr into an error under Stop.
+  $controlArgs = ($blenderArgs + @($documents, "$port", $controlOut)) | ForEach-Object { '"' + $_ + '"' }
+  Start-Process -FilePath $blenderExe -ArgumentList $controlArgs -Wait -NoNewWindow `
+    -RedirectStandardOutput (Join-Path $controlOut 'log.txt') -RedirectStandardError (Join-Path $controlOut 'err.txt')
   Start-Sleep -Milliseconds 300
   Drain-Listener
   $controlFile = Join-Path $controlOut 'k2-results.json'
@@ -111,8 +114,9 @@ try {
     else { Fail "negative 2: socket not blocked (listener saw $($script:accepted)): $($s | ConvertTo-Json -Compress)" }
 
     $c = $inside.start_cmd
-    # ERROR_NOT_ENOUGH_QUOTA (1816) is the Job Object's active-process limit; ERROR_ACCESS_DENIED (5) a child-process policy.
-    if (-not $c.ok -and ($c.winerror -eq 1816 -or $c.winerror -eq 5)) { Pass "negative 3: cmd.exe blocked ($($c.error), winerror $($c.winerror))" }
+    # ERROR_CHILD_PROCESS_BLOCKED (367) is the child-process policy, which Windows checks first; ERROR_NOT_ENOUGH_QUOTA
+    # (1816) is the Job Object's active-process limit behind it; ERROR_ACCESS_DENIED (5) also counts as blocked.
+    if (-not $c.ok -and ($c.winerror -eq 367 -or $c.winerror -eq 1816 -or $c.winerror -eq 5)) { Pass "negative 3: cmd.exe blocked ($($c.error), winerror $($c.winerror))" }
     else { Fail "negative 3: cmd.exe not blocked by the job: $($c | ConvertTo-Json -Compress)" }
   }
 

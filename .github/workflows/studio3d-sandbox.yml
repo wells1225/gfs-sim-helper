@@ -73,10 +73,17 @@ jobs:
         shell: pwsh
         run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:RUNNER_TEMP 'k2')
 
+      # The app's tools and work folders live under %LOCALAPPDATA%, where the launcher's path rules are strictest.
+      - name: K2 again, under LOCALAPPDATA like the app's own folders
+        shell: pwsh
+        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:LOCALAPPDATA 'SimsHelperK2')
+
       - name: Upload K2 summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: k2-summary
-          path: ${{ runner.temp }}/k2/k2-summary.json
+          path: |
+            ${{ runner.temp }}/k2/k2-summary.json
+            ~/AppData/Local/SimsHelperK2/k2-summary.json
           if-no-files-found: warn
