@@ -18,6 +18,7 @@ import { truncateCodePoints } from '../requests/names.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { deleteStudio3dProject, installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
 import { decodePng, encodePng } from './package/index.ts'
+import { planSwatches, swatchPreviewTexture } from './package/swatch.ts'
 import { createStudio3dStore, sha256Hex, STUDIO3D_PROJECT_ID, type StoredStudio3dProject } from './projects/store.ts'
 import {
   averageArgb,
@@ -106,6 +107,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   const donorFor = options.donorFor ?? shippedDonorFor
   const store = createStudio3dStore({ gate: ctx.gate, paths: ctx.paths })
   const pending = new Map<string, Pending>()
+  const pendingColors = new Map<string, { at: number; projectId: string; swatches: unknown }>() // PR 3D-9
 
   const installNote = (archetype: PictureArchetype): string | null =>
     isInstallable(donorFor(archetype)) ? null : NOT_INSTALLABLE_YET[archetype]
@@ -146,10 +148,10 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
 
     async 'studio3d:preview-mesh'(req): Promise<Studio3dPreviewMesh | null> {
       if (!enabled || !req || typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return null
-      if (req.swatchIndex !== undefined && req.swatchIndex !== 0) return null // color variants come with PR 3D-9
       const got = await store.get(req.projectId)
       if (!got.ok || got.stored === null) return null
-      const texture = await store.readTexture(got.stored)
+      const picture = await store.readTexture(got.stored)
+      const texture = picture === null ? null : swatchPreviewTexture(picture, got.stored.project.swatches, req.swatchIndex ?? 0)
       if (texture === null) return null
       const geom = buildPictureGeometry(got.stored.archetype, got.stored.aspect)
       return {
@@ -190,6 +192,17 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     },
 
     async 'studio3d:create-preview'(req): Promise<Studio3dCreatePreview> {
+      // Her color list for a creation she already has (PR 3D-9): checked again when she saves it.
+      if (enabled && req && req.swatches !== undefined) {
+        if (typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return notReadyPreview(req)
+        const now = ctx.clock.now().getTime()
+        for (const [id, item] of pendingColors) if (now - item.at > PREVIEW_LIFE_MS) pendingColors.delete(id)
+        while (pendingColors.size >= PREVIEWS_AT_MOST) pendingColors.delete(pendingColors.keys().next().value!)
+        const id = `s3c-${ctx.newId()}`
+        pendingColors.set(id, { at: now, projectId: req.projectId, swatches: req.swatches })
+        const text = 'Your colors stay on this PC. Nothing is sent anywhere.'
+        return { id, projectId: req.projectId, text, sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0 }
+      }
       if (!enabled || !req || req.mode !== 'picture' || !isPictureArchetype(req.archetype)) return notReadyPreview(req)
       const imagePng = req.imagePng
       if (!(imagePng instanceof Uint8Array) || imagePng.length === 0 || imagePng.length > PNG_BYTES_AT_MOST) return notReadyPreview(req)
@@ -212,6 +225,24 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:create'(req): Promise<Studio3dCreateResult> {
       if (!enabled) return { status: 'not-ready' }
       const previewId = req && typeof req.previewId === 'string' ? req.previewId : ''
+      const colors = pendingColors.get(previewId)
+      pendingColors.delete(previewId)
+      if (colors !== undefined) {
+        if (ctx.clock.now().getTime() - colors.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
+        const saved = await oneAtATime(projectLock(colors.projectId), () =>
+          store.update(colors.projectId, (current) => {
+            const original = current.project.swatches[0]
+            const swatches = original === undefined ? null : planSwatches(original, colors.swatches)
+            if (swatches === null) return null
+            current.project.swatches = swatches
+            current.project.swatchCount = swatches.length
+            current.project.updatedAt = ctx.clock.now().toISOString()
+            return current
+          })
+        )
+        if (saved === null) return { status: 'failed', projectId: colors.projectId, why: 'error', message: NOT_SAVED }
+        return { status: 'ready', project: saved.project }
+      }
       const item = pending.get(previewId)
       pending.delete(previewId)
       if (item === undefined || ctx.clock.now().getTime() - item.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
