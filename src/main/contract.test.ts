@@ -72,6 +72,7 @@ import {
   type CreateContextInput
 } from './services.ts'
 import { shareHandlers } from './share/handlers.ts'
+import { studio3dHandlers } from './studio3d/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 import { createUpdater } from './update/updater.ts'
 import { launchEnv, shoot } from '../../test/e2e/support/app.ts'
@@ -140,7 +141,8 @@ describe('contract', () => {
       saveCopiesHandlers(ctx),
       patchGuardHandlers(ctx),
       requestsHandlers(ctx),
-      makerHandlers(ctx)
+      makerHandlers(ctx),
+      studio3dHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -551,7 +553,8 @@ describe('auto-update contract (PR 13)', () => {
         'requests:install',
         'maker:build',
         'maker:install',
-        'maker:fix'
+        'maker:fix',
+        'studio3d:pc-check'
       ])
     })
 

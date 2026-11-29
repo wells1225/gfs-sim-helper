@@ -3963,3 +3963,100 @@ describe('sortPath knows the mod folder', () => {
     expect(sortPath(win32, { ...roots, modFolder: null }, 'G:\\My Drive\\Sims Helper Mods\\x').zone).toBe('none')
   })
 })
+
+const PC_REPORT_FILE_NAME = 'pc-20261128-190000-a1b2.json'
+
+function sendPcReport(w: World, ops: WriteOp[], overrides: Partial<WriteRequest> = {}): Promise<GateResult> {
+  return w.run(ops, { reason: 'pc-report', folderPath: null, ...overrides })
+}
+
+describe('mod-folder: pc-report writes only pc-reports/pc-<id>.json inside Sims Helper Mods', () => {
+  it('yes: makes pc-reports/ and creates one new PC report file without asking game or backup', async () => {
+    const { w, root } = await makeModWorld()
+    w.game = 'running'
+    w.backup = { state: 'none' }
+    const target = join(root, 'pc-reports', PC_REPORT_FILE_NAME)
+    expect(
+      await sendPcReport(w, [
+        { op: 'mkdir', path: join(root, 'pc-reports') },
+        { op: 'write', path: target, data: '{"format":1}', mode: 'create' }
+      ])
+    ).toEqual({ status: 'done' })
+    expect(await readFile(target, 'utf8')).toBe('{"format":1}')
+    expect(await readdir(join(root, 'pc-reports'))).toEqual([PC_REPORT_FILE_NAME])
+    expect(w.asked).toEqual([])
+  })
+
+  it('never overwrites an existing PC report file', async () => {
+    const { w, root } = await makeModWorld()
+    const target = join(root, 'pc-reports', PC_REPORT_FILE_NAME)
+    await mkdir(join(root, 'pc-reports'))
+    await writeFile(target, 'first')
+    expect(await sendPcReport(w, [{ op: 'write', path: target, data: 'second', mode: 'create' }])).toMatchObject({
+      status: 'failed',
+      opsDone: 0
+    })
+    expect(await readFile(target, 'utf8')).toBe('first')
+  })
+
+  it('refuses replace, remove, move, copy, wrong names, cross-folder writes, and reads for pc-report', async () => {
+    const { w, root } = await makeModWorld()
+    await mkdir(join(root, 'pc-reports', 'sub'), { recursive: true })
+    await mkdir(join(root, 'requests'), { recursive: true })
+    const target = join(root, 'pc-reports', PC_REPORT_FILE_NAME)
+    await writeFile(target, 'first')
+
+    const refusedWrites = [
+      join(root, PC_REPORT_FILE_NAME),
+      join(root, 'pc-reports', 'sub', PC_REPORT_FILE_NAME),
+      join(root, 'PC-Reports', PC_REPORT_FILE_NAME),
+      join(root, 'pc-reports', 'pc-1.json'),
+      join(root, 'pc-reports', 'PC-20261128-190000-a1b2.json'),
+      join(root, 'pc-reports', 'pc-20261128-190000-A1B2.json'),
+      join(root, 'pc-reports', 'r-20261128-190000-a1b2.json'),
+      join(root, 'requests', REQUEST),
+      join(root, 'requests', PC_REPORT_FILE_NAME),
+      w.inData('state', 'pc-check.json')
+    ]
+    for (const path of refusedWrites) {
+      await expectRefusal(w, () => sendPcReport(w, [{ op: 'write', path, data: '{}', mode: 'create' }]), {
+        reason: 'outside-allowed-area',
+        path
+      })
+    }
+
+    for (const path of [join(root, 'requests'), join(root, 'pc-reports', 'sub2'), w.inData('state')]) {
+      await expectRefusal(w, () => sendPcReport(w, [{ op: 'mkdir', path }]), {
+        reason: 'outside-allowed-area',
+        path
+      })
+    }
+
+    await expectRefusal(w, () => sendPcReport(w, [{ op: 'write', path: target, data: 'x', mode: 'replace' }]), {
+      reason: 'outside-allowed-area',
+      path: target
+    })
+    await expectRefusal(w, () => sendPcReport(w, [{ op: 'remove', path: target }]), {
+      reason: 'outside-allowed-area',
+      path: target
+    })
+    const fromDelivery = join(root, 'from-tyler', 'r-20261126-101500-a1b2', 'files', 'outfits.package')
+    await expectRefusal(
+      w,
+      () => sendPcReport(w, [{ op: 'copy', from: fromDelivery, to: w.inData('holding', 'e1', 'outfits.package') }]),
+      { reason: 'outside-allowed-area', path: fromDelivery }
+    )
+  })
+
+  it('refuses pc-reports writes for any reason other than pc-report (including mod-request)', async () => {
+    const { w, root } = await makeModWorld()
+    await mkdir(join(root, 'pc-reports'))
+    const target = join(root, 'pc-reports', PC_REPORT_FILE_NAME)
+    for (const reason of ['mod-request', 'mod-install', 'fix', 'state', 'share', 'save-put-back'] as const) {
+      await expectRefusal(w, () => sendPcReport(w, [{ op: 'write', path: target, data: '{}', mode: 'create' }], { reason }), {
+        reason: 'outside-allowed-area',
+        path: target
+      })
+    }
+  })
+})

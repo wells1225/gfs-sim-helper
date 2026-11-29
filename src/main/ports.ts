@@ -85,6 +85,7 @@ export interface WriteRequest {
     | 'save-put-back' // PR 15: the one write into saves/, a new slot file (gate zone save-new-slot)
     | 'mod-request' // PR 17: her request file in the Sims Helper Mods folder (gate zone mod-folder)
     | 'mod-install' // PR 17: a delivered mod copied from the Sims Helper Mods folder into holding
+    | 'pc-report' // 3D PC checker: one sanitized report file in Sims Helper Mods/pc-reports/
   folderPath: string | null // the Sims folder the ops touch or read; null for app data and the report only
   ops: WriteOp[]
 }

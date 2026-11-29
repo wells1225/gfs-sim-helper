@@ -5,6 +5,13 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
+export interface NvidiaGpuProbe {
+  name: string
+  vramMB: number
+  driverVersion: string
+  computeCap: string | null
+}
+
 export interface Host {
   documentsDir: string
   env: Record<string, string | undefined>
@@ -12,6 +19,8 @@ export interface Host {
   /** Rejects when the process list cannot be read, so callers never mistake "could not check" for "not running". */
   listProcesses(): Promise<string[]>
   fileVersion(filePath: string): Promise<string | undefined>
+  /** Read-only NVIDIA GPU query via nvidia-smi. Returns null when no NVIDIA GPU or nvidia-smi is present. */
+  probeNvidiaGpu?(): Promise<NvidiaGpuProbe | null>
 }
 
 export type ExecRunner = (
@@ -22,6 +31,21 @@ export type ExecRunner = (
 
 // A cold PowerShell start can take several seconds on a slow PC.
 const COMMAND_TIMEOUT_MS = 15_000
+const NVIDIA_SMI_TIMEOUT_MS = 5_000
+const NVIDIA_SMI_ARGS = [
+  '--query-gpu=name,memory.total,driver_version,compute_cap',
+  '--format=csv,noheader,nounits'
+] as const
+const NVIDIA_SMI_FALLBACK_ARGS = [
+  '--query-gpu=name,memory.total,driver_version',
+  '--format=csv,noheader,nounits'
+] as const
+const NVIDIA_SMI_DRIVER_VERSION = /^\d+(?:\.\d+){1,3}$/
+const NVIDIA_SMI_CANDIDATES = [
+  'C:\\Windows\\System32\\nvidia-smi.exe',
+  'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
+  'nvidia-smi.exe'
+] as const
 
 const defaultRunner: ExecRunner = async (file, args, options) => {
   const { stdout } = await execFileAsync(file, [...args], options)
@@ -66,6 +90,39 @@ export function parseTasklistCsv(stdout: string): string[] {
     }
   }
   return names
+}
+
+/**
+ * Parses CSV lines from:
+ * `nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits`
+ * (or the 3-column fallback without `compute_cap` when `hasComputeCap` is false).
+ * When multiple GPUs are reported, picks the one with the largest VRAM.
+ */
+export function parseNvidiaSmiCsv(stdout: string, hasComputeCap = true): NvidiaGpuProbe | null {
+  let best: NvidiaGpuProbe | null = null
+  const minCols = hasComputeCap ? 4 : 3
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const parts = line.split(',')
+    if (parts.length < minCols) continue
+    const computeRaw = hasComputeCap ? parts[parts.length - 1]!.trim() : ''
+    const driverRaw = parts[parts.length - (hasComputeCap ? 2 : 1)]!.trim()
+    const memRaw = parts[parts.length - (hasComputeCap ? 3 : 2)]!.trim()
+    const nameRaw = parts.slice(0, parts.length - (hasComputeCap ? 3 : 2)).join(',').trim()
+
+    if (!nameRaw || /^\[?N\/A\]?$/i.test(nameRaw)) continue
+    const vramParsed = Number.parseFloat(memRaw)
+    if (!Number.isFinite(vramParsed) || vramParsed <= 0) continue
+    const vramMB = Math.round(vramParsed)
+    if (!NVIDIA_SMI_DRIVER_VERSION.test(driverRaw)) continue
+    const computeCap = hasComputeCap && /^\d{1,2}(?:\.\d{1,2})?$/.test(computeRaw) ? computeRaw : null
+
+    if (best === null || vramMB > best.vramMB) {
+      best = { name: nameRaw, vramMB, driverVersion: driverRaw, computeCap }
+    }
+  }
+  return best
 }
 
 // Prints the version string, then the numeric parts. The caller takes the first dotted
@@ -126,6 +183,39 @@ export function createWindowsHost(
       } catch {
         return undefined
       }
+    },
+    async probeNvidiaGpu(): Promise<NvidiaGpuProbe | null> {
+      for (const candidate of NVIDIA_SMI_CANDIDATES) {
+        try {
+          const { stdout } = await run(candidate, NVIDIA_SMI_ARGS, {
+            timeout: NVIDIA_SMI_TIMEOUT_MS,
+            windowsHide: true
+          })
+          return parseNvidiaSmiCsv(stdout, true)
+        } catch (err) {
+          const info = err as { killed?: boolean; code?: unknown } | null
+          if (info?.killed === true || info?.code === 'ETIMEDOUT') {
+            return null
+          }
+          if (info?.code === 'ENOENT') {
+            continue
+          }
+          // Older nvidia-smi versions can reject compute_cap; retry once without it on the same binary.
+          try {
+            const { stdout } = await run(candidate, NVIDIA_SMI_FALLBACK_ARGS, {
+              timeout: NVIDIA_SMI_TIMEOUT_MS,
+              windowsHide: true
+            })
+            return parseNvidiaSmiCsv(stdout, false)
+          } catch (fallbackErr) {
+            const fallbackInfo = fallbackErr as { killed?: boolean; code?: unknown } | null
+            if (fallbackInfo?.killed === true || fallbackInfo?.code === 'ETIMEDOUT') {
+              return null
+            }
+          }
+        }
+      }
+      return null
     }
   }
 }
