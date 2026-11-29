@@ -54,7 +54,8 @@ export const SWATCH_NAME_CODE_POINTS_AT_MOST = 30
  * The state each color's one MTST entry carries. Measured read-only over every object MLOD in the game's
  * ClientFullBuild/ClientDeltaBuild packages on Tyler's PC (2026-11-29): each materialVariant has exactly one entry with
  * state 0 (81,660 of 81,660), and "Default" (0x2EA8FB98) appears in only 4. The same scan found:
- * - entry refs are Private refs read the s4pi way, as chunk N (163,415 of 163,415 land on a MATD that way);
+ * - entry refs are Private refs read the s4pi way, as chunk N (every one of 116,700 distinct entries lands on a MATD
+ *   that way; the raw count of 163,415 counts objects that are in both a Full and a Delta package twice);
  * - MATDs come after the MTST, and the MTST default ref is 0 in every one;
  * - entry materialVariant = fnv32 of the lowercased OBJD MaterialVariant (13,533 of 13,533);
  * - colors of one object share one MODL, each OBJD with its own MaterialVariant.
@@ -383,12 +384,24 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       return key
     }
 
+    // A color that carries the same normal or specular image as an earlier color points at that color's texture,
+    // so 8 colors never pack 8 copies of one map.
+    const sharedNormal = new Map<RgbaImage, TGIKey>()
+    const sharedSpecular = new Map<RgbaImage, TGIKey>()
+    const shared = (seen: Map<RgbaImage, TGIKey>, image: RgbaImage, make: () => TGIKey): TGIKey => {
+      const known = seen.get(image)
+      if (known !== undefined) return known
+      const key = make()
+      seen.set(image, key)
+      return key
+    }
+
     // 1. Per color: its textures, its material, and the MaterialVariant string its OBJD carries.
     const variants = input.swatches.map((sw) => {
       const variantName = `${projectId}_${sw.name}`
       const diffuseKey = dst('dst-diffuse', sw.name, sw.diffuse, sw.diffuseFormat)
-      const normalKey = sw.normal !== undefined ? dst('dst-normal', sw.name, packNormalMapRgba(sw.normal), 'DST5') : undefined
-      const specularKey = sw.specular !== undefined ? dst('dst-specular', sw.name, sw.specular, 'DST5') : undefined
+      const normalKey = sw.normal !== undefined ? shared(sharedNormal, sw.normal, () => dst('dst-normal', sw.name, packNormalMapRgba(sw.normal!), 'DST5')) : undefined
+      const specularKey = sw.specular !== undefined ? shared(sharedSpecular, sw.specular, () => dst('dst-specular', sw.name, sw.specular!, 'DST5')) : undefined
       const material: SwatchMaterial = {
         materialNameHash: studio3dHash32(`${projectId}_mat_${sw.name}`),
         variantHash: fnv32(variantName),

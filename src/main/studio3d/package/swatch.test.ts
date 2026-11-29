@@ -235,6 +235,34 @@ describe('compileSwatchPackage', () => {
     if (result.ok) expect(result.bytes.length).toBeLessThan(COMPILER_CAPS.maxPackageBytes)
   }, 60_000)
 
+  it('packs a shared normal and shiny map once for all colors, and fits the cap at the largest size', () => {
+    const base = createGoldenCubeInput({ textureSize: 8 })
+    const w = COMPILER_CAPS.maxTextureWidth
+    const h = COMPILER_CAPS.maxTextureHeight
+    const plan = planSwatches(ORIGINAL, PALETTE.slice(0, STUDIO3D_SWATCHES_AT_MOST - 1).map((colorHex) => ({ name: 'c', colorHex })))!
+    const input: CompileObjectInput = {
+      ...base,
+      allowPlaceholderDonor: true,
+      swatches: swatchCompileInputs(
+        {
+          name: 'original',
+          colorArgb: 0xffb4785a,
+          diffuse: flat(w, h, [180, 120, 90, 200]),
+          diffuseFormat: 'DST5',
+          normal: flat(w, h, [128, 128, 255, 255]),
+          specular: flat(w, h, [40, 40, 40, 255])
+        },
+        plan
+      )
+    }
+    const result = compileAll(input)
+    expect(result.ok, result.ok ? '' : result.reasons.join('\n')).toBe(true)
+    if (!result.ok) return
+    expect(result.bytes.length).toBeLessThan(COMPILER_CAPS.maxPackageBytes)
+    const dsts = decodePackage(result.bytes).resources.filter((r) => r.entry.type === RESOURCE_TYPES.DST)
+    expect(dsts).toHaveLength(STUDIO3D_SWATCHES_AT_MOST + 2)
+  }, 120_000)
+
   it('refuses too many colors, a repeated name and a donor whose MTST has no variant field', () => {
     const nine = cubeWith(PALETTE.slice(0, 7))
     const tooMany = { ...nine, swatches: [...nine.swatches, { ...nine.swatches[1]!, name: 'extra' }] }
