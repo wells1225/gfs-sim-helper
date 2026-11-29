@@ -194,6 +194,50 @@ describe('PhotoMode', () => {
     expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeEnabled()
   })
 
+  it('never starts a job after she left the screen while it was getting ready', async () => {
+    const user = userEvent.setup()
+    let answer: (preview: Studio3dCreatePreview) => void = () => {}
+    const { api } = renderPhoto({
+      'studio3d:create-preview': () => new Promise<Studio3dCreatePreview>((resolve) => (answer = resolve)),
+      'studio3d:create': { status: 'ready', project: PROJECT }
+    })
+    await pickPhoto(user)
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    cleanup()
+    await act(async () => answer(preview({ kind: 'ok' })))
+    expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
+  })
+
+  it('asks main once for a double click on Make it in 3D', async () => {
+    const user = userEvent.setup()
+    // The first answer is still on its way when the second click lands.
+    const { api } = renderPhoto({ 'studio3d:create-preview': () => new Promise<Studio3dCreatePreview>(() => {}) })
+    await pickPhoto(user)
+    await user.dblClick(screen.getByRole('button', { name: 'Make it in 3D' }))
+    expect(api.calls.filter((c) => c.channel === 'studio3d:create-preview')).toHaveLength(1)
+  })
+
+  it('lets her press Cancel again when the first cancel did not go through', async () => {
+    const user = userEvent.setup()
+    let tries = 0
+    const { api } = renderPhoto({
+      'studio3d:create-preview': preview({ kind: 'ok' }),
+      'studio3d:create': () => new Promise<Studio3dCreateResult>(() => {}),
+      'studio3d:job-cancel': () => {
+        tries += 1
+        if (tries === 1) throw new Error('ipc down')
+        return { status: 'cancelled' as const }
+      }
+    })
+    await pickPhoto(user)
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.filter((c) => c.channel === 'studio3d:job-cancel')).toHaveLength(2)
+    expect(screen.getByText('Stopping…')).toBeInTheDocument()
+  })
+
   it('shows main’s refusal when the picked file is too big', async () => {
     const user = userEvent.setup()
     renderPhoto({ 'studio3d:pick-image': { status: 'refused', why: 'too-big' } })

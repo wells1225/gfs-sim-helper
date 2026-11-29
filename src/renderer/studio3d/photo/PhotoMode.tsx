@@ -29,7 +29,7 @@ import {
 
 type Picked = ReencodedPicture & { name: string }
 type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean }
-type Running = { jobId: string | null; progress: ProgressEvent | null; stopping: boolean }
+type Running = { jobId: string; progress: ProgressEvent | null; stopping: boolean }
 
 const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
 
@@ -49,6 +49,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   const [problem, setProblem] = useState<Problem | null>(null)
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const stopping = useRef(false)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -70,7 +71,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
     setProblem(null)
     try {
       const answer = await api.invoke('studio3d:pick-image')
-      if (answer.status === 'cancelled') return
+      if (!mounted.current || answer.status === 'cancelled') return
       if (answer.status === 'refused') {
         setProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
         return
@@ -79,14 +80,16 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       try {
         picture = await reencodeToPng(answer.bytes)
       } catch {
+        if (!mounted.current) return
         setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
+      if (!mounted.current) return
       setPicked({ ...picture, name: answer.name })
       setTone('natural')
       setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
     } catch {
-      setProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
+      if (mounted.current) setProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
     } finally {
       busy.current = false
       if (mounted.current) setWorking(null)
@@ -103,15 +106,19 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       try {
         imagePng = await adjustPng(picked.png, tone)
       } catch {
-        setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        if (mounted.current) setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
+      // She left the screen while it was getting ready: start nothing she can no longer see or cancel.
+      if (!mounted.current) return
       const preview = await api.invoke('studio3d:create-preview', { mode: 'photo', archetype: kind, title, imagePng })
+      if (!mounted.current) return
       const blocked = eligibilityProblem(preview.eligibility)
       if (blocked !== null) {
         setProblem(blocked)
         return
       }
+      stopping.current = false
       setRunning({ jobId: preview.id, progress: null, stopping: false })
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
       if (!mounted.current) return
@@ -138,13 +145,16 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   }
 
   async function stop() {
-    const jobId = running?.jobId
-    if (jobId === null || jobId === undefined || running?.stopping) return
+    if (running === null || stopping.current) return
+    const { jobId } = running
+    stopping.current = true
     setRunning((current) => (current === null ? current : { ...current, stopping: true }))
     try {
       await api.invoke('studio3d:job-cancel', { jobId })
     } catch {
-      // The create call still answers with how it ended.
+      // The cancel did not reach main: let her press Cancel again. The create call still answers with how it ended.
+      stopping.current = false
+      if (mounted.current) setRunning((current) => (current?.jobId === jobId ? { ...current, stopping: false } : current))
     }
   }
 
@@ -247,7 +257,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
               ))}
             </ol>
             <p className="text-sm text-muted-foreground">{KEEP_CLOSED}</p>
-            <Button variant="outline" onClick={() => void stop()} disabled={running.stopping || running.jobId === null}>
+            <Button variant="outline" onClick={() => void stop()} disabled={running.stopping}>
               <Square className="size-4" aria-hidden="true" /> Cancel
             </Button>
           </section>

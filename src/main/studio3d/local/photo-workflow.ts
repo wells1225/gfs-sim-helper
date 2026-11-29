@@ -13,10 +13,12 @@ import type {
   Studio3dProject,
   Studio3dTier
 } from '../../../shared/model.ts'
+import { manifestComponent } from '../addon/manifest.ts'
 import type { InstalledState } from '../addon/state.ts'
 import type { BlenderPipelineRequest, BlenderPipelineResult, ValidatedBlenderOutput } from '../blender/types.ts'
 import type { CompileObjectInput, DonorProfile } from '../package/types.ts'
 import type { PinnedFile } from '../run/admit-types.ts'
+import { PYTHON_EMBED_PIN } from './python-runtime.ts'
 import { checkLocalRunnerReadiness } from './tier.ts'
 import { LOCAL_AI_MESSAGES, type LocalAiFailureCode, type LocalAiInput, type LocalAiOutcome } from './types.ts'
 
@@ -112,6 +114,12 @@ export async function photoEligibility(deps: Pick<PhotoWorkflowDeps, 'tier' | 'r
   const readiness = checkLocalRunnerReadiness(tier, installed)
   if (!readiness.ready && readiness.why === 'procedural-only') return { kind: 'not-ready' }
   const missing: Studio3dComponentId[] = readiness.ready ? [] : [...readiness.missing]
+  // An app update that pins a newer tool keeps this mode off until she updates it (plan section 2.1).
+  for (const id of readiness.spec.requiredComponents) {
+    const record = installed.components[id]
+    const wanted = id === 'python' ? PYTHON_EMBED_PIN.version : manifestComponent(id)?.version
+    if (record !== undefined && wanted !== undefined && record.version !== wanted) missing.push(id)
+  }
   if (deps.resolveBlender(installed) === null) missing.unshift('blender')
   if (missing.length > 0) return { kind: 'needs-addon', components: missing }
   // Fails closed: an unknown answer is treated as running, as the job guard does.
@@ -222,34 +230,41 @@ export async function handlePhotoCreate(
     const installed = await deps.readInstalled().catch(() => null)
     const blender = installed === null ? null : deps.resolveBlender(installed)
     if (blender === null) return failed('error', LOCAL_AI_MESSAGES['not-installed'])
+    // Each check below comes first after an await: a cancel that landed outside a running job still stops here,
+    // and a step that failed after she cancelled reads as stopped, not as an error.
+    if (runs.cancelled(item.jobId)) return stopped()
 
     deps.emit(progress(0))
     const shape = await deps.runLocal(tier, { imagePng: item.imagePng })
+    if (runs.cancelled(item.jobId)) return stopped()
     if (shape.status === 'stopped') {
       return shape.why === 'cancelled' ? stopped() : failed('game-running', shape.message)
     }
     if (shape.status === 'failed') return failed(LOCAL_FAILURE_TO_CREATE[shape.why], shape.message)
-    if (runs.cancelled(item.jobId)) return stopped()
 
     deps.emit(progress(1))
+    // A measured donor's envelope is what the compiler checks, so Blender fits into that same envelope.
+    const found = deps.donorFor(item.archetype)
+    const donor = found !== null && found.isPlaceholder !== true ? found : null
     const cleaned = await deps.runBlender(
       {
         archetype: item.archetype,
+        ...(donor !== null ? { archetypeOverrides: { envelope: donor.envelope } } : {}),
         input: { kind: 'mesh', fileName: PHOTO_MESH_FILE, bytes: shape.glbBytes, normalizeScale: true },
         bakeDiffuse: true
       },
       blender
     )
+    if (runs.cancelled(item.jobId)) return stopped()
     if (cleaned.status === 'does-not-fit') return failed('does-not-fit', cleaned.message)
     if (cleaned.status === 'failed') return cleaned.why === 'cancelled' ? stopped() : failed(cleaned.why, cleaned.message)
-    if (runs.cancelled(item.jobId)) return stopped()
 
     deps.emit(progress(2))
-    const donor = deps.donorFor(item.archetype)
     let packageBytes: Uint8Array | null = null
     let packageSha256: string | null = null
-    if (donor !== null && donor.isPlaceholder !== true) {
+    if (donor !== null) {
       const compiled = deps.compile(photoCompileInput(projectId, item, cleaned.output, donor))
+      if (runs.cancelled(item.jobId)) return stopped()
       if (!compiled.ok) return failed('invalid-output', PHOTO_MESSAGES.notPacked)
       packageBytes = compiled.bytes
       packageSha256 = compiled.sha256

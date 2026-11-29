@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import type { Progress, Studio3dProject } from '../../../shared/model.ts'
+import { manifestComponent } from '../addon/manifest.ts'
 import type { InstalledState } from '../addon/state.ts'
 import type { BlenderPipelineResult, ValidatedBlenderLod, ValidatedBlenderOutput } from '../blender/types.ts'
 import type { DonorProfile } from '../package/types.ts'
@@ -17,10 +18,14 @@ import {
 } from './photo-workflow.ts'
 import { LOCAL_AI_MESSAGES, type LocalAiFailureCode, type LocalAiOutcome } from './types.ts'
 
-const component = (files: string[] = []) => ({ version: '1', installedAt: '2026-11-29T00:00:00.000Z', files: files.map((path) => ({ path, bytes: 1, sha256: 'a'.repeat(64) })) })
+const component = (version: string) => ({ version, installedAt: '2026-11-29T00:00:00.000Z', files: [] })
 
-function installed(ids: string[]): InstalledState {
-  return { format: 1, components: Object.fromEntries(ids.map((id) => [id, component()])) } as unknown as InstalledState
+/** Each component at its manifest version, unless `versions` says otherwise. */
+function installed(ids: string[], versions: Record<string, string> = {}): InstalledState {
+  return {
+    format: 1,
+    components: Object.fromEntries(ids.map((id) => [id, component(versions[id] ?? manifestComponent(id as never)?.version ?? '1')]))
+  } as unknown as InstalledState
 }
 
 const ALL_Q8 = installed(['blender', 'trellis-cpp', 'trellis2-q8'])
@@ -59,7 +64,7 @@ const SHAPE_OK: LocalAiOutcome = {
   durationMs: 1000
 }
 
-const DONOR = { id: 'donor', isPlaceholder: false } as unknown as DonorProfile
+const DONOR = { id: 'donor', isPlaceholder: false, envelope: { min: [-0.2, 0, -0.2], max: [0.2, 0.4, 0.2] } } as unknown as DonorProfile
 
 const PROJECT = { id: 's3-20261129-120000-abcd', title: 'Vase' } as Studio3dProject
 
@@ -107,6 +112,11 @@ describe('photoEligibility', () => {
     expect(await photoEligibility(deps)).toEqual({ kind: 'needs-addon', components: ['blender'] })
   })
 
+  it('counts an out-of-date photo model as missing, so the mode stays off until it is updated', async () => {
+    const { deps } = makeDeps({ readInstalled: async () => installed(['blender', 'trellis-cpp', 'trellis2-q8'], { 'trellis-cpp': 'v0.0.1' }) })
+    expect(await photoEligibility(deps)).toEqual({ kind: 'needs-addon', components: ['trellis-cpp'] })
+  })
+
   it('answers game-running while the game is open, and when it cannot tell', async () => {
     expect(await photoEligibility(makeDeps({ gameState: async () => 'running' }).deps)).toEqual({ kind: 'game-running' })
     expect(await photoEligibility(makeDeps({ gameState: async () => 'unknown' }).deps)).toEqual({ kind: 'game-running' })
@@ -121,7 +131,7 @@ describe('handlePhotoCreate', () => {
     expect(result).toEqual({ status: 'ready', project: PROJECT })
     expect(deps.runLocal).toHaveBeenCalledWith('high-local', { imagePng: ITEM.imagePng })
     expect(deps.runBlender).toHaveBeenCalledWith(
-      { archetype: 'tabletop-decor', input: { kind: 'mesh', fileName: PHOTO_MESH_FILE, bytes: SHAPE_OK.status === 'ok' ? SHAPE_OK.glbBytes : null, normalizeScale: true }, bakeDiffuse: true },
+      { archetype: 'tabletop-decor', archetypeOverrides: { envelope: DONOR.envelope }, input: { kind: 'mesh', fileName: PHOTO_MESH_FILE, bytes: SHAPE_OK.status === 'ok' ? SHAPE_OK.glbBytes : null, normalizeScale: true }, bakeDiffuse: true },
       expect.objectContaining({ toolDir: 'tools/blender' })
     )
     const compileInput = vi.mocked(deps.compile).mock.calls[0]![0]
@@ -132,6 +142,8 @@ describe('handlePhotoCreate', () => {
     expect(compileInput.swatches[0]!.diffuse).toBe(OUTPUT.diffuse)
     // Transparent pixels do not pull the swatch chip toward black.
     expect(compileInput.swatches[0]!.colorArgb).toBe(0xffc86432)
+    // Blender fits into the measured donor's own envelope, so the compile check of the same envelope agrees.
+    expect(vi.mocked(deps.runBlender).mock.calls[0]![0].archetypeOverrides).toEqual({ envelope: DONOR.envelope })
     const built = vi.mocked(deps.save).mock.calls[0]![0]
     expect(built).toMatchObject({ packageSha256: 'c'.repeat(64), installNote: null, triangles: 900, colorArgb: 0xffc86432 })
     expect(events.map((e) => [e.task, e.stage, e.done, e.total])).toEqual([
@@ -147,6 +159,8 @@ describe('handlePhotoCreate', () => {
       const { deps } = makeDeps({ donorFor: () => donor })
       expect((await handlePhotoCreate(ITEM, PROJECT.id, deps, createPhotoRuns(deps.cancelJob))).status).toBe('ready')
       expect(deps.compile).not.toHaveBeenCalled()
+      // No measured envelope to fit into: Blender keeps the archetype's default.
+      expect(vi.mocked(deps.runBlender).mock.calls[0]![0].archetypeOverrides).toBeUndefined()
       expect(vi.mocked(deps.save).mock.calls[0]![0]).toMatchObject({ packageBytes: null, packageSha256: null, installNote: PHOTO_MESSAGES.notInstallable })
     }
   })
@@ -203,6 +217,39 @@ describe('handlePhotoCreate', () => {
   it('keeps the project id she is remaking in its failures', async () => {
     const { deps } = makeDeps({ save: async () => null })
     expect(await handlePhotoCreate({ ...ITEM, projectId: PROJECT.id }, PROJECT.id, deps, createPhotoRuns(deps.cancelJob))).toMatchObject({ projectId: PROJECT.id })
+  })
+})
+
+describe('cancel that lands outside a running job', () => {
+  it('stops before the photo model starts when cancel lands while the checks run', async () => {
+    const runs = createPhotoRuns(() => false)
+    const { deps, events } = makeDeps({
+      readInstalled: async () => {
+        runs.cancel(ITEM.jobId)
+        return ALL_Q8
+      }
+    })
+    expect(await handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).toMatchObject({ why: 'cancelled', message: PHOTO_MESSAGES.cancelled })
+    expect(deps.runLocal).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  })
+
+  it('reads as cancelled, not as an error, when a step fails after she cancelled', async () => {
+    const runs = createPhotoRuns(() => false)
+    const fail = (why: LocalAiFailureCode): LocalAiOutcome => ({ status: 'failed', why, runner: 'trellis2-q8', message: 'broke', detail: '' })
+    let { deps } = makeDeps({ runLocal: async () => (runs.cancel(ITEM.jobId), fail('invalid-output')) })
+    expect(await handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).toMatchObject({ why: 'cancelled' })
+    ;({ deps } = makeDeps({ runBlender: async () => (runs.cancel(ITEM.jobId), { status: 'does-not-fit', jobId: 'j', reason: 'too-small', message: 'x', detail: '' }) }))
+    expect(await handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).toMatchObject({ why: 'cancelled' })
+    ;({ deps } = makeDeps({ compile: () => (runs.cancel(ITEM.jobId), { ok: false, reasons: ['x'] }) }))
+    expect(await handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).toMatchObject({ why: 'cancelled' })
+  })
+
+  it('frees the one-job slot when a step throws', async () => {
+    const runs = createPhotoRuns(() => false)
+    const { deps } = makeDeps({ runBlender: async () => Promise.reject(new Error('boom')) })
+    await expect(handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).rejects.toThrow('boom')
+    expect(runs.begin('next')).toBe(true)
   })
 })
 

@@ -50,15 +50,21 @@ function preview(eligibility: Studio3dCreatePreview['eligibility']): Studio3dCre
 /** Opens Make furniture with a photo ready to pick. Typed arrays are built inside main, since stubs cross as plain data. */
 async function openWithPhoto(stubs: Parameters<typeof stubIpc>[1]): Promise<LaunchedApp> {
   const running = await launchApp()
-  await stubIpc(running.app, { 'studio3d:projects': [], 'studio3d:addon-status': CHECK_PC_FIRST, ...stubs })
-  await running.app.evaluate(({ ipcMain }, bytes) => {
-    ipcMain.removeHandler('studio3d:pick-image')
-    ipcMain.handle('studio3d:pick-image', () => ({ status: 'picked', name: 'blue vase', bytes: Uint8Array.from(bytes) }))
-  }, vasePhoto())
-  await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
-  await expect(running.page.getByRole('heading', { name: 'Make furniture', exact: true })).toBeVisible()
-  return running
+  try {
+    // Registered before stubIpc's reload, so the page it reloads into has no transitions.
+    await running.page.addInitScript({ content: NO_TRANSITIONS })
+    await stubIpc(running.app, { 'studio3d:projects': [], 'studio3d:addon-status': CHECK_PC_FIRST, ...stubs })
+    await running.app.evaluate(({ ipcMain }, bytes) => {
+      ipcMain.removeHandler('studio3d:pick-image')
+      ipcMain.handle('studio3d:pick-image', () => ({ status: 'picked', name: 'blue vase', bytes: Uint8Array.from(bytes) }))
+    }, vasePhoto())
+    await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+    await expect(running.page.getByRole('heading', { name: 'Make furniture', exact: true })).toBeVisible()
+    return running
+  } catch (err) {
+    await running.close()
+    throw err
+  }
 }
 
 async function pickAndChoose(running: LaunchedApp): Promise<void> {
@@ -96,6 +102,8 @@ test('shot: photo-needs-setup', async () => {
   try {
     const card = running.page.getByTestId('studio3d-photo')
     await pickAndChoose(running)
+    // A touch-up other than As it is runs the real canvas redraw before anything is sent.
+    await card.getByRole('button', { name: 'Richer colors' }).click()
     await card.getByRole('button', { name: 'Make it in 3D' }).click()
     await expect(card.getByText(/Photo to 3D needs the 3D tools first/)).toBeVisible()
     await expect(card.getByRole('button', { name: 'Go to setup' })).toBeVisible()
