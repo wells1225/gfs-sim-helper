@@ -1,0 +1,637 @@
+// @vitest-environment node
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zipSync } from 'fflate'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Progress, Studio3dTier } from '../../../shared/model.ts'
+import { appPaths } from '../../app-paths.ts'
+import type { AppContext, Gate, GateDeps } from '../../ports.ts'
+import { runGate } from '../../safety/gate.ts'
+import type { Get } from './download.ts'
+import { studio3dAddonHandlers } from './handlers.ts'
+import { createAddonInstaller, MESSAGES, type InstallerDeps } from './installer.ts'
+import { ADDON_MANIFEST, type AddonManifest, type AddonManifestComponent, type AddonManifestFile } from './manifest.ts'
+import { addonPaths, MARKER_NAME, type AddonPaths } from './state.ts'
+import { treeSha256 } from './verify.ts'
+
+const roots: string[] = []
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+interface World {
+  gate: Gate
+  paths: AddonPaths
+  stateDir: string
+  dataDir: string
+}
+
+async function world(tier: Studio3dTier | null = 'tight-local'): Promise<World> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sims-helper-installer-test-')))
+  roots.push(root)
+  const desktopDir = join(root, 'Desktop')
+  await mkdir(desktopDir, { recursive: true })
+  const app = appPaths({ localAppData: join(root, 'Local'), desktopDir })
+  const deps: GateDeps = {
+    paths: app,
+    gameState: async () => 'not-running',
+    backupStatus: async () => ({ state: 'none' }),
+    shareRoot: async () => null,
+    modFolderRoot: () => null
+  }
+  await mkdir(app.stateDir, { recursive: true })
+  if (tier !== null) {
+    await writeFile(join(app.stateDir, 'pc-check.json'), JSON.stringify({ format: 1, result: { tier } }))
+  }
+  return { gate: { run: (request) => runGate(deps, request) }, paths: addonPaths(app.dataDir), stateDir: app.stateDir, dataDir: app.dataDir }
+}
+
+const sha = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex')
+
+// A small fake manifest: a zip tool, a plain-file tool, an unpinned tool, and a tool that needs a newer driver.
+const ZIP_FILES = { 'blender.exe': randomBytes(4000), 'scripts/start.py': new TextEncoder().encode('print(1)\n') }
+const ZIP = zipSync(Object.fromEntries(Object.entries(ZIP_FILES).map(([name, data]) => [name, [data, { level: 6 }]])))
+const PLAIN = randomBytes(6000)
+const DRIVER_TOOL = randomBytes(2000)
+
+const URLS = {
+  zip: 'https://download.blender.org/release/fake/blender.zip',
+  plain: 'https://github.com/example/remesher/releases/download/v1/remesher.exe',
+  driver: 'https://github.com/example/trellis/releases/download/v1/trellis-cli.exe'
+}
+// A weights-style tool: several plain files, like the 3D Model Builder's ten model files.
+const WEIGHTS = [randomBytes(3000), randomBytes(3100), randomBytes(3200)]
+const WEIGHT_URLS = WEIGHTS.map((_data, index) => `https://huggingface.co/example/resolve/abc/part-${index}.gguf`)
+const BODIES: Record<string, Uint8Array> = {
+  [URLS.zip]: ZIP,
+  [URLS.plain]: PLAIN,
+  [URLS.driver]: DRIVER_TOOL,
+  ...Object.fromEntries(WEIGHT_URLS.map((url, index) => [url, WEIGHTS[index]!]))
+}
+
+function plainFile(url: string, name: string, data: Uint8Array, unpackTo: string): AddonManifestFile {
+  return {
+    name,
+    url,
+    mirrorUrl: null,
+    bytes: data.length,
+    sha256: sha(data),
+    archive: 'none',
+    unpackTo,
+    entries: null,
+    unpackedBytes: null,
+    treeSha256: null,
+    pinNote: null
+  }
+}
+
+function component(id: AddonManifestComponent['id'], name: string, files: AddonManifestFile[], extra: Partial<AddonManifestComponent> = {}): AddonManifestComponent {
+  return { id, name, version: '1.0', license: 'MIT', files, launcher: null, minNvidiaDriverMajor: null, deferredUntil: null, ...extra }
+}
+
+function manifest(versions: { blender?: string; treeSha256?: string } = {}): AddonManifest {
+  const tree = Object.entries(ZIP_FILES).map(([path, data]) => ({ path, bytes: data.length, sha256: sha(data) }))
+  const blender = component(
+    'blender',
+    'Portable Blender',
+    [
+      {
+        name: 'blender.zip',
+        url: URLS.zip,
+        mirrorUrl: null,
+        bytes: ZIP.length,
+        sha256: sha(ZIP),
+        archive: 'zip',
+        unpackTo: 'blender',
+        entries: tree.length,
+        unpackedBytes: tree.reduce((sum, item) => sum + item.bytes, 0),
+        treeSha256: versions.treeSha256 ?? treeSha256(tree),
+        pinNote: null
+      }
+    ],
+    { version: versions.blender ?? '1.0' }
+  )
+  const skills = component('blender-skills', 'Blender building tips', [
+    { ...plainFile('https://github.com/example/skills/archive/main.zip', 'skills.zip', PLAIN, 'blender-skills'), bytes: null, sha256: null }
+  ])
+  const remesher = component('autoremesher', 'Mesh Smoother', [plainFile(URLS.plain, 'remesher.exe', PLAIN, 'autoremesher')])
+  const trellis = component('trellis-cpp', '3D Model Builder', [plainFile(URLS.driver, 'trellis-cli.exe', DRIVER_TOOL, 'trellis-cpp')], {
+    minNvidiaDriverMajor: 580
+  })
+  const weights = component(
+    'trellis2-q4',
+    'What the 3D Model Builder has learned',
+    WEIGHTS.map((data, index) => plainFile(WEIGHT_URLS[index]!, `part-${index}.gguf`, data, 'trellis2-q4'))
+  )
+  return {
+    format: 1,
+    components: [blender, skills, remesher, trellis, weights],
+    items: ADDON_MANIFEST.items,
+    tiers: {
+      'high-local': ['blender', 'blender-skills', 'autoremesher', 'trellis-cpp'],
+      'mid-local': ['blender', 'blender-skills', 'autoremesher', 'trellis-cpp', 'trellis2-q4'],
+      'tight-local': ['blender', 'blender-skills', 'autoremesher'],
+      'procedural-only': ['blender', 'blender-skills']
+    }
+  }
+}
+
+/** The download site: serves each pinned URL whole, or what `override` says for it. */
+function site(override: (url: string, init: Parameters<Get>[1]) => Promise<Response> | null = () => null): { get: Get; asked: string[] } {
+  const asked: string[] = []
+  const get: Get = async (url, init) => {
+    asked.push(url)
+    const special = override(url, init)
+    if (special !== null) return special
+    const data = BODIES[url]
+    if (data === undefined) return new Response('missing', { status: 404 })
+    return new Response(data, { status: 200, headers: { 'content-length': String(data.length), etag: '"v1"' } })
+  }
+  return { get, asked }
+}
+
+function installer(w: World, extra: Partial<InstallerDeps> = {}) {
+  const events: Progress[] = []
+  const deps: InstallerDeps = {
+    gate: w.gate,
+    paths: w.paths,
+    stateDir: w.stateDir,
+    now: () => new Date('2026-11-28T12:00:00Z'),
+    emit: (progress) => events.push(progress),
+    get: site().get,
+    freeDiskBytes: async () => 100e9,
+    manifest: manifest(),
+    ...extra
+  }
+  return { installer: createAddonInstaller(deps), events }
+}
+
+const exists = async (path: string): Promise<boolean> =>
+  stat(path).then(
+    () => true,
+    () => false
+  )
+
+const installed = async (w: World): Promise<Record<string, { version: string }>> =>
+  JSON.parse(await readFile(w.paths.installedFile, 'utf8')).components
+
+describe('add-on installer', () => {
+  it('is not ready before a PC check, and installs nothing', async () => {
+    const w = await world(null)
+    const { installer: it_ } = installer(w)
+    const status = await it_.status()
+    expect(status).toMatchObject({ ready: false, tier: null, components: [] })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'not-ready', message: MESSAGES['not-ready'] })
+    expect(await exists(w.paths.addonDir)).toBe(false)
+  })
+
+  it('lists the tier tools with real sizes, offers only pinned ones, and counts their download', async () => {
+    const w = await world('tight-local')
+    const status = await installer(w).installer.status()
+    expect(status.ready).toBe(true)
+    expect(status.components.map((item) => item.id)).toEqual(['blender', 'blender-skills', 'autoremesher'])
+    expect(status.components.find((item) => item.id === 'blender')).toMatchObject({ state: 'not-installed', downloadBytes: ZIP.length, detail: null })
+    expect(status.components.find((item) => item.id === 'blender-skills')?.detail).toMatch(/later update/)
+    expect(status.totalDownloadBytes).toBe(ZIP.length + PLAIN.length)
+    expect(status).toMatchObject({ enoughDisk: true, interrupted: false, busy: false })
+  })
+
+  it('Install all downloads, unpacks and records each offered tool, with progress, and leaves no marker', async () => {
+    const w = await world('tight-local')
+    const { installer: it_, events } = installer(w)
+    const result = await it_.install('install-all')
+    expect(result.status).toBe('done')
+    expect(Object.keys(await installed(w)).sort()).toEqual(['autoremesher', 'blender'])
+    expect(Buffer.compare(await readFile(join(w.paths.toolsDir, 'blender', 'blender.exe')), ZIP_FILES['blender.exe'])).toBe(0)
+    expect(Buffer.compare(await readFile(join(w.paths.toolsDir, 'autoremesher', 'remesher.exe')), PLAIN)).toBe(0)
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(false)
+    expect(await readdir(w.paths.downloadsDir)).toEqual([])
+    expect(events.every((event) => event.task === 'studio3d-addon')).toBe(true)
+    expect(events.some((event) => event.stage === 'downloading' && event.done === ZIP.length && event.total === ZIP.length)).toBe(true)
+    expect(events.some((event) => event.stage === 'unpacking')).toBe(true)
+    const after = result.addon
+    expect(after.totalDownloadBytes).toBe(0)
+    expect(after.components.filter((item) => item.state === 'installed').map((item) => item.id)).toEqual(['blender', 'autoremesher'])
+  })
+
+  it('refuses before the first byte when the disk is too full', async () => {
+    const w = await world('tight-local')
+    const { get, asked } = site()
+    const { installer: it_ } = installer(w, { get, freeDiskBytes: async () => 1e9 }) // under the 15 GB cushion
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'low-disk' })
+    expect(asked).toEqual([])
+    expect(await exists(w.paths.addonDir)).toBe(false)
+    expect((await it_.status()).enoughDisk).toBe(false)
+  })
+
+  it('refuses while a 3D job is running', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w, { gpuJobRunning: () => true })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'busy' })
+    expect(await it_.remove()).toMatchObject({ status: 'refused', why: 'busy' })
+  })
+
+  it('Cancel stops the running tool, takes away its partial files, and keeps tools already finished', async () => {
+    const w = await world('tight-local')
+    let started: () => void = () => {}
+    const reached = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const { get } = site((url, init) => {
+      if (url !== URLS.plain) return null
+      // Send half, then hang until the install is stopped.
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(PLAIN.subarray(0, 3000))
+          init.signal.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')))
+          started()
+        }
+      })
+      return Promise.resolve(new Response(stream, { status: 200 }))
+    })
+    const { installer: it_ } = installer(w, { get })
+    const running = it_.install('install-all')
+    await reached
+    const busy = await it_.status()
+    expect(busy.busy).toBe(true)
+    expect(busy.components.find((item) => item.id === 'autoremesher')?.state).toBe('downloading')
+    const cancelled = await it_.cancel()
+    expect(cancelled.status).toBe('cancelled')
+    expect((await running).status).toBe('cancelled')
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+    expect(await exists(join(w.paths.toolsDir, 'autoremesher'))).toBe(false)
+    expect((await readdir(w.paths.downloadsDir)).filter((name) => name.startsWith('autoremesher--'))).toEqual([])
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(false)
+    expect((await it_.cancel()).status).toBe('nothing-running')
+  })
+
+  it('a cut-off install shows "not finished", is never cleaned up on its own, and Continue finishes it', async () => {
+    const w = await world('tight-local')
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    const first = installer(w, { get: offline.get }).installer
+    expect(await first.install('install-all')).toMatchObject({ status: 'refused', why: 'offline' })
+    expect((await first.status()).components.find((item) => item.id === 'autoremesher')?.state).toBe('failed')
+
+    // The app opens again: the marker is there, a half-unpacked folder is left, and nothing is touched by looking.
+    await mkdir(join(w.paths.toolsDir, 'autoremesher'), { recursive: true })
+    await writeFile(join(w.paths.toolsDir, 'autoremesher', 'half.tmp'), 'x')
+    const again = installer(w).installer
+    const status = await again.status()
+    expect(status.interrupted).toBe(true)
+    expect(status.components.find((item) => item.id === 'blender')?.state).toBe('installed')
+    expect(status.components.find((item) => item.id === 'autoremesher')?.state).toBe('interrupted')
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(true)
+    expect(await exists(join(w.paths.toolsDir, 'autoremesher', 'half.tmp'))).toBe(true)
+
+    const { get, asked } = site()
+    const resumed = installer(w, { get }).installer
+    expect((await resumed.install('continue')).status).toBe('done')
+    expect(asked).toEqual([URLS.plain]) // Blender is not downloaded again
+    expect(await exists(join(w.paths.toolsDir, 'autoremesher', 'half.tmp'))).toBe(false)
+    expect(Object.keys(await installed(w)).sort()).toEqual(['autoremesher', 'blender'])
+    expect((await resumed.status()).interrupted).toBe(false)
+  })
+
+  it('a file that does not match its pin is not used, and the tool shows it did not finish', async () => {
+    const w = await world('tight-local')
+    const wrong = Buffer.from(PLAIN)
+    wrong[0] = wrong[0]! ^ 0xff
+    const { get } = site((url) => (url === URLS.plain ? Promise.resolve(new Response(wrong, { status: 200 })) : null))
+    const { installer: it_ } = installer(w, { get })
+    const result = await it_.install('install-all')
+    expect(result).toMatchObject({ status: 'refused', why: 'check-failed', message: MESSAGES['check-failed'] })
+    expect(await exists(join(w.paths.toolsDir, 'autoremesher'))).toBe(false)
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+    expect(result.addon.components.find((item) => item.id === 'autoremesher')).toMatchObject({ state: 'failed', detail: MESSAGES['check-failed'] })
+  })
+
+  it('a newer pinned version shows "needs update", and Update replaces it', async () => {
+    const w = await world('procedural-only')
+    expect((await installer(w).installer.install('install-all')).status).toBe('done')
+    const newer = installer(w, { manifest: manifest({ blender: '1.1' }) }).installer
+    const status = await newer.status()
+    expect(status.components.find((item) => item.id === 'blender')).toMatchObject({ state: 'needs-update', installedVersion: '1.0' })
+    expect(status.totalDownloadBytes).toBe(ZIP.length)
+    expect((await newer.install('update')).status).toBe('done')
+    expect((await installed(w)).blender?.version).toBe('1.1')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+  })
+
+  it('Remove takes away the whole add-on and never her 3D projects', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w)
+    expect((await it_.install('install-all')).status).toBe('done')
+    const projects = join(w.dataDir, 'studio3d', 'projects')
+    await mkdir(projects, { recursive: true })
+    await writeFile(join(projects, 'chair.json'), '{}')
+    const result = await it_.remove()
+    expect(result.status).toBe('done')
+    expect(await exists(w.paths.toolsDir)).toBe(false)
+    expect(await exists(w.paths.installedFile)).toBe(false)
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(false)
+    expect(await readFile(join(projects, 'chair.json'), 'utf8')).toBe('{}')
+    expect(result.addon.components.every((item) => item.installedVersion === null)).toBe(true)
+  })
+
+  it('says when a tool needs a newer NVIDIA driver, and says nothing when the driver is new enough', async () => {
+    const w = await world('high-local')
+    const old = await installer(w, { nvidiaDriver: async () => '576.57' }).installer.status()
+    expect(old.components.find((item) => item.id === 'trellis-cpp')?.detail).toMatch(/580 or newer.*576\.57/)
+    expect(old.components.find((item) => item.id === 'blender')?.detail).toBeNull()
+    const fresh = await installer(w, { nvidiaDriver: async () => '581.08' }).installer.status()
+    expect(fresh.components.find((item) => item.id === 'trellis-cpp')?.detail).toBeNull()
+  })
+})
+
+/** A site where `url` sends a little and then hangs until the install is stopped; `reached` settles once it hangs. */
+function hangingSite(url: string, data: Uint8Array) {
+  let started: () => void = () => {}
+  const reached = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const { get, asked } = site((asked_, init) => {
+    if (asked_ !== url) return null
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(data.subarray(0, Math.floor(data.length / 2)))
+        init.signal.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')))
+        started()
+      }
+    })
+    return Promise.resolve(new Response(stream, { status: 200 }))
+  })
+  return { get, asked, reached }
+}
+
+describe('add-on installer: review round 1', () => {
+  it('answers with busy false once an install is done, cancelled or refused, and once a remove is done', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w)
+    expect((await it_.install('install-all')).addon.busy).toBe(false)
+    expect((await it_.remove()).addon.busy).toBe(false)
+
+    const hanging = hangingSite(URLS.plain, PLAIN)
+    const second = installer(w, { get: hanging.get }).installer
+    const running = second.install('install-all')
+    await hanging.reached
+    expect((await second.cancel()).addon.busy).toBe(false)
+    expect((await running).addon.busy).toBe(false)
+
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    const refused = await installer(w, { get: offline.get }).installer.install('install-all')
+    expect(refused).toMatchObject({ status: 'refused', why: 'offline' })
+    expect(refused.addon.busy).toBe(false)
+  })
+
+  it('lets only one install or remove start, even when both are asked for at once', async () => {
+    const w = await world('tight-local')
+    const hanging = hangingSite(URLS.plain, PLAIN)
+    const { installer: it_ } = installer(w, { get: hanging.get })
+    const first = it_.install('install-all')
+    const second = it_.install('install-all')
+    const remove = it_.remove()
+    expect(await second).toMatchObject({ status: 'refused', why: 'busy' })
+    expect(await remove).toMatchObject({ status: 'refused', why: 'busy' })
+    await hanging.reached
+    await it_.cancel()
+    expect((await first).status).toBe('cancelled')
+  })
+
+  it('a Cancel asked for before the first download starts still stops the install', async () => {
+    const w = await world('tight-local')
+    const { get, asked } = site()
+    const { installer: it_ } = installer(w, { get })
+    const running = it_.install('install-all')
+    const cancelled = await it_.cancel()
+    expect(cancelled.status).toBe('cancelled')
+    expect((await running).status).toBe('cancelled')
+    expect(asked).toEqual([])
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(false)
+  })
+
+  it('while an install runs, it is not shown as cut off, and tools waiting their turn are not "not finished"', async () => {
+    const w = await world('tight-local')
+    const hanging = hangingSite(URLS.zip, ZIP)
+    const { installer: it_ } = installer(w, { get: hanging.get })
+    const running = it_.install('install-all')
+    await hanging.reached
+    const status = await it_.status()
+    expect(status.interrupted).toBe(false)
+    expect(status.busy).toBe(true)
+    expect(status.components.find((item) => item.id === 'blender')?.state).toBe('downloading')
+    expect(status.components.find((item) => item.id === 'autoremesher')?.state).toBe('not-installed')
+    await it_.cancel()
+    await running
+  })
+
+  it('Continue keeps the model files already downloaded, and only asks for the ones still missing', async () => {
+    const w = await world('mid-local')
+    // Everything else is installed; the weights stop on their last file.
+    const offline = site((url) => (url === WEIGHT_URLS[2] ? Promise.reject(new TypeError('offline')) : null))
+    expect(await installer(w, { get: offline.get }).installer.install('install-all')).toMatchObject({ status: 'refused', why: 'offline' })
+    const { get, asked } = site()
+    const result = await installer(w, { get }).installer.install('continue')
+    expect(result.status).toBe('done')
+    expect(asked).toEqual([WEIGHT_URLS[2]])
+    for (const [index, data] of WEIGHTS.entries()) {
+      expect(Buffer.compare(await readFile(join(w.paths.toolsDir, 'trellis2-q4', `part-${index}.gguf`)), data)).toBe(0)
+    }
+  })
+
+  it('Continue counts what is already downloaded when it checks the free space', async () => {
+    const w = await world('mid-local')
+    const offline = site((url) => (url === WEIGHT_URLS[2] ? Promise.reject(new TypeError('offline')) : null))
+    await installer(w, { get: offline.get }).installer.install('install-all')
+    // Only the last weights file (3200 bytes) is left to get; the other two are on the disk already.
+    const free = 15e9 + 3300
+    const { installer: it_ } = installer(w, { freeDiskBytes: async () => free })
+    expect((await it_.status()).enoughDisk).toBe(true)
+    expect((await it_.install('continue')).status).toBe('done')
+  })
+
+  it('a zip that unpacks to the wrong files leaves nothing of that tool behind', async () => {
+    const w = await world('procedural-only')
+    const wrongTree = treeSha256([{ path: 'other.txt', bytes: 1, sha256: sha(PLAIN) }])
+    const { installer: it_ } = installer(w, { manifest: manifest({ treeSha256: wrongTree }) })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'check-failed' })
+    expect(await exists(join(w.paths.toolsDir, 'blender'))).toBe(false)
+    expect((await readdir(w.paths.downloadsDir).catch(() => [])).filter((name) => name.startsWith('blender--'))).toEqual([])
+  })
+
+  it('when Cancel cannot take away the partial files, the cut-off marker stays so Continue or Remove can', async () => {
+    const w = await world('tight-local')
+    const hanging = hangingSite(URLS.plain, PLAIN)
+    let refuseRemoves = false
+    const gate: Gate = {
+      run: async (request) =>
+        refuseRemoves && request.ops.some((op) => op.op === 'remove' && op.path.includes('autoremesher'))
+          ? { status: 'failed', opsDone: 0, detail: 'locked' }
+          : w.gate.run(request)
+    }
+    const { installer: it_ } = installer({ ...w, gate }, { get: hanging.get })
+    const running = it_.install('install-all')
+    await hanging.reached
+    refuseRemoves = true
+    await it_.cancel()
+    await running
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(true)
+  })
+
+  it('running out of space between tools keeps the tool that already finished', async () => {
+    const w = await world('tight-local')
+    let asked = 0
+    const { installer: it_ } = installer(w, { freeDiskBytes: async () => (++asked === 1 ? 100e9 : 1e9) })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'low-disk' })
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+  })
+
+  it('a Cancel that lands just as a tool finishes keeps that tool', async () => {
+    const w = await world('tight-local')
+    let cancelOnce = true
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        const result = await w.gate.run(request)
+        if (cancelOnce && request.ops.some((op) => op.op === 'write' && op.path === w.paths.installedFile)) {
+          cancelOnce = false
+          stop()
+        }
+        return result
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate })
+    stop = () => void it_.cancel()
+    expect((await it_.install('install-all')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+    expect(Object.keys(await installed(w))).toEqual(['blender'])
+  })
+
+  it('a Cancel before an update starts keeps the old version working', async () => {
+    const w = await world('procedural-only')
+    expect((await installer(w).installer.install('install-all')).status).toBe('done')
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        // The update's marker is written: stop before the old version is touched.
+        if (request.ops.some((op) => op.op === 'write' && op.path.endsWith(MARKER_NAME))) stop()
+        return w.gate.run(request)
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate }, { manifest: manifest({ blender: '1.1' }) })
+    stop = () => void it_.cancel()
+    expect((await it_.install('update')).status).toBe('cancelled')
+    expect((await installed(w)).blender?.version).toBe('1.0')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+  })
+
+  it('one model file that fails its check keeps the other model files already downloaded', async () => {
+    const w = await world('mid-local')
+    const wrong = Buffer.from(WEIGHTS[2]!)
+    wrong[0] = wrong[0]! ^ 0xff
+    const bad = site((url) => (url === WEIGHT_URLS[2] ? Promise.resolve(new Response(wrong, { status: 200 })) : null))
+    expect(await installer(w, { get: bad.get }).installer.install('install-all')).toMatchObject({ status: 'refused', why: 'check-failed' })
+    const { get, asked } = site()
+    expect((await installer(w, { get }).installer.install('continue')).status).toBe('done')
+    expect(asked).toEqual([WEIGHT_URLS[2]])
+  })
+
+  it('a Cancel on Continue before any tool starts keeps the earlier cut-off marker', async () => {
+    const w = await world('tight-local')
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    await installer(w, { get: offline.get }).installer.install('install-all')
+    let stop: () => void = () => {}
+    const gate: Gate = {
+      run: async (request) => {
+        if (request.ops.some((op) => op.op === 'write' && op.path.endsWith(MARKER_NAME))) stop()
+        return w.gate.run(request)
+      }
+    }
+    const { installer: it_ } = installer({ ...w, gate })
+    stop = () => void it_.cancel()
+    expect((await it_.install('continue')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.addonDir, MARKER_NAME))).toBe(true)
+    expect((await it_.status()).interrupted).toBe(true)
+  })
+
+  it('a Cancel during the checks before a Continue does not finish a cut-off Remove', async () => {
+    const w = await world('procedural-only')
+    expect((await installer(w).installer.install('install-all')).status).toBe('done')
+    await writeFile(
+      join(w.paths.addonDir, MARKER_NAME),
+      JSON.stringify({ format: 1, action: 'remove', components: ['blender'], startedAt: '2026-11-28T00:00:00Z', validators: {} })
+    )
+    // Pretend a newer pinned Blender, so there is something to install.
+    let stop: () => void = () => {}
+    const { installer: it_ } = installer(w, {
+      manifest: manifest({ blender: '1.1' }),
+      freeDiskBytes: async () => {
+        stop()
+        return 100e9
+      }
+    })
+    stop = () => void it_.cancel()
+    expect((await it_.install('continue')).status).toBe('cancelled')
+    expect(await exists(join(w.paths.toolsDir, 'blender', 'blender.exe'))).toBe(true)
+  })
+
+  it('the space check counts only the parts this version will use', async () => {
+    const w = await world('tight-local')
+    const offline = site((url) => (url === URLS.plain ? Promise.reject(new TypeError('offline')) : null))
+    await installer(w, { get: offline.get }).installer.install('install-all')
+    // AutoRemesher still needs all 6000 bytes; a part left by an older pin must not count toward them.
+    const stale = join(w.paths.downloadsDir, 'autoremesher--0-000000000000.part')
+    expect((await w.gate.run({ reason: 'addon', folderPath: null, ops: [{ op: 'append', path: stale, data: new Uint8Array(6000), at: 0 }] })).status).toBe('done')
+    const status = await installer(w, { freeDiskBytes: async () => 15e9 + 3000 }).installer.status()
+    expect(status.enoughDisk).toBe(false)
+  })
+
+  it('keeps the reason a tool did not finish even when it also needs a newer driver', async () => {
+    const w = await world('high-local')
+    const offline = site((url) => (url === URLS.driver ? Promise.reject(new TypeError('offline')) : null))
+    const { installer: it_ } = installer(w, { get: offline.get, nvidiaDriver: async () => '576.57' })
+    const result = await it_.install('install-all')
+    expect(result.addon.components.find((item) => item.id === 'trellis-cpp')?.detail).toBe(MESSAGES.offline)
+  })
+})
+
+describe('add-on handlers', () => {
+  function context(w: World, held: string[]): AppContext {
+    return {
+      gate: w.gate,
+      paths: { dataDir: w.dataDir, stateDir: w.stateDir },
+      clock: { now: () => new Date('2026-11-28T12:00:00Z') },
+      emit: () => {},
+      host: {},
+      gpuJobRunning: () => false,
+      holdBusy: () => {
+        held.push('hold')
+        return () => held.push('let-go')
+      }
+    } as unknown as AppContext
+  }
+
+  it('answers not ready by default, without reading or writing anything', async () => {
+    const w = await world('tight-local')
+    const handlers = studio3dAddonHandlers(context(w, []))
+    expect(await handlers['studio3d:addon-status']()).toMatchObject({ ready: false })
+    expect(await handlers['studio3d:addon-install']({ by: 'install-all' })).toMatchObject({ status: 'refused', why: 'not-ready' })
+    expect(await exists(w.paths.addonDir)).toBe(false)
+  })
+
+  it('when switched on, installs through the installer and holds busy for the whole install and remove', async () => {
+    const w = await world('tight-local')
+    const held: string[] = []
+    const handlers = studio3dAddonHandlers(context(w, held), {
+      enabled: true,
+      deps: { get: site().get, freeDiskBytes: async () => 100e9, manifest: manifest() }
+    })
+    expect((await handlers['studio3d:addon-status']()).ready).toBe(true)
+    expect((await handlers['studio3d:addon-install']({ by: 'install-all' })).status).toBe('done')
+    expect((await handlers['studio3d:addon-remove']()).status).toBe('done')
+    expect(held).toEqual(['hold', 'let-go', 'hold', 'let-go'])
+    expect((await handlers['studio3d:addon-cancel']()).status).toBe('nothing-running')
+  })
+})
