@@ -12,6 +12,7 @@ import { readBudgetSummary } from '../../maker/budget.ts'
 import type { AppContext, MakerMessage, MakerReply, MakerVisionMessage } from '../../ports.ts'
 import { createContext } from '../../services.ts'
 import type { BlenderPipelineRequest, BlenderPipelineResult, ValidatedBlenderOutput } from '../blender/types.ts'
+import { BPY_GUARD_MODULE } from '../bpy/guard.ts'
 import type { BpyVerdict } from '../bpy/verdict.ts'
 import { encodeGlb } from '../package/glb.ts'
 import { encodePng } from '../package/png.ts'
@@ -127,7 +128,7 @@ async function makeWorld(qaWaitMs = 60_000): Promise<World> {
     ctx: w.ctx,
     store: createDescribeStore({ gate: w.ctx.gate, paths: w.ctx.paths }),
     judge: () => w.verdicts.shift() ?? { verdict: 'allow' },
-    guardModule: { fileName: 'bpy_guard.py', source: '# guard' } as never,
+    guardModule: BPY_GUARD_MODULE,
     sandboxState: async () => w.sandbox,
     runPipeline: async (request) => {
       w.builds.push(request)
@@ -167,7 +168,7 @@ describe('Describe it engine', () => {
     const { previewId, result } = await start(w)
     expect(result).toMatchObject({ status: 'needs-qa', jobId: previewId, round: 1 })
     expect(w.holds).toEqual({ taken: 1, released: 0 })
-    expect(w.builds[0]!.input).toMatchObject({ kind: 'bpy-script', guardModule: { fileName: 'bpy_guard.py' } })
+    expect(w.builds[0]!.input).toMatchObject({ kind: 'bpy-script', guardModule: { name: 'bpy_guard.py' } })
     expect((w.builds[0]!.input as { script: string }).script).toContain('def cc0_assign')
 
     const round2 = await w.engine.qaSheet({ jobId: previewId, round: 1, png: sheet() })

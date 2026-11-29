@@ -40,6 +40,18 @@ const TOKENS_PER_CHAR_AT_MOST = 3
 const FRAMING_TOKENS = 256
 const COUNT_AT_MOST = 1_000_000_000 // far above any real request, and keeps every product an exact integer
 
+// A picture sent with a request (3D Creator, "Describe it"). One picture for each request and 1568 px a side at
+// most: at that size none of the three allowed models scales a picture down, so its size here is the size billed.
+export const MAKER_IMAGES_AT_MOST = 1
+export const MAKER_IMAGE_SIDE_AT_MOST = 1568
+// Anthropic's vision guide (read 2026-11-29) bills ceil(width / 28) * ceil(height / 28) visual tokens. Its older
+// rule of thumb was width * height / 750. The bound takes the larger of the two, counts one more 28 px patch
+// each way than the guide does, and puts 64 tokens on top for what the API adds around a picture.
+// Never lowered: a reservation must not be smaller than the input charge of its request.
+const IMAGE_PATCH_PX = 28
+const IMAGE_PIXELS_FOR_A_TOKEN = 750
+const IMAGE_FRAMING_TOKENS = 64
+
 const FILE_VERSION = 1
 const FILE_NAME = 'maker-budget.json'
 const FILE_BYTES_AT_MOST = 512 * 1024
@@ -92,9 +104,42 @@ function centsFor(price: Price, usage: MakerUsage): number {
   return Math.ceil(millionths / TOKENS_PER_PRICE)
 }
 
+function isImageSide(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAKER_IMAGE_SIDE_AT_MOST
+}
+
+/**
+ * The most input tokens one picture of this size can be billed, rounded up. Throws a RangeError for a width or
+ * a height that is not a whole number from 1 to 1568, so a bad size can never read as "costs nothing".
+ */
+export function imageInputTokensAtMost(width: number, height: number): number {
+  if (!isImageSide(width) || !isImageSide(height)) throw new RangeError('a picture size for the cost estimate is not usable')
+  const byPatches = (Math.ceil(width / IMAGE_PATCH_PX) + 1) * (Math.ceil(height / IMAGE_PATCH_PX) + 1)
+  const byPixels = Math.ceil((width * height) / IMAGE_PIXELS_FOR_A_TOKEN)
+  return Math.max(byPatches, byPixels) + IMAGE_FRAMING_TOKENS
+}
+
+/** The input tokens to count for every picture of a request. Throws a RangeError for anything but a short list of usable sizes. */
+function imageTokensFor(images: unknown): number {
+  if (images === undefined) return 0
+  if (!Array.isArray(images) || images.length > MAKER_IMAGES_AT_MOST) {
+    throw new RangeError('the pictures for the cost estimate are not a list the Mod Maker may send')
+  }
+  let tokens = 0
+  for (let at = 0; at < images.length; at += 1) {
+    const image: unknown = images[at]
+    if (typeof image !== 'object' || image === null) throw new RangeError('a picture for the cost estimate is not usable')
+    const { width, height } = image as { width?: unknown; height?: unknown }
+    tokens += imageInputTokensAtMost(width as number, height as number)
+  }
+  return tokens
+}
+
 /**
  * The most a request can cost, in whole cents rounded up: three input tokens for every character of the
- * prompt, 256 more for the framing, and every allowed output token used. `promptChars` is the length of
+ * prompt, 256 more for the framing, and every allowed output token used. A picture sent with the request
+ * (`images`, the width and height of each in pixels) adds its own bound, see imageInputTokensAtMost; a list
+ * of more pictures than a request may carry, or a size that is not usable, throws a RangeError too. `promptChars` is the length of
  * everything sent, the system prompt and every turn, counted as a JavaScript string counts it (UTF-16
  * units). Throws a RangeError for a model that is not allowed or a number that is negative or not
  * finite, so a bad number can never read as "costs nothing".
@@ -102,7 +147,12 @@ function centsFor(price: Price, usage: MakerUsage): number {
  * billed above this. Nothing here counts cache writes: what was really used is charged when the call
  * is settled, whatever was reserved.
  */
-export function estimateMaxCostCents(model: MakerAllowedModel, promptChars: number, maxOutputTokens: number): number {
+export function estimateMaxCostCents(
+  model: MakerAllowedModel,
+  promptChars: number,
+  maxOutputTokens: number,
+  images?: readonly { width: number; height: number }[]
+): number {
   if (!isMakerAllowedModel(model)) throw new RangeError('the model is not one the Mod Maker may use')
   for (const value of [promptChars, maxOutputTokens]) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > COUNT_AT_MOST) {
@@ -110,7 +160,7 @@ export function estimateMaxCostCents(model: MakerAllowedModel, promptChars: numb
     }
   }
   return centsFor(PRICES[model], {
-    inputTokens: Math.ceil(promptChars) * TOKENS_PER_CHAR_AT_MOST + FRAMING_TOKENS,
+    inputTokens: Math.ceil(promptChars) * TOKENS_PER_CHAR_AT_MOST + FRAMING_TOKENS + imageTokensFor(images),
     outputTokens: Math.ceil(maxOutputTokens),
     cacheCreationInputTokens: 0,
     cacheReadInputTokens: 0
@@ -377,7 +427,14 @@ export async function readBudgetSummary(
 
 export async function reserveBudget(
   deps: BudgetDeps,
-  input: { projectId: string; model: MakerAllowedModel; promptChars: number; maxOutputTokens: number }
+  input: {
+    projectId: string
+    model: MakerAllowedModel
+    promptChars: number
+    maxOutputTokens: number
+    /** The width and height in pixels of every picture sent with the request. Left out for a request of text alone. */
+    images?: readonly { width: number; height: number }[]
+  }
 ): Promise<ReserveResult> {
   try {
     return await oneAtATime(budgetFile(deps), async (): Promise<ReserveResult> => {
@@ -392,7 +449,7 @@ export async function reserveBudget(
 
       let reservedCents: number
       try {
-        const { projectId, model, promptChars, maxOutputTokens } = input
+        const { projectId, model, promptChars, maxOutputTokens, images } = input
         const usable =
           typeof projectId === 'string' &&
           PROJECT_ID.test(projectId) &&
@@ -400,7 +457,7 @@ export async function reserveBudget(
           Number.isInteger(maxOutputTokens) &&
           maxOutputTokens >= 1
         if (!usable) return { ok: false, why: 'invalid-request', summary }
-        reservedCents = estimateMaxCostCents(model, promptChars, maxOutputTokens)
+        reservedCents = estimateMaxCostCents(model, promptChars, maxOutputTokens, images)
       } catch {
         return { ok: false, why: 'invalid-request', summary }
       }

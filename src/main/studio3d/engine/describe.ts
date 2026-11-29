@@ -25,6 +25,7 @@ import {
   type BudgetReservation
 } from '../../maker/budget.ts'
 import { MAKER_DEFAULT_MODEL } from '../../maker/engine.ts'
+import { MAKER_IMAGE_BYTES_AT_MOST } from '../../assist/key-store.ts'
 import { boundMakerRequest, hasPrivacyLeak, redactMakerText } from '../../maker/prompt.ts'
 import { userNamesOf } from '../../maker/sims.ts'
 import type { AppContext, MakerImageBlock, MakerReply, MakerVisionMessage } from '../../ports.ts'
@@ -510,6 +511,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
           const image = decodePng(req.png)
           if (image.width !== QA_SHEET_WIDTH || image.height !== QA_SHEET_HEIGHT) throw new Error('shape')
           sheet = encodePng(image)
+          if (sheet.length > MAKER_IMAGE_BYTES_AT_MOST) throw new Error('too big to send')
         } catch {
           return { status: 'not-ready' }
         }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { judgeBpyScript } from '../bpy/verdict.ts'
 import { CC0_MATERIAL_IDS, CC0_MATERIALS, CC0_PRELUDE_PY, withPrelude } from './materials.ts'
 import { buildDescribeSystemPrompt, buildDescribeUserPrompt, extractScript, parseQaVerdict } from './prompts.ts'
 import { DESCRIBE_ARCHETYPES, DESCRIBE_TEMPLATES } from './templates.ts'
@@ -48,5 +49,38 @@ describe('Describe it templates and materials', () => {
     expect(full.endsWith('import bpy\nprint(1)\n') || full.endsWith('import bpy\nprint(1)')).toBe(true)
     expect(CC0_PRELUDE_PY).toContain('def cc0_assign')
     expect(CC0_PRELUDE_PY).not.toMatch(/\b(open|exec|eval|__import__)\s*\(/)
+  })
+})
+
+describe('the build rules match the verdict', () => {
+  it('lets through a script written the way the prompt asks', () => {
+    const script = [
+      'import bpy',
+      'import bmesh',
+      'import math',
+      'import random',
+      '',
+      'random.seed(7)',
+      '',
+      'def make_part(name, radius, depth, z):',
+      '    mesh = bpy.data.meshes.new(name)',
+      '    bm = bmesh.new()',
+      '    bmesh.ops.create_cone(bm, cap_ends=True, segments=24, radius1=radius, radius2=radius * 0.8, depth=depth)',
+      '    bmesh.ops.translate(bm, verts=bm.verts, vec=(0.0, 0.0, z + depth / 2))',
+      '    bm.to_mesh(mesh)',
+      '    bm.free()',
+      '    obj = bpy.data.objects.new(name, mesh)',
+      '    bpy.context.scene.collection.objects.link(obj)',
+      '    return obj',
+      '',
+      'body = make_part("vase_body", 0.08, 0.3, 0.0)',
+      'cc0_assign(body, "ceramic_blue")',
+      'rim = make_part("vase_rim", 0.05, 0.02, 0.3)',
+      'cc0_assign(rim, "metal_gold")',
+      'for poly in body.data.polygons:',
+      '    poly.use_smooth = True',
+      'angle = math.radians(45)'
+    ].join('\n')
+    expect(judgeBpyScript(script)).toEqual({ verdict: 'allow' })
   })
 })

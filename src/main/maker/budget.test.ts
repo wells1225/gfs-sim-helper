@@ -10,10 +10,13 @@ import {
   type BudgetDeps,
   type BudgetReservation,
   MAKER_ALLOWED_MODELS,
+  MAKER_IMAGE_SIDE_AT_MOST,
+  MAKER_IMAGES_AT_MOST,
   MAKER_MONTHLY_CAP_CENTS,
   MAKER_PER_MOD_CAP_CENTS,
   calculateUsageCostCents,
   estimateMaxCostCents,
+  imageInputTokensAtMost,
   isMakerAllowedModel,
   readBudgetSummary,
   reserveBudget,
@@ -245,6 +248,145 @@ describe('what a call costs', () => {
       expect(() => estimateMaxCostCents('claude-haiku-5-5', 10, value)).toThrow(RangeError)
     }
     expect(() => estimateMaxCostCents('claude-fable-5-2' as 'claude-haiku-5-5', 10, 10)).toThrow(RangeError)
+  })
+})
+
+describe('what a call with a picture costs (3D Creator, "Describe it")', () => {
+  // Anthropic's vision guide: an image is billed ceil(width / 28) * ceil(height / 28) visual tokens. The three allowed
+  // models keep an image of up to 1568 px a side at its own size, so nothing is scaled down before it is counted.
+  const billedFor = (width: number, height: number): number => Math.ceil(width / 28) * Math.ceil(height / 28)
+  const SIZES = [
+    [1, 1],
+    [27, 29],
+    [28, 28],
+    [29, 29],
+    [200, 200],
+    [533, 533], // 400 billed; width * height / 750 says 379
+    [1568, 1], // 56 billed; width * height / 750 says 3
+    [1, 1568],
+    [1000, 1000],
+    [1092, 1092],
+    [1024, 768],
+    [1456, 819],
+    [1541, 1541],
+    [1568, 1568]
+  ] as const
+
+  it('allows one picture of at most 1568 px a side', () => {
+    expect(MAKER_IMAGES_AT_MOST).toBe(1)
+    expect(MAKER_IMAGE_SIDE_AT_MOST).toBe(1568)
+  })
+
+  it('never counts fewer tokens for a picture than it is billed, by either way of counting', () => {
+    for (const [width, height] of SIZES) {
+      const bound = imageInputTokensAtMost(width, height)
+      expect(Number.isSafeInteger(bound), `${width}x${height}`).toBe(true)
+      expect(bound, `${width}x${height}`).toBeGreaterThan(billedFor(width, height))
+      expect(bound, `${width}x${height}`).toBeGreaterThan(Math.ceil((width * height) / 750))
+    }
+    // The sizes the vision guide lists with their token counts.
+    expect(imageInputTokensAtMost(200, 200)).toBeGreaterThan(64)
+    expect(imageInputTokensAtMost(1000, 1000)).toBeGreaterThan(1_296)
+    expect(imageInputTokensAtMost(1092, 1092)).toBeGreaterThan(1_521)
+    expect(imageInputTokensAtMost(1568, 1568)).toBe(3_343) // 1568 * 1568 / 750 rounded up is 3_279, and 64 on top
+  })
+
+  it('never estimates less than the bill for the text and the picture together', () => {
+    for (const model of MAKER_ALLOWED_MODELS) {
+      for (const [width, height] of SIZES) {
+        for (const [chars, out] of [[0, 1], [999, 4_096], [20_000, 16_384]] as const) {
+          const estimate = estimateMaxCostCents(model, chars, out, [{ width, height }])
+          const billed = calculateUsageCostCents(model, usage(chars * 3 + 256 + billedFor(width, height), out))
+          expect(estimate, `${model} ${width}x${height}`).toBeGreaterThanOrEqual(billed)
+          expect(estimate).toBe(calculateUsageCostCents(model, usage(chars * 3 + 256 + imageInputTokensAtMost(width, height), out)))
+          expect(estimate).toBeGreaterThanOrEqual(estimateMaxCostCents(model, chars, out))
+        }
+      }
+    }
+    // Opus, the largest picture, no text and one output token: 3_599 input tokens are 7.198 cents, and 0.01 more.
+    expect(estimateMaxCostCents('claude-opus-5-5', 0, 1, [{ width: 1568, height: 1568 }])).toBe(8)
+    expect(estimateMaxCostCents('claude-opus-5-5', 0, 1)).toBe(1)
+  })
+
+  it('estimates a request without a picture exactly as before', () => {
+    for (const model of MAKER_ALLOWED_MODELS) {
+      for (const [chars, out] of [[0, 0], [2_500, 16_384], [250_000, 16_384]] as const) {
+        expect(estimateMaxCostCents(model, chars, out, undefined)).toBe(estimateMaxCostCents(model, chars, out))
+        expect(estimateMaxCostCents(model, chars, out, [])).toBe(estimateMaxCostCents(model, chars, out))
+      }
+    }
+    expect(estimateMaxCostCents('claude-opus-5-5', 2_500, 16_384, [])).toBe(OPUS_BIG_CENTS)
+  })
+
+  it('throws on a picture it cannot price, so it never reads as free', () => {
+    const one = { width: 512, height: 512 }
+    const bad: unknown[] = [
+      [one, one],
+      [{ width: 0, height: 512 }],
+      [{ width: 512, height: 0 }],
+      [{ width: -512, height: 512 }],
+      [{ width: 1569, height: 512 }],
+      [{ width: 512, height: 1569 }],
+      [{ width: 512.5, height: 512 }],
+      [{ width: Number.NaN, height: 512 }],
+      [{ width: Number.POSITIVE_INFINITY, height: 512 }],
+      [{ width: '512', height: 512 }],
+      [{ width: 512 }],
+      [{}],
+      [null],
+      [undefined],
+      [512],
+      'one',
+      { width: 512, height: 512 },
+      { length: 0 },
+      null,
+      7
+    ]
+    for (const images of bad) {
+      expect(() => estimateMaxCostCents('claude-haiku-5-5', 10, 10, images as { width: number; height: number }[]), JSON.stringify(images)).toThrow(
+        RangeError
+      )
+    }
+    for (const [width, height] of [[0, 1], [1, 0], [1569, 1], [1, 1569], [1.5, 1], [Number.NaN, 1], ['1' as unknown as number, 1]] as const) {
+      expect(() => imageInputTokensAtMost(width, height)).toThrow(RangeError)
+    }
+  })
+
+  it('reserves the picture with the text, and counts it toward the $4 for one creation', async () => {
+    const picture = [{ width: 1568, height: 1568 }]
+    const withPicture = await reserved({ projectId: 'c-1', model: 'claude-opus-5-5', promptChars: 0, maxOutputTokens: 1, images: picture })
+    expect(withPicture.reservedCents).toBe(8)
+    expect((await reserved({ projectId: 'c-2', model: 'claude-opus-5-5', promptChars: 0, maxOutputTokens: 1 })).reservedCents).toBe(1)
+    expect((await reserved({ projectId: 'c-2', model: 'claude-opus-5-5', promptChars: 0, maxOutputTokens: 1, images: [] })).reservedCents).toBe(1)
+
+    // Two big calls leave 40 cents. 3_948 output tokens and no text are 40 cents exactly; the picture makes it 47.
+    await reserved({ projectId: 'c-3', ...OPUS_BIG })
+    await reserved({ projectId: 'c-3', ...OPUS_BIG })
+    const last = { projectId: 'c-3', model: 'claude-opus-5-5', promptChars: 0, maxOutputTokens: 3_948 } as const
+    expect(estimateMaxCostCents(last.model, 0, last.maxOutputTokens)).toBe(40)
+    expect(await reserveBudget(deps, { ...last, images: picture })).toMatchObject({ ok: false, why: 'per-mod-cap-reached' })
+    expect(await reserveBudget(deps, last)).toMatchObject({ ok: true, reservation: { reservedCents: 40 } })
+  })
+
+  it('refuses a request whose picture it cannot price, and writes nothing', async () => {
+    const good = { projectId: 'c-1', ...SMALL }
+    const one = { width: 512, height: 512 }
+    const bad: unknown[] = [
+      { ...good, images: [one, one] },
+      { ...good, images: [{ width: 1569, height: 512 }] },
+      { ...good, images: [{ width: 512, height: 0 }] },
+      { ...good, images: [{ width: 512.5, height: 512 }] },
+      { ...good, images: [{ width: '512', height: 512 }] },
+      { ...good, images: [null] },
+      { ...good, images: 'one' },
+      { ...good, images: one },
+      { ...good, images: null }
+    ]
+    for (const input of bad) {
+      const result = await reserveBudget(deps, input as Parameters<typeof reserveBudget>[1])
+      expect(result, JSON.stringify(input)).toMatchObject({ ok: false, why: 'invalid-request' })
+    }
+    expect(gate.requests).toEqual([])
   })
 })
 

@@ -4,16 +4,19 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { KeySetResult, KeyStatus } from '../../shared/model.ts'
 import { openForRead } from '../fs-read.ts'
-import { isMakerAllowedModel } from '../maker/budget.ts'
+import { MAKER_IMAGES_AT_MOST, MAKER_IMAGE_SIDE_AT_MOST, isMakerAllowedModel } from '../maker/budget.ts'
 import type {
   AssistMessage,
   AssistReply,
   KeyStoreDeps,
   MakerFailReason,
+  MakerImageBlock,
   MakerMessage,
   MakerReply,
   MakerTurn,
-  MakerUsage
+  MakerUsage,
+  MakerVisionMessage,
+  MakerVisionTurn
 } from '../ports.ts'
 
 type FailReason = Extract<AssistReply, { status: 'failed' }>['why']
@@ -43,6 +46,20 @@ const MAKER_TOKENS_AT_MOST = 16_384
 const MAKER_TURNS_AT_MOST = 10
 const MAKER_EFFORTS: readonly NonNullable<MakerMessage['effort']>[] = ['low', 'medium', 'high']
 const MAKER_FAIL_REASONS: readonly MakerFailReason[] = [...FAIL_REASONS, 'cut-off']
+
+// A picture sent with a request (3D Creator, "Describe it", docs/plan/v0.6.0-3d-creator.md section 2.5). How many
+// pictures a request may carry and how large each may be is set in budget.ts, which reserves their cost: the two
+// files read the same numbers, so a picture this file sends is never larger than the one that was paid for.
+export const MAKER_IMAGE_BYTES_AT_MOST = 2 * 1024 * 1024
+const VISION_PARTS_AT_MOST = 8 // pieces of text and pictures in one turn
+const PNG_SIGNATURE: readonly number[] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const PNG_HEADER_BYTES = 13
+const PNG_CHUNK_FRAME_BYTES = 12 // a length, a type and a check sum, four bytes each
+const PNG_BIT_DEPTHS: readonly number[] = [1, 2, 4, 8, 16]
+const PNG_COLOUR_KINDS: readonly number[] = [0, 2, 3, 4, 6]
+// The chunks that say how to draw the pixels and nothing else. Text, camera data, a time, a colour profile with
+// its name, animation frames and any chunk this list does not know are refused: only pixels leave the PC.
+const PNG_PLAIN_CHUNKS: ReadonlySet<string> = new Set(['PLTE', 'IDAT', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'sBIT', 'bKGD', 'pHYs'])
 
 function failed(why: FailReason): AssistReply {
   return { status: 'failed', why }
@@ -429,6 +446,190 @@ async function anthropicMakerTransport(apiKey: string, message: MakerMessage): P
       counts?.cache_read_input_tokens
     )
     // Code that stops part way is never handed on as an answer. The tokens it used are still reported.
+    if (reply.stop_reason === 'max_tokens' || reply.stop_reason === 'model_context_window_exceeded') {
+      return makerFailed('cut-off', usage)
+    }
+    if (reply.stop_reason === 'refusal') return makerFailed('declined', usage)
+    // Only an answer the model itself ended is whole. Any other stop is not one this request can have.
+    if (reply.stop_reason !== 'end_turn') return makerFailed('error', usage)
+    const whole = makerText(reply.content)
+    if (whole === null) return makerFailed('error', usage)
+    const text = whole.trim()
+    if (text === '' || text.includes(apiKey) || usage === undefined) return makerFailed('error', usage)
+    return { status: 'text', text, usage }
+  } catch (error) {
+    // An answer came back, so the request was billed: what went wrong after that is a plain error.
+    return answered ? makerFailed('error', usage) : makerFailed(makerReasonFor(error))
+  }
+}
+
+// ── The 3D Creator, "Describe it" (v0.6.0, PR 3D-8): one request that may carry one picture
+
+/**
+ * The width and height a PNG's own header gives, or null when the bytes are not one whole PNG of plain
+ * pixels: the signature, the header first, only chunks from PNG_PLAIN_CHUNKS after it, pixel data, and
+ * the end chunk as the very last bytes. The check sums are not read here: the API reads the pixels.
+ */
+function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length > MAKER_IMAGE_BYTES_AT_MOST) return null
+  if (bytes.length < PNG_SIGNATURE.length + PNG_HEADER_BYTES + 3 * PNG_CHUNK_FRAME_BYTES) return null
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let size: { width: number; height: number } | null = null
+  let pixels = false
+  let at = PNG_SIGNATURE.length
+  // Every pass moves `at` on by 12 bytes or more, so this ends.
+  for (;;) {
+    if (at + PNG_CHUNK_FRAME_BYTES > bytes.length) return null
+    const length = view.getUint32(at, false)
+    const end = at + PNG_CHUNK_FRAME_BYTES + length
+    if (end > bytes.length) return null
+    const type = String.fromCharCode(bytes[at + 4]!, bytes[at + 5]!, bytes[at + 6]!, bytes[at + 7]!)
+    if (size === null) {
+      if (type !== 'IHDR' || length !== PNG_HEADER_BYTES) return null
+      const depthOk = PNG_BIT_DEPTHS.includes(bytes[at + 16]!) && PNG_COLOUR_KINDS.includes(bytes[at + 17]!)
+      // Compression 0 and filter 0 are the only ones PNG has; the rows come in order (0) or interlaced (1).
+      if (!depthOk || bytes[at + 18] !== 0 || bytes[at + 19] !== 0 || bytes[at + 20]! > 1) return null
+      size = { width: view.getUint32(at + 8, false), height: view.getUint32(at + 12, false) }
+    } else if (type === 'IEND') {
+      return length === 0 && end === bytes.length && pixels ? size : null
+    } else if (!PNG_PLAIN_CHUNKS.has(type)) {
+      return null
+    } else if (type === 'IDAT') {
+      pixels = true
+    }
+    at = end
+  }
+}
+
+function isImageSide(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAKER_IMAGE_SIDE_AT_MOST
+}
+
+/**
+ * The picture again, holding only the fields the contract names and bytes of its own, or null when anything is
+ * not as it must be: a PNG media type, bytes that are one whole PNG of plain pixels and no more than 2 MB, and
+ * a width and height from 1 to 1568 that are the ones the PNG's own header gives. The size said is the size
+ * budget.ts priced, so a picture whose header says anything else is never sent.
+ */
+function sendableImage(block: unknown): MakerImageBlock | null {
+  if (typeof block !== 'object' || block === null || Array.isArray(block)) return null
+  const { type, mediaType, data: given, width, height } = block as Partial<Record<keyof MakerImageBlock, unknown>>
+  if (type !== 'image' || mediaType !== 'image/png') return null
+  if (!isImageSide(width) || !isImageSide(height)) return null
+  if (!(given instanceof Uint8Array) || given.length < 1 || given.length > MAKER_IMAGE_BYTES_AT_MOST) return null
+  // Copied before it is checked: the bytes checked are the bytes sent, whatever the caller does with its own.
+  const data = new Uint8Array(given)
+  const size = pngSize(data)
+  if (size === null || size.width !== width || size.height !== height) return null
+  return { type: 'image', mediaType: 'image/png', data, width, height }
+}
+
+/**
+ * The message again, holding only the fields the contract names, or null when any of them is not as it must be.
+ * The same rules as sendableMakerMessage, with each turn a short list of pieces: text that is not empty, or a
+ * picture. A picture may only be in a turn of hers, and a whole request carries MAKER_IMAGES_AT_MOST of them.
+ */
+function sendableVisionMessage(message: MakerVisionMessage): MakerVisionMessage | null {
+  if (typeof message !== 'object' || message === null) return null
+  const { model, system, messages, maxTokens, effort } = message
+  if (!isMakerAllowedModel(model) || typeof system !== 'string') return null
+  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > MAKER_TOKENS_AT_MOST) return null
+  if (effort !== undefined && !MAKER_EFFORTS.includes(effort)) return null
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAKER_TURNS_AT_MOST) return null
+  const turns: MakerVisionTurn[] = []
+  let images = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    const turn: unknown = messages[i]
+    if (typeof turn !== 'object' || turn === null) return null
+    const { role: given, content } = turn as Partial<Record<keyof MakerVisionTurn, unknown>>
+    // The first turn is hers, and they take turns after it. The last is hers again, checked below.
+    const role = i % 2 === 0 ? 'user' : 'assistant'
+    if (given !== role) return null
+    if (!Array.isArray(content) || content.length < 1 || content.length > VISION_PARTS_AT_MOST) return null
+    const parts: (string | MakerImageBlock)[] = []
+    for (let j = 0; j < content.length; j += 1) {
+      const part: unknown = content[j]
+      if (typeof part === 'string') {
+        if (part === '') return null
+        parts.push(part)
+        continue
+      }
+      if (role !== 'user') return null
+      images += 1
+      if (images > MAKER_IMAGES_AT_MOST) return null
+      const image = sendableImage(part)
+      if (image === null) return null
+      parts.push(image)
+    }
+    turns.push({ role, content: parts })
+  }
+  if (turns[turns.length - 1]!.role !== 'user') return null
+  return { model, system, messages: turns, maxTokens, effort: effort ?? 'medium' }
+}
+
+/**
+ * The Mod Maker call with a picture: the same key, models, token limit and answers as generateWithKey. A
+ * message that is not exactly as the contract says is refused with 'error' before the key is read, so before
+ * anything can be sent. budget.ts must have reserved the request, pictures included, before this is called.
+ */
+export async function generateVisionWithKey(deps: KeyStoreDeps, message: MakerVisionMessage): Promise<MakerReply> {
+  try {
+    const sendable = sendableVisionMessage(message)
+    if (sendable === null) return makerFailed('error')
+    // Decrypted for this one call and kept nowhere else.
+    const key = canEncrypt(deps) ? await readStoredKey(deps) : null
+    if (key === null) return makerFailed('no-key')
+    const transport = deps.visionTransport ?? anthropicVisionTransport
+    return knownMakerReply(await transport(key, sendable), key)
+  } catch {
+    return makerFailed('error')
+  }
+}
+
+function visionBlock(part: string | MakerImageBlock): Anthropic.TextBlockParam | Anthropic.ImageBlockParam {
+  if (typeof part === 'string') return { type: 'text', text: part }
+  // Exactly the picture's own bytes, even when they are a view into a larger buffer.
+  const bytes = Buffer.from(part.data.buffer, part.data.byteOffset, part.data.byteLength)
+  return { type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') } }
+}
+
+/**
+ * The default transport for a request with a picture: one Messages request, never streamed and never sent
+ * again. Kept in step with anthropicMakerTransport, line for line, apart from the turns: here each is a list
+ * of text blocks and base64 PNG blocks. Once the token counts are read they are reported whatever happens after.
+ */
+async function anthropicVisionTransport(apiKey: string, message: MakerVisionMessage): Promise<MakerReply> {
+  let answered = false
+  let usage: MakerUsage | undefined
+  try {
+    const client = new Anthropic({
+      apiKey,
+      baseURL: API_URL,
+      fetch: guardedFetch(apiKey),
+      timeout: MAKER_TIMEOUT_MS,
+      maxRetries: MAKER_RETRIES,
+      logLevel: 'off',
+      openTelemetry: false
+    })
+    const reply = await client.messages.create({
+      model: message.model,
+      max_tokens: Math.min(message.maxTokens, MAKER_TOKENS_AT_MOST), // nothing added: see MAKER_TOKENS_AT_MOST
+      output_config: { effort: message.effort ?? 'medium' },
+      system: message.system,
+      messages: message.messages.map(({ role, content }) => ({ role, content: content.map(visionBlock) }))
+    })
+    answered = true
+    const counts = reply.usage
+    usage = makerUsage(
+      counts?.input_tokens,
+      counts?.output_tokens,
+      counts?.cache_creation_input_tokens,
+      counts?.cache_read_input_tokens
+    )
+    // An answer that stops part way is never handed on. The tokens it used are still reported.
     if (reply.stop_reason === 'max_tokens' || reply.stop_reason === 'model_context_window_exceeded') {
       return makerFailed('cut-off', usage)
     }
