@@ -240,11 +240,36 @@ describe('downloadFile', () => {
     await expect(stat(part)).rejects.toThrow()
   })
 
-  it('stops a site that sends more than the file holds', async () => {
+  it('stops a site that sends more than the file holds, discards what landed, and tries once more from zero', async () => {
     const w = await world()
     const longer = Buffer.concat([BYTES, Buffer.alloc(10)])
-    const { get } = site(() => new Response(body(longer), { status: 200 }))
+    const { get, calls } = site(() => new Response(body(longer), { status: 200 }))
     expect((await run(w, get)).result).toMatchObject({ status: 'refused', why: 'check-failed' })
+    expect(calls.filter((call) => call.url === URL_ASSET)).toHaveLength(2)
+    const part = join(w.paths.downloadsDir, partName(component(pinnedFile()), 0, pinnedFile()))
+    await expect(stat(part)).rejects.toThrow()
+  })
+
+  it('a second try after too much data can still succeed', async () => {
+    const w = await world()
+    const longer = Buffer.concat([BYTES, Buffer.alloc(10)])
+    const { get } = site((_call, index) => (index === 0 ? new Response(body(longer), { status: 200 }) : whole()))
+    expect((await run(w, get)).result.status).toBe('done')
+  })
+
+  it('asks the site nothing when already stopped', async () => {
+    const w = await world()
+    const controller = new AbortController()
+    controller.abort()
+    const { get, calls } = site(() => whole())
+    expect((await run(w, get, pinnedFile(), { signal: controller.signal })).result).toMatchObject({ status: 'refused', why: 'cancelled' })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('gives up after too many redirects', async () => {
+    const w = await world()
+    const get: Get = async () => new Response(null, { status: 302, headers: { location: URL_FIRST } })
+    expect((await run(w, get)).result).toMatchObject({ status: 'refused', why: 'download-failed' })
   })
 
   it('refuses a file whose SHA-256 is not pinned without asking the site', async () => {

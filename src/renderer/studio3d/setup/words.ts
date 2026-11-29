@@ -28,6 +28,7 @@ export const INSTALLED_BYTES: Readonly<Partial<Record<Studio3dComponentId, numbe
 
 /** "11.1 GB", "406 MB". Decimal units (1 GB = 1,000,000,000 bytes). */
 export function formatSize(bytes: number): string {
+  if (bytes <= 0) return '0 MB'
   // From 999.5 MB up, so a size never shows as "1000 MB".
   if (bytes >= 999_500_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`
   return `${Math.max(1, Math.round(bytes / 1_000_000))} MB`

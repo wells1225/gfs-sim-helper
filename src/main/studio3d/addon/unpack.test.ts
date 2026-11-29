@@ -140,6 +140,16 @@ describe('unpackZip', () => {
     expect((await unpack(w, file, await put(w, damaged))).result).toMatchObject({ status: 'refused', why: 'check-failed' })
   })
 
+  it('a large file that fails part-way leaves no unpack part behind', async () => {
+    const w = await world()
+    const big = randomBytes(6 * 1024 * 1024)
+    const { zip, file } = pinnedZip({ 'big.bin': big })
+    const damaged = Buffer.from(zip)
+    damaged[5 * 1024 * 1024] = damaged[5 * 1024 * 1024]! ^ 0xff
+    expect((await unpack(w, file, await put(w, damaged))).result).toMatchObject({ status: 'refused', why: 'check-failed' })
+    expect((await readdir(w.paths.downloadsDir).catch(() => [])).filter((name) => name.includes('unpack'))).toEqual([])
+  })
+
   it('answers cancelled when stopped', async () => {
     const w = await world()
     const { zip, file } = pinnedZip(FILES)
@@ -182,5 +192,23 @@ describe('placeFile', () => {
     expect(result).toEqual({ status: 'done', records: [{ path: 'trellis2/weights.gguf', bytes: data.length, sha256: sha(data) }] })
     expect(Buffer.compare(await readFile(join(w.paths.toolsDir, 'trellis2', 'weights.gguf')), data)).toBe(0)
     await expect(stat(part)).rejects.toThrow()
+  })
+
+  it('refuses a file whose pin is malformed', async () => {
+    const w = await world()
+    const file = {
+      name: 'weights.gguf',
+      url: 'https://huggingface.co/example/resolve/abc/weights.gguf',
+      mirrorUrl: null,
+      bytes: 10,
+      sha256: 'not-a-hash',
+      archive: 'none' as const,
+      unpackTo: 'trellis2',
+      entries: null,
+      unpackedBytes: null,
+      treeSha256: null,
+      pinNote: null
+    }
+    expect(await placeFile(w, file, join(w.paths.downloadsDir, 'x.part'))).toMatchObject({ status: 'refused', why: 'check-failed' })
   })
 })

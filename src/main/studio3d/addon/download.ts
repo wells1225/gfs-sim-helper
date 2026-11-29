@@ -58,6 +58,13 @@ class Refusal extends Error {
   }
 }
 
+/** The site sent bytes that cannot be the file: the part is discarded and the file tried once more from zero. */
+class Mismatch extends Refusal {
+  constructor(detail: string) {
+    super('check-failed', detail)
+  }
+}
+
 async function append(deps: DownloadDeps, part: string, data: Uint8Array, at: number): Promise<void> {
   const result = await deps.gate.run({ reason: 'addon', folderPath: null, ops: [{ op: 'append', path: part, data, at }] })
   if (result.status !== 'done') {
@@ -128,6 +135,7 @@ function validatorOf(response: Response): string | null {
 /** One try: resume what is on the disk (or start at zero), and stream the rest into the part. */
 async function tryOnce(deps: DownloadDeps, file: AddonManifestFile, part: string, name: string): Promise<{ size: number; hash: Hash }> {
   const bytes = file.bytes as number
+  if (deps.signal.aborted) throw new Refusal('cancelled', 'stopped')
   let { size, hash } = await measure(part, deps.signal)
   if (!checkPartSize(file, size).ok) {
     await discard(deps, part)
@@ -144,34 +152,37 @@ async function tryOnce(deps: DownloadDeps, file: AddonManifestFile, part: string
     if (validator !== undefined) headers['if-range'] = validator
   }
   const response = await ask(deps, file, headers)
-  if (size > 0 && response.status === 206) {
-    const expected = `bytes ${size}-${bytes - 1}/${bytes}`
-    if (response.headers.get('content-range') !== expected) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new Refusal('download-failed', 'the site answered a different part of the file')
+  try {
+    if (size > 0 && response.status === 206) {
+      const expected = `bytes ${size}-${bytes - 1}/${bytes}`
+      if (response.headers.get('content-range') !== expected) {
+        throw new Refusal('download-failed', 'the site answered a different part of the file')
+      }
+    } else if (response.status === 200) {
+      if (size > 0) {
+        // The site sent the whole file: start again from zero.
+        await discard(deps, part)
+        size = 0
+        hash = createHash('sha256')
+        deps.onBytes(0)
+      }
+    } else {
+      throw new Refusal('download-failed', `the site answered ${response.status}`)
     }
-  } else if (response.status === 200) {
-    if (size > 0) {
-      // The site sent the whole file: start again from zero.
-      await discard(deps, part)
-      size = 0
-      hash = createHash('sha256')
-      deps.onBytes(0)
+    const length = response.headers.get('content-length')
+    if (length !== null && Number(length) !== bytes - size) {
+      throw new Refusal('download-failed', 'the site gave a different size')
     }
-  } else {
+    if (size === 0) {
+      const fresh = validatorOf(response)
+      if (fresh !== null) await deps.saveValidator(name, fresh)
+    }
+    if (response.body === null) throw new Refusal('download-failed', 'the site sent nothing')
+  } catch (err) {
+    // Nothing is read from an answer that is not used: let the connection go.
     await response.body?.cancel().catch(() => undefined)
-    throw new Refusal('download-failed', `the site answered ${response.status}`)
+    throw err
   }
-  const length = response.headers.get('content-length')
-  if (length !== null && Number(length) !== bytes - size) {
-    await response.body?.cancel().catch(() => undefined)
-    throw new Refusal('download-failed', 'the site gave a different size')
-  }
-  if (size === 0) {
-    const fresh = validatorOf(response)
-    if (fresh !== null) await deps.saveValidator(name, fresh)
-  }
-  if (response.body === null) throw new Refusal('download-failed', 'the site sent nothing')
 
   const reader = response.body.getReader()
   let pending: Uint8Array[] = []
@@ -203,13 +214,13 @@ async function tryOnce(deps: DownloadDeps, file: AddonManifestFile, part: string
       if (next.done) break
       pending.push(next.value)
       pendingBytes += next.value.length
-      if (!checkPartSize(file, size + pendingBytes).ok) throw new Refusal('check-failed', 'the site sent more than the file holds')
+      if (!checkPartSize(file, size + pendingBytes).ok) throw new Mismatch('the site sent more than the file holds')
       if (pendingBytes >= APPEND_BYTES) await flush()
     }
     await flush()
   } catch (err) {
     await reader.cancel().catch(() => undefined)
-    // What did land stays for a resume, except more than the file holds.
+    // What did land stays for a resume; after a mismatch the caller discards it.
     throw err
   }
   if (deps.signal.aborted) throw new Refusal('cancelled', 'stopped')
@@ -229,11 +240,18 @@ export async function downloadFile(
   const part = join(deps.paths.downloadsDir, name)
   try {
     for (let attempt = 0; ; attempt += 1) {
-      const { size, hash } = await tryOnce(deps, file, part, name)
-      const verdict = checkDownloadedFile(file, { bytes: size, sha256: hash.digest('hex') })
-      if (verdict.ok) return { status: 'done', part }
+      let detail: string
+      try {
+        const { size, hash } = await tryOnce(deps, file, part, name)
+        const verdict = checkDownloadedFile(file, { bytes: size, sha256: hash.digest('hex') })
+        if (verdict.ok) return { status: 'done', part }
+        detail = verdict.detail
+      } catch (err) {
+        if (!(err instanceof Mismatch)) throw err
+        detail = err.message
+      }
       await discard(deps, part)
-      if (attempt >= 1) return { status: 'refused', why: 'check-failed', detail: verdict.detail }
+      if (attempt >= 1) return { status: 'refused', why: 'check-failed', detail }
     }
   } catch (err) {
     if (err instanceof Refusal) return { status: 'refused', why: err.why, detail: err.message }

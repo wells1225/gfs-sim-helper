@@ -189,6 +189,39 @@ describe('AddonSetup', () => {
     expect(formatSize(999_928_863)).toBe('1.0 GB')
     expect(formatSize(11_100_000_000)).toBe('11.1 GB')
     expect(formatSize(10)).toBe('1 MB')
+    expect(formatSize(0)).toBe('0 MB')
+  })
+
+  it('coming back to the screen while an install runs shows its progress and Cancel, not a cut-off card', async () => {
+    const user = userEvent.setup()
+    const { api } = renderSetup({
+      'studio3d:addon-status': status({ components: [{ ...BLENDER, state: 'downloading' }, SKILLS, REMESHER], busy: true }),
+      'studio3d:addon-cancel': { status: 'cancelled', addon: status() }
+    })
+    expect(await screen.findByTestId('studio3d-addon-progress')).toBeInTheDocument()
+    expect(screen.queryByTestId('studio3d-addon-interrupted')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Install all/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.some((call) => call.channel === 'studio3d:addon-cancel')).toBe(true)
+  })
+
+  it('the cut-off card is the only place to Continue or Remove, and Continue waits for enough space', async () => {
+    renderSetup({
+      'studio3d:addon-status': status({
+        components: [{ ...BLENDER, installedVersion: '0.9', state: 'needs-update' }, SKILLS, { ...REMESHER, state: 'interrupted' }],
+        interrupted: true,
+        enoughDisk: false
+      })
+    })
+    const card = await screen.findByTestId('studio3d-addon-interrupted')
+    expect(within(card).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: /Remove/ })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Update 3D tools/ })).not.toBeInTheDocument()
+  })
+
+  it('points Install all at the space note only when the note is shown', async () => {
+    renderSetup({ 'studio3d:addon-status': status() })
+    expect(await screen.findByRole('button', { name: 'Install all (427 MB)' })).not.toHaveAttribute('aria-describedby')
   })
 
   it('turns Install all off and says why when the disk is too full', async () => {

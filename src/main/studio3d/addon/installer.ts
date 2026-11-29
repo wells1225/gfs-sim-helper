@@ -1,7 +1,7 @@
 // The add-on's install, cancel, remove and status, built on the compiled-in manifest (plan section 2.1). It only
 // orchestrates: every write goes through download.ts, unpack.ts and state.ts, and every verdict through verify.ts.
 // Nothing runs on its own: each step starts from her click, and a cut-off install waits for Continue or Remove.
-import { readFile, statfs } from 'node:fs/promises'
+import { readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
   Studio3dAddonInstallBy,
@@ -23,10 +23,12 @@ import {
   peakInstallBytes,
   tierComponents,
   type AddonManifest,
-  type AddonManifestComponent
+  type AddonManifestComponent,
+  type AddonManifestFile
 } from './manifest.ts'
 import {
   clearMarker,
+  componentPartPrefix,
   readInstalled,
   readMarker,
   removeComponentFiles,
@@ -106,8 +108,11 @@ interface Running {
   componentId: Studio3dComponentId | null
   stage: 'downloading' | 'unpacking' | 'checking'
   controller: AbortController
-  done: Promise<Studio3dAddonResult>
+  done: Promise<Studio3dAddonResult> | null
 }
+
+/** How an install or remove ended. The status in the answer is read after it ends, so it never says busy. */
+type Outcome = { status: 'done' } | { status: 'cancelled' } | { status: 'refused'; why: Studio3dAddonRefusal }
 
 class Stop extends Error {
   readonly why: Studio3dAddonRefusal | 'cancelled'
@@ -154,6 +159,8 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     const components = tier === null ? [] : tierComponents(tier, deps.manifest)
     const needsDriver = components.some((component) => component.minNvidiaDriverMajor !== null)
     const have = needsDriver ? await driverVersion() : null
+    // While an install or a remove runs, its own marker is on the disk: that is not a cut-off setup.
+    const active = running !== null || removing
     const statuses: Studio3dComponentStatus[] = components.map((component) => {
       const record = state.components[component.id]
       let componentState: Studio3dComponentState = 'not-installed'
@@ -163,12 +170,12 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       else if (failed.has(component.id)) {
         componentState = 'failed'
         detail = failed.get(component.id) ?? null
-      } else if (marker !== null && marker.components.includes(component.id) && isOffered(component)) {
+      } else if (!active && marker !== null && marker.components.includes(component.id) && isOffered(component)) {
         componentState = 'interrupted'
       }
       if (!isOffered(component) && record === undefined) detail = NOT_YET_DETAIL
       const min = component.minNvidiaDriverMajor
-      if (min !== null && have !== null && !isDriverAtLeast(have, min, 0)) detail = DRIVER_DETAIL(min, have)
+      if (detail === null && min !== null && have !== null && !isDriverAtLeast(have, min, 0)) detail = DRIVER_DETAIL(min, have)
       return {
         id: component.id,
         name: component.name,
@@ -181,8 +188,7 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     })
     const remaining = tier === null ? [] : toInstall(tier, state)
     const totalDownloadBytes = remaining.reduce((sum, component) => sum + (downloadBytes(component) ?? 0), 0)
-    const enoughDisk =
-      tier !== null && free !== null && free >= peakInstallBytes(remaining) + diskCushionBytes(tier)
+    const enoughDisk = tier !== null && free !== null && free >= (await bytesStillNeeded(remaining)) + diskCushionBytes(tier)
     return {
       ready: tier !== null,
       tier,
@@ -190,18 +196,56 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       totalDownloadBytes,
       freeDiskBytes: free,
       enoughDisk,
-      interrupted: marker !== null,
-      busy: running !== null || removing || (deps.gpuJobRunning?.() ?? false)
+      interrupted: marker !== null && !active,
+      busy: active || (deps.gpuJobRunning?.() ?? false)
     }
   }
 
+  async function answer(outcome: Outcome): Promise<Studio3dAddonResult> {
+    const addon = await status()
+    return outcome.status === 'refused' ? { ...outcome, message: MESSAGES[outcome.why], addon } : { ...outcome, addon }
+  }
+
   async function refused(why: Studio3dAddonRefusal): Promise<Studio3dAddonResult> {
-    return { status: 'refused', why, message: MESSAGES[why], addon: await status() }
+    return answer({ status: 'refused', why })
+  }
+
+  /** Download bytes these components' parts already hold on the disk, each component counted up to its size. */
+  async function bytesOnDisk(rest: readonly AddonManifestComponent[]): Promise<number> {
+    let names: string[]
+    try {
+      names = await readdir(deps.paths.downloadsDir)
+    } catch {
+      return 0
+    }
+    let total = 0
+    for (const component of rest) {
+      const prefix = componentPartPrefix(component)
+      let held = 0
+      for (const name of names) {
+        if (!name.startsWith(prefix) || name.startsWith(`${prefix}unpack-`)) continue
+        held += await stat(join(deps.paths.downloadsDir, name)).then(
+          (found) => (found.isFile() ? found.size : 0),
+          () => 0
+        )
+      }
+      total += Math.min(held, downloadBytes(component) ?? 0)
+    }
+    return total
+  }
+
+  /** The most the rest of an install adds to the disk, less what its downloads already hold. */
+  async function bytesStillNeeded(rest: readonly AddonManifestComponent[]): Promise<number> {
+    return Math.max(0, peakInstallBytes(rest) - (await bytesOnDisk(rest)))
   }
 
   async function enoughDiskFor(tier: Studio3dTier, rest: readonly AddonManifestComponent[]): Promise<boolean> {
     const free = await freeDisk(deps.paths.addonDir).catch(() => null)
-    return free !== null && free >= peakInstallBytes(rest) + diskCushionBytes(tier)
+    return free !== null && free >= (await bytesStillNeeded(rest)) + diskCushionBytes(tier)
+  }
+
+  const stopIfCancelled = (signal: AbortSignal): void => {
+    if (signal.aborted) throw new Stop('cancelled', 'stopped')
   }
 
   async function gateOk(result: Promise<{ status: string }>): Promise<void> {
@@ -214,6 +258,7 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     current: Running
   ): Promise<void> {
     const signal = current.controller.signal
+    stopIfCancelled(signal)
     // A component at an old version leaves installed.json first, so a cut-off update never counts as installed.
     const before = await readInstalled(deps.paths)
     if (before.components[component.id] !== undefined) {
@@ -228,8 +273,12 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
 
     const total = downloadBytes(component) ?? 0
     const records: InstalledFileRecord[] = []
+    // Plain files stay as verified parts in downloads\ until every file of the component is there, so a cut-off
+    // download of a many-file tool (the model files) keeps what it has for Continue.
+    const plain: { file: AddonManifestFile; part: string }[] = []
     let finished = 0
     for (const [index, file] of component.files.entries()) {
+      stopIfCancelled(signal)
       current.stage = 'downloading'
       const downloaded = await downloadFile(
         {
@@ -250,39 +299,57 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       )
       if (downloaded.status !== 'done') throw new Stop(downloaded.why, downloaded.detail)
       finished += file.bytes ?? 0
-      current.stage = file.archive === 'zip' ? 'unpacking' : 'checking'
-      const placed =
-        file.archive === 'zip'
-          ? await unpackZip(
-              {
-                gate: deps.gate,
-                paths: deps.paths,
-                signal,
-                onFile: (done, files) => deps.emit({ task: 'studio3d-addon', stage: 'unpacking', done, total: files })
-              },
-              component,
-              file,
-              downloaded.part
-            )
-          : await placeFile(deps, file, downloaded.part)
-      if (placed.status !== 'done') throw new Stop(placed.why, placed.detail)
-      if (file.archive === 'zip') await gateOk(removePart(deps.gate, downloaded.part))
-      records.push(...placed.records)
+      if (file.archive !== 'zip') {
+        plain.push({ file, part: downloaded.part })
+        continue
+      }
+      current.stage = 'unpacking'
+      const unpacked = await unpackZip(
+        {
+          gate: deps.gate,
+          paths: deps.paths,
+          signal,
+          onFile: (done, files) => deps.emit({ task: 'studio3d-addon', stage: 'unpacking', done, total: files })
+        },
+        component,
+        file,
+        downloaded.part
+      )
+      if (unpacked.status !== 'done') throw new Stop(unpacked.why, unpacked.detail)
+      await gateOk(removePart(deps.gate, downloaded.part))
+      records.push(...unpacked.records)
     }
     current.stage = 'checking'
+    for (const { file, part } of plain) {
+      stopIfCancelled(signal)
+      const placed = await placeFile(deps, file, part)
+      if (placed.status !== 'done') throw new Stop(placed.why, placed.detail)
+      records.push(...placed.records)
+    }
+    stopIfCancelled(signal)
     const after = await readInstalled(deps.paths)
     after.components[component.id] = { version: component.version, files: records }
     await gateOk(writeInstalled(deps.gate, deps.paths, after))
   }
 
-  async function runInstall(tier: Studio3dTier, plan: AddonManifestComponent[], current: Running): Promise<Studio3dAddonResult> {
+  /** Takes away what a stopped tool left half-done: its tools\ folders and unpack parts, and its downloads too after a failed check. */
+  async function tidy(component: AddonManifestComponent, why: Studio3dAddonRefusal | 'cancelled'): Promise<boolean> {
+    const keepDownloads = why !== 'cancelled' && why !== 'check-failed'
+    const files = await removeComponentFiles(deps.gate, deps.paths, component, keepDownloads)
+    const parts = await removeUnpackParts(deps.gate, deps.paths, component)
+    return files.status === 'done' && parts.status === 'done'
+  }
+
+  async function runInstall(tier: Studio3dTier, plan: AddonManifestComponent[], current: Running): Promise<Outcome> {
+    const signal = current.controller.signal
     const previous = await readMarker(deps.paths)
     if (previous?.action === 'remove') {
       // A remove was cut off: finish it, so what is installed starts clean.
       if ((await removeEverything(deps.gate, deps.paths, deps.now().toISOString())).status !== 'done') {
-        return refused('gate')
+        return { status: 'refused', why: 'gate' }
       }
     }
+    if (signal.aborted) return { status: 'cancelled' }
     const marker: InstallingMarker = {
       format: 1,
       action: 'install',
@@ -290,31 +357,49 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       startedAt: deps.now().toISOString(),
       validators: previous?.action === 'install' ? previous.validators : {}
     }
-    if ((await writeMarker(deps.gate, deps.paths, marker)).status !== 'done') return refused('gate')
+    if ((await writeMarker(deps.gate, deps.paths, marker)).status !== 'done') return { status: 'refused', why: 'gate' }
     let at: AddonManifestComponent | null = null
     try {
       for (const [index, component] of plan.entries()) {
-        at = component
+        stopIfCancelled(signal)
         if (index > 0 && !(await enoughDiskFor(tier, plan.slice(index)))) throw new Stop('low-disk', 'not enough space')
+        at = component
         current.componentId = component.id
         failed.delete(component.id)
         await installOne(component, marker, current)
       }
       current.componentId = null
-      if ((await clearMarker(deps.gate, deps.paths)).status !== 'done') return refused('gate')
-      return { status: 'done', addon: await status() }
+      if ((await clearMarker(deps.gate, deps.paths)).status !== 'done') return { status: 'refused', why: 'gate' }
+      return { status: 'done' }
     } catch (err) {
       current.componentId = null
       const stop = err instanceof Stop ? err : new Stop('gate', 'an unexpected error')
+      const tidied = at === null || (await tidy(at, stop.why))
       if (stop.why === 'cancelled') {
-        // Cancel takes away the partial files of the component that was running; finished ones stay installed.
-        if (at !== null) await removeComponentFiles(deps.gate, deps.paths, at)
-        await clearMarker(deps.gate, deps.paths)
-        return { status: 'cancelled', addon: await status() }
+        // Cancel takes away the partial files of the tool that was running; finished ones stay installed. If they
+        // could not all be taken away, the marker stays, so Continue or Remove finishes the job.
+        if (tidied) await clearMarker(deps.gate, deps.paths)
+        return { status: 'cancelled' }
       }
       if (at !== null) failed.set(at.id, MESSAGES[stop.why])
-      return refused(stop.why)
+      return { status: 'refused', why: stop.why }
     }
+  }
+
+  /** The checks before the first byte, then the install. Runs with `running` already claimed. */
+  async function startInstall(current: Running): Promise<Outcome> {
+    const tier = await readTier(deps.stateDir)
+    if (tier === null) return { status: 'refused', why: 'not-ready' }
+    const plan = toInstall(tier, await readInstalled(deps.paths))
+    if (current.controller.signal.aborted) return { status: 'cancelled' }
+    if (plan.length === 0) {
+      if ((await readMarker(deps.paths)) !== null && (await clearMarker(deps.gate, deps.paths)).status !== 'done') {
+        return { status: 'refused', why: 'gate' }
+      }
+      return { status: 'done' }
+    }
+    if (!(await enoughDiskFor(tier, plan))) return { status: 'refused', why: 'low-disk' }
+    return runInstall(tier, plan, current)
   }
 
   return {
@@ -323,31 +408,25 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     async install(by) {
       void by // install-all, continue and update all install what is missing or out of date, in order
       if (running !== null || removing || (deps.gpuJobRunning?.() ?? false)) return refused('busy')
-      const tier = await readTier(deps.stateDir)
-      if (tier === null) return refused('not-ready')
-      const state = await readInstalled(deps.paths)
-      const plan = toInstall(tier, state)
-      if (plan.length === 0) {
-        if ((await readMarker(deps.paths)) !== null) await clearMarker(deps.gate, deps.paths)
-        return { status: 'done', addon: await status() }
-      }
-      if (!(await enoughDiskFor(tier, plan))) return refused('low-disk')
-      const current: Running = {
-        componentId: null,
-        stage: 'downloading',
-        controller: new AbortController(),
-        done: Promise.resolve({ status: 'nothing-running', addon: await status() })
-      }
+      // Claimed before the first await, so a second click or a Remove in the meantime answers busy.
+      const current: Running = { componentId: null, stage: 'downloading', controller: new AbortController(), done: null }
       running = current
-      current.done = runInstall(tier, plan, current).finally(() => {
-        running = null
-      })
+      const ended = (async (): Promise<Outcome> => {
+        try {
+          return await startInstall(current)
+        } catch {
+          return { status: 'refused', why: 'gate' }
+        } finally {
+          running = null
+        }
+      })()
+      current.done = ended.then(answer)
       return current.done
     },
 
     async cancel() {
       const current = running
-      if (current === null) return { status: 'nothing-running', addon: await status() }
+      if (current === null || current.done === null) return { status: 'nothing-running', addon: await status() }
       current.controller.abort()
       return current.done
     },
@@ -355,14 +434,16 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     async remove() {
       if (running !== null || removing || (deps.gpuJobRunning?.() ?? false)) return refused('busy')
       removing = true
+      let done = false
       try {
-        const result = await removeEverything(deps.gate, deps.paths, deps.now().toISOString())
+        done = (await removeEverything(deps.gate, deps.paths, deps.now().toISOString())).status === 'done'
         failed.clear()
-        if (result.status !== 'done') return refused('gate')
+      } catch {
+        done = false
       } finally {
         removing = false
       }
-      return { status: 'done', addon: await status() }
+      return answer(done ? { status: 'done' } : { status: 'refused', why: 'gate' })
     }
   }
 }

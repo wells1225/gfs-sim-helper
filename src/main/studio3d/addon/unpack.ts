@@ -8,7 +8,7 @@ import { openForRead } from '../../fs-read.ts'
 import type { Gate, WriteOp } from '../../ports.ts'
 import type { AddonManifestComponent, AddonManifestFile } from './manifest.ts'
 import { componentPartPrefix, type AddonPaths } from './state.ts'
-import { checkArchiveListing, checkTree, type InstalledFileRecord } from './verify.ts'
+import { checkArchiveListing, checkPinned, checkTree, type InstalledFileRecord } from './verify.ts'
 import { readZipListing, unpackEntry, ZipProblem } from './zip.ts'
 
 export interface UnpackDeps {
@@ -55,6 +55,7 @@ export async function unpackZip(
   zipPath: string
 ): Promise<UnpackResult> {
   const root = join(deps.paths.toolsDir, file.unpackTo)
+  let unpackPart: string | null = null // a large file on its way, taken away if the unpack stops
   let reader
   try {
     reader = await openForRead(zipPath)
@@ -103,6 +104,7 @@ export async function unpackZip(
         await sendBatch()
         const part = join(deps.paths.downloadsDir, `${componentPartPrefix(component)}unpack-${planned.index}.part`)
         await run(deps.gate, [{ op: 'remove', path: part }])
+        unpackPart = part
         let size = 0
         let pending: Uint8Array[] = []
         let pendingBytes = 0
@@ -127,6 +129,7 @@ export async function unpackZip(
         await flush()
         if (size !== got.bytes) throw new Refusal('check-failed', 'an unpacked file is not the size it should be')
         await run(deps.gate, [{ op: 'move', from: part, to: target }])
+        unpackPart = null
         tree.push({ path: planned.path, ...got })
       }
       done += 1
@@ -150,6 +153,7 @@ export async function unpackZip(
     return { status: 'refused', why: 'check-failed', detail: 'the zip could not be read' }
   } finally {
     await reader.close()
+    if (unpackPart !== null) await deps.gate.run({ reason: 'addon', folderPath: null, ops: [{ op: 'remove', path: unpackPart }] }).catch(() => undefined)
   }
 }
 
@@ -159,7 +163,8 @@ export async function placeFile(
   file: AddonManifestFile,
   part: string
 ): Promise<UnpackResult> {
-  if (file.bytes === null || file.sha256 === null) {
+  const pinned = checkPinned(file)
+  if (!pinned.ok || file.bytes === null || file.sha256 === null) {
     return { status: 'refused', why: 'check-failed', detail: 'the file is not pinned' }
   }
   const folder = join(deps.paths.toolsDir, file.unpackTo)

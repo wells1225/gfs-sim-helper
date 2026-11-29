@@ -223,12 +223,3 @@ export async function removeEverything(gate: Gate, paths: AddonPaths, startedAt:
   if (removed.status !== 'done') return removed
   return clearMarker(gate, paths)
 }
-
-/** Bytes the add-on holds on the disk, for "Remove 3D Add-on (free X.X GB)": the sizes installed.json lists. */
-export function installedDiskBytes(state: InstalledState): number {
-  let total = 0
-  for (const record of Object.values(state.components)) {
-    for (const file of record?.files ?? []) total += file.bytes
-  }
-  return total
-}

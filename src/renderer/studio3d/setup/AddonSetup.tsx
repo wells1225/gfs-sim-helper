@@ -16,6 +16,7 @@ import { useOptionalApi } from '../../fixes/optional-api.ts'
 import { INSTALLED_BYTES, PURPOSE, formatSize } from './words.ts'
 
 const ACTIVE = new Set<Studio3dComponentStatus['state']>(['downloading', 'unpacking', 'checking'])
+const WATCH_MS = 1500 // how often to look again at an install this screen did not start (she came back to it)
 
 type Working = 'install' | 'remove' | null
 
@@ -64,16 +65,25 @@ export function AddonSetup() {
   const [message, setMessage] = useState<string | null>(null)
   const mounted = useRef(true)
   const lastStage = useRef<string | null>(null)
+  const lastTotal = useRef<number | null>(null)
+  // Each status shown has a number; an older answer that arrives late never replaces a newer one.
+  const seq = useRef(0)
+
+  const show = useCallback((next: Studio3dAddonStatus, asked: number) => {
+    if (!mounted.current || asked < seq.current) return
+    seq.current = asked
+    setStatus(next)
+  }, [])
 
   const refresh = useCallback(async () => {
     if (!api) return
+    const asked = ++seq.current
     try {
-      const next = await api.invoke('studio3d:addon-status')
-      if (mounted.current) setStatus(next)
+      show(await api.invoke('studio3d:addon-status'), asked)
     } catch {
       // Keep what is shown; the next action refreshes it.
     }
-  }, [api])
+  }, [api, show])
 
   useEffect(() => {
     mounted.current = true
@@ -82,9 +92,9 @@ export function AddonSetup() {
       if (event.task !== 'studio3d-addon') return
       setProgress(event)
       // A new tool or a new step: ask which tool is on now.
-      const key = event.stage
-      if (event.done === 0 || lastStage.current !== key) {
-        lastStage.current = key
+      if (event.done === 0 || lastStage.current !== event.stage || lastTotal.current !== event.total) {
+        lastStage.current = event.stage
+        lastTotal.current = event.total
         void refresh()
       }
     })
@@ -94,11 +104,14 @@ export function AddonSetup() {
     }
   }, [api, refresh])
 
-  const finish = useCallback((result: Studio3dAddonResult) => {
-    if (!mounted.current) return
-    setStatus(result.addon)
-    setMessage(result.status === 'refused' ? result.message : null)
-  }, [])
+  const finish = useCallback(
+    (result: Studio3dAddonResult) => {
+      if (!mounted.current) return
+      show(result.addon, ++seq.current)
+      setMessage(result.status === 'refused' ? result.message : null)
+    },
+    [show]
+  )
 
   const install = useCallback(
     async (by: Studio3dAddonInstallBy) => {
@@ -107,6 +120,7 @@ export function AddonSetup() {
       setMessage(null)
       setProgress(null)
       lastStage.current = null
+      lastTotal.current = null
       const started = api.invoke('studio3d:addon-install', { by })
       void refresh()
       try {
@@ -147,6 +161,14 @@ export function AddonSetup() {
     }
   }, [api, working, finish, refresh])
 
+  // An install this screen did not start (she left and came back): watch it until it ends.
+  const watching = working === null && status !== null && status.components.some((item) => ACTIVE.has(item.state))
+  useEffect(() => {
+    if (!watching) return
+    const timer = setInterval(() => void refresh(), WATCH_MS)
+    return () => clearInterval(timer)
+  }, [watching, refresh])
+
   if (status === null) {
     return (
       <Card className="gap-3 p-5" data-testid="studio3d-addon-setup">
@@ -169,7 +191,7 @@ export function AddonSetup() {
 
   const items = status.components
   const busy = working !== null || status.busy
-  const installing = working === 'install'
+  const installing = working === 'install' || items.some((item) => ACTIVE.has(item.state))
   const anyInstalled = items.some((item) => item.installedVersion !== null)
   const needsUpdate = items.some((item) => item.state === 'needs-update')
   // totalDownloadBytes counts only the tools that can be downloaded now and are not installed yet.
@@ -203,11 +225,17 @@ export function AddonSetup() {
                   what was set up.
                 </AlertDescription>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" disabled={busy} onClick={() => void install('continue')}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || !status.enoughDisk}
+                    onClick={() => void install('continue')}
+                    aria-describedby={status.enoughDisk ? undefined : 'studio3d-addon-disk-note'}
+                  >
                     <RefreshCw className="size-4" aria-hidden="true" />
                     Continue
                   </Button>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void remove()}>
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void remove()}>
                     <Trash2 className="size-4" aria-hidden="true" />
                     Remove
                   </Button>
@@ -272,25 +300,25 @@ export function AddonSetup() {
                 Cancel
               </Button>
             </>
-          ) : needsUpdate ? (
+          ) : showInterrupted ? null : needsUpdate ? (
             <Button type="button" size="sm" disabled={busy || !status.enoughDisk} onClick={() => void install('update')}>
               <RefreshCw className="size-4" aria-hidden="true" />
               Update 3D tools ({formatSize(status.totalDownloadBytes)})
             </Button>
-          ) : offeredLeft && !showInterrupted ? (
+          ) : offeredLeft ? (
             <Button
               type="button"
               size="sm"
               disabled={busy || !status.enoughDisk}
               onClick={() => void install('install-all')}
-              aria-describedby="studio3d-addon-disk-note"
+              aria-describedby={status.enoughDisk ? undefined : 'studio3d-addon-disk-note'}
             >
               <Download className="size-4" aria-hidden="true" />
               Install all ({formatSize(status.totalDownloadBytes)})
             </Button>
           ) : null}
 
-          {!installing && (anyInstalled || status.interrupted) && (
+          {!installing && !showInterrupted && anyInstalled && (
             <Button
               type="button"
               size="sm"
@@ -309,7 +337,7 @@ export function AddonSetup() {
           )}
         </div>
 
-        {!installing && offeredLeft && !status.enoughDisk && (
+        {!installing && (offeredLeft || showInterrupted) && !status.enoughDisk && (
           <p id="studio3d-addon-disk-note" className="text-xs text-severity-warn">
             There is not enough free space for the 3D tools
             {status.freeDiskBytes !== null ? ` (this PC has ${formatSize(status.freeDiskBytes)} free)` : ''}. Free up some
