@@ -9,6 +9,8 @@ const MAX_AT_CHARS = 40
 const MAX_GPU_NAME_CHARS = 120
 const MAX_CPU_NAME_CHARS = 120
 const MAX_MODEL_LABEL_CHARS = 80
+const MAX_COMPONENTS = 8
+const MAX_COMPONENT_CHARS = 120
 const MAX_REASON_CHARS = 240
 const MAX_WARNINGS = 10
 const MAX_WARNING_CHARS = 200
@@ -20,10 +22,10 @@ const COMPUTE_CAP = /^\d{1,2}(?:\.\d{1,2})?$/
 
 export const ALLOWED_TIERS = new Set(['high-local', 'mid-local', 'tight-local', 'procedural-only'])
 export const ALLOWED_MODELS = new Set([
-  'hunyuan3d-2',
-  'hunyuan3d-2mini-pbr',
-  'hunyuan3d-2mini-shape',
-  'procedural-studio',
+  'trellis2-gguf-q8',
+  'trellis2-gguf-q4',
+  'triposr-mvadapter',
+  'procedural-blender',
 ])
 
 function isPlainObject(value) {
@@ -138,6 +140,16 @@ export function validatePcReport(raw, expectedId) {
   ) {
     return { ok: false, reason: 'pick.estimatedDownloadGB is out of bounds' }
   }
+  if (!Array.isArray(pick.components) || pick.components.length === 0 || pick.components.length > MAX_COMPONENTS) {
+    return { ok: false, reason: 'pick.components is not a valid list' }
+  }
+  const components = []
+  for (const c of pick.components) {
+    if (!isShortCleanString(c, MAX_COMPONENT_CHARS)) {
+      return { ok: false, reason: 'pick.components has a bad entry' }
+    }
+    components.push(c.trim())
+  }
   if (!isShortCleanString(pick.reason, MAX_REASON_CHARS)) {
     return { ok: false, reason: 'pick.reason is invalid' }
   }
@@ -170,6 +182,7 @@ export function validatePcReport(raw, expectedId) {
         modelId: pick.modelId,
         modelLabel: pick.modelLabel.trim(),
         estimatedDownloadGB: pick.estimatedDownloadGB,
+        components,
         reason: pick.reason.trim(),
         warnings,
       },
@@ -207,6 +220,7 @@ export function buildPcReportEmail(to, report) {
     ? `${gpu.driverVersion} (compute cap: ${gpu.computeCap ?? 'unknown'}, Blackwell: ${gpu.isBlackwell ? 'yes' : 'no'}, driver check: ${gpu.driverOk ? 'OK' : 'UPDATE NEEDED (< 576.57)'})`
     : 'N/A'
 
+  const componentLines = pick.components.map((c) => `  - ${c}`)
   const warningLines = pick.warnings.length > 0 ? pick.warnings.map((w) => `  - ${w}`) : ['  none']
 
   const body = [
@@ -224,7 +238,9 @@ export function buildPcReportEmail(to, report) {
     `  Tier: ${pick.tier}`,
     `  Model: ${pick.modelLabel} (${pick.modelId})`,
     `  Estimated download: ~${pick.estimatedDownloadGB} GB`,
-    `  Reason: ${pick.reason}`,
+    '  Components:',
+    ...componentLines,
+    `  Rationale: ${pick.reason}`,
     '  Warnings:',
     ...warningLines,
     '',

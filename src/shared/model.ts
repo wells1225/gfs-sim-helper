@@ -731,10 +731,10 @@ export interface MakerFixPreview {
 export type Studio3dTier = 'high-local' | 'mid-local' | 'tight-local' | 'procedural-only'
 
 export type Studio3dModelId =
-  | 'hunyuan3d-2'
-  | 'hunyuan3d-2mini-pbr'
-  | 'hunyuan3d-2mini-shape'
-  | 'procedural-studio'
+  | 'trellis2-gguf-q8'
+  | 'trellis2-gguf-q4'
+  | 'triposr-mvadapter'
+  | 'procedural-blender'
 
 export interface Studio3dGpuInfo {
   name: string
@@ -761,12 +761,23 @@ export type Studio3dWarningCode =
   | 'disk-unknown'
   | 'ram-below-mid'
 
+export interface Studio3dRecommendedItem {
+  id: string
+  name: string
+  description: string
+  sizeLabel: string
+  estimatedGB: number
+}
+
 export interface Studio3dRecommendation {
   tier: Studio3dTier
   modelId: Studio3dModelId
   modelLabel: string
   estimatedDownloadGB: number
   downloadLabel: string
+  installSizeLabel: string
+  recommendedItems: Studio3dRecommendedItem[]
+  components: string[]
   headline: string
   summary: string
   tip: string | null
@@ -779,8 +790,10 @@ export interface Studio3dPcCheckResult {
   checkedAt: IsoTime
   tier: Studio3dTier
   downloadLabel: string
+  installSizeLabel: string
   estimatedDownloadGB: number
   freeDiskGB: number | null
+  recommendedItems: Studio3dRecommendedItem[]
   headline: string
   summary: string
   tip: string | null

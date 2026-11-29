@@ -3,6 +3,7 @@ import type {
   Studio3dHardware,
   Studio3dModelId,
   Studio3dRecommendation,
+  Studio3dRecommendedItem,
   Studio3dTier,
   Studio3dWarningCode
 } from '../../shared/model.ts'
@@ -77,47 +78,154 @@ interface TierSpec {
   modelLabel: string
   estimatedDownloadGB: number
   downloadLabel: string
+  installSizeLabel: string
+  recommendedItems: readonly Studio3dRecommendedItem[]
+  components: readonly string[]
   headline: string
 }
 
+const ITEM_PORTABLE_BLENDER_FULL: Studio3dRecommendedItem = {
+  id: 'portable-blender',
+  name: '3D Cleanup & Materials (Portable Blender)',
+  description: 'Adds realistic wood, fabric, and stone finishes and packs items for The Sims 4.',
+  sizeLabel: '1.1 GB',
+  estimatedGB: 1.1
+}
+
+const ITEM_AUTO_REMESHER: Studio3dRecommendedItem = {
+  id: 'auto-remesher',
+  name: 'Mesh Smoother (AutoRemesher)',
+  description: 'Keeps 3D shapes smooth and light so your game runs fast.',
+  sizeLabel: '100 MB',
+  estimatedGB: 0.1
+}
+
+const ITEM_MV_ADAPTER: Studio3dRecommendedItem = {
+  id: 'mv-adapter',
+  name: '3D Texture Painter (MV-Adapter)',
+  description: 'Paints matching colors and patterns smoothly around every side.',
+  sizeLabel: '2.1 GB',
+  estimatedGB: 2.1
+}
+
+/**
+ * 100% ungated MIT / Apache-2.0 / official direct-download stacks (zero Hugging Face login prompts,
+ * zero extra paid API keys; uses only free local models + Tyler's existing Claude key for procedural bpy).
+ */
 const TIER_SPECS: Readonly<Record<Studio3dTier, TierSpec>> = {
   'high-local': {
     tier: 'high-local',
-    modelId: 'hunyuan3d-2',
-    modelLabel: 'Hunyuan3D-2',
-    estimatedDownloadGB: 14,
-    downloadLabel: 'about 14 GB',
+    modelId: 'trellis2-gguf-q8',
+    modelLabel: 'trellis.cpp + trellis2-gguf Q8',
+    estimatedDownloadGB: 11,
+    downloadLabel: 'about 11 GB',
+    installSizeLabel: '11 GB',
+    recommendedItems: [
+      {
+        id: 'trellis2-q8',
+        name: '3D Model Builder (trellis.cpp)',
+        description: 'Turns your ideas into detailed 3D furniture and decor right on your PC.',
+        sizeLabel: '9.8 GB',
+        estimatedGB: 9.8
+      },
+      ITEM_PORTABLE_BLENDER_FULL,
+      ITEM_AUTO_REMESHER
+    ],
+    components: [
+      'trellis.cpp + trellis2-gguf Q8 (MIT, ungated)',
+      'Portable Blender + blender-skills + CC0 materials',
+      'AutoRemesher (MIT)'
+    ],
     headline: 'Your PC is ready for the full 3D furniture & decor add-on'
   },
   'mid-local': {
     tier: 'mid-local',
-    modelId: 'hunyuan3d-2mini-pbr',
-    modelLabel: 'Hunyuan3D-2mini',
-    estimatedDownloadGB: 10,
-    downloadLabel: 'about 10 GB',
+    modelId: 'trellis2-gguf-q4',
+    modelLabel: 'trellis.cpp + trellis2-gguf Q4 + MV-Adapter',
+    estimatedDownloadGB: 7.5,
+    downloadLabel: 'about 7.5 GB',
+    installSizeLabel: '7.5 GB',
+    recommendedItems: [
+      {
+        id: 'trellis2-q4',
+        name: '3D Model Builder (trellis.cpp)',
+        description: 'Turns your ideas into detailed 3D shapes right on your PC.',
+        sizeLabel: '4.2 GB',
+        estimatedGB: 4.2
+      },
+      ITEM_MV_ADAPTER,
+      ITEM_PORTABLE_BLENDER_FULL,
+      ITEM_AUTO_REMESHER
+    ],
+    components: [
+      'trellis.cpp + trellis2-gguf Q4 (MIT, ungated)',
+      'MV-Adapter SD2.1 (Apache-2.0)',
+      'Portable Blender + blender-skills + CC0 materials',
+      'AutoRemesher (MIT)'
+    ],
     headline: 'Your PC is ready for the 3D furniture & decor add-on'
   },
   'tight-local': {
     tier: 'tight-local',
-    modelId: 'hunyuan3d-2mini-shape',
-    modelLabel: 'Hunyuan3D-2mini (shape-only)',
-    estimatedDownloadGB: 7,
-    downloadLabel: 'about 7 GB',
+    modelId: 'triposr-mvadapter',
+    modelLabel: 'TripoSR + MV-Adapter',
+    estimatedDownloadGB: 5.5,
+    downloadLabel: 'about 5.5 GB',
+    installSizeLabel: '5.5 GB',
+    recommendedItems: [
+      {
+        id: 'triposr',
+        name: 'Lightweight 3D Builder (TripoSR)',
+        description: 'Builds clean 3D furniture shapes quickly while using less memory.',
+        sizeLabel: '2.2 GB',
+        estimatedGB: 2.2
+      },
+      ITEM_MV_ADAPTER,
+      ITEM_PORTABLE_BLENDER_FULL,
+      ITEM_AUTO_REMESHER
+    ],
+    components: [
+      'TripoSR (MIT, ungated)',
+      'MV-Adapter SD2.1 (Apache-2.0)',
+      'Portable Blender + blender-skills + CC0 materials',
+      'AutoRemesher (MIT)'
+    ],
     headline: 'Your PC is ready for the lightweight 3D furniture & decor add-on'
   },
   'procedural-only': {
     tier: 'procedural-only',
-    modelId: 'procedural-studio',
-    modelLabel: 'Procedural 3D Builder',
-    estimatedDownloadGB: 0.15,
-    downloadLabel: 'about 150 MB',
+    modelId: 'procedural-blender',
+    modelLabel: 'Portable Blender + Modular Studio',
+    estimatedDownloadGB: 0.35,
+    downloadLabel: 'about 350 MB',
+    installSizeLabel: '350 MB',
+    recommendedItems: [
+      {
+        id: 'portable-blender-core',
+        name: '3D Cleanup & Materials (Portable Blender)',
+        description: 'Builds custom furniture shapes and realistic finishes directly from your ideas.',
+        sizeLabel: '300 MB',
+        estimatedGB: 0.3
+      },
+      {
+        id: 'modular-studio',
+        name: 'Modular Builder & Recolor Studio',
+        description: 'Lets you customize colors, swatches, and modular furniture pieces right away.',
+        sizeLabel: '50 MB',
+        estimatedGB: 0.05
+      }
+    ],
+    components: [
+      'Portable Blender + blender-skills + CC0 materials',
+      'Modular Builder & Recolor Studio'
+    ],
     headline: 'Your PC is ready for the built-in 3D furniture & decor studio'
   }
 }
 
 /**
- * Deterministically picks the best free local 3D mod-making tier for the probed hardware
- * (zero extra paid API keys; uses only free local models + Tyler's existing Claude key for procedural 3D).
+ * Deterministically picks the best ungated free local 3D mod-making tier for the probed hardware
+ * (zero Hugging Face login prompts, zero extra paid API keys; uses only free local models + Claude procedural bpy).
  */
 export function pickStudio3dModel(hardware: Studio3dHardware): Studio3dRecommendation {
   const gpu = hardware.nvidia
@@ -145,7 +253,7 @@ export function pickStudio3dModel(hardware: Studio3dHardware): Studio3dRecommend
       disk >= TIER_HIGH_MIN_DISK_GB
     ) {
       tier = 'high-local'
-      reason = `${gpu.vramGB} GB NVIDIA GPU, ${ram} GB RAM, and ${disk} GB free disk meet high-local requirements`
+      reason = `${gpu.vramGB} GB NVIDIA GPU, ${ram} GB RAM, and ${disk} GB free disk meet high-local requirements for ungated trellis.cpp Q8`
     } else if (
       gpu.vramGB >= TIER_MID_MIN_VRAM_GB &&
       ram >= TIER_MID_MIN_RAM_GB &&
@@ -160,7 +268,7 @@ export function pickStudio3dModel(hardware: Studio3dHardware): Studio3dRecommend
         )
         tip = 'Freeing up a little more storage space later can unlock even more detailed 3D items.'
       }
-      reason = `${gpu.vramGB} GB NVIDIA GPU, ${ram} GB RAM, and ${disk} GB free disk meet mid-local requirements`
+      reason = `${gpu.vramGB} GB NVIDIA GPU, ${ram} GB RAM, and ${disk} GB free disk meet mid-local requirements for ungated trellis.cpp Q4 + MV-Adapter`
     } else if (gpu.vramGB >= TIER_TIGHT_MIN_VRAM_GB && disk !== null && disk >= TIER_TIGHT_MIN_DISK_GB) {
       tier = 'tight-local'
       if (ram >= TIER_MID_MIN_RAM_GB && disk < TIER_MID_MIN_DISK_GB) {
@@ -171,31 +279,39 @@ export function pickStudio3dModel(hardware: Studio3dHardware): Studio3dRecommend
         tip = 'Freeing up a little more storage space later can unlock even more detailed 3D items.'
       } else if (ram < TIER_MID_MIN_RAM_GB) {
         warningCodes.push('ram-below-mid')
-        warnings.push(`System RAM (${ram} GB) is below ${TIER_MID_MIN_RAM_GB} GB; picked shape-only tight-local tier`)
+        warnings.push(`System RAM (${ram} GB) is below ${TIER_MID_MIN_RAM_GB} GB; picked lightweight TripoSR + MV-Adapter tier`)
       }
-      reason = `${gpu.vramGB} GB NVIDIA GPU with ${ram} GB RAM and ${disk} GB free disk meets tight-local requirements`
+      reason = `${gpu.vramGB} GB NVIDIA GPU with ${ram} GB RAM and ${disk} GB free disk fits tight-local ungated TripoSR + MV-Adapter`
     } else if (gpu.vramGB < TIER_TIGHT_MIN_VRAM_GB) {
-      reason = `NVIDIA GPU has ${gpu.vramGB} GB VRAM (below ${TIER_TIGHT_MIN_VRAM_GB} GB minimum for local 3D models)`
+      reason = `NVIDIA GPU has ${gpu.vramGB} GB VRAM (below ${TIER_TIGHT_MIN_VRAM_GB} GB minimum for local 3D models); using Portable Blender + Modular Studio`
     } else if (disk === null) {
       warningCodes.push('disk-unknown')
       warnings.push('Could not verify free disk space on the app drive; defaulted to procedural-only')
-      reason = 'Free disk space could not be verified; defaulted to procedural-only'
+      reason = 'Free disk space could not be verified; defaulted to Portable Blender + Modular Studio'
     } else {
       warningCodes.push('disk-below-tight')
       warnings.push(`Free disk (${disk} GB) is below ${TIER_TIGHT_MIN_DISK_GB} GB minimum for local 3D models`)
       tip = 'Freeing up a little more storage space later can unlock even more detailed 3D items.'
-      reason = `Free disk (${disk} GB) is below ${TIER_TIGHT_MIN_DISK_GB} GB minimum for local 3D models`
+      reason = `Free disk (${disk} GB) is below ${TIER_TIGHT_MIN_DISK_GB} GB minimum for local 3D models; using Portable Blender + Modular Studio`
     }
   } else if (gpu === null) {
-    reason = 'No NVIDIA GPU detected; using Modular 3D Builder, Recolor Studio, and Claude procedural scripts'
+    reason = 'No NVIDIA GPU detected; using Portable Blender, Claude procedural bpy, and Modular Studio'
   } else {
     tip = "Updating your PC's graphics software later may unlock even higher 3D quality."
-    reason = `Blackwell GPU driver ${gpu.driverVersion} is below ${MIN_BLACKWELL_DRIVER_MAJOR}.${MIN_BLACKWELL_DRIVER_MINOR}; using procedural-only until updated`
+    reason = `Blackwell GPU driver ${gpu.driverVersion} is below ${MIN_BLACKWELL_DRIVER_MAJOR}.${MIN_BLACKWELL_DRIVER_MINOR}; using Portable Blender + Modular Studio until updated`
   }
 
   const spec = TIER_SPECS[tier]
   return {
-    ...spec,
+    tier: spec.tier,
+    modelId: spec.modelId,
+    modelLabel: spec.modelLabel,
+    estimatedDownloadGB: spec.estimatedDownloadGB,
+    downloadLabel: spec.downloadLabel,
+    installSizeLabel: spec.installSizeLabel,
+    recommendedItems: spec.recommendedItems.map((item) => ({ ...item })),
+    components: [...spec.components],
+    headline: spec.headline,
     summary: buildFriendlySummary(spec.downloadLabel, disk),
     tip,
     reason,

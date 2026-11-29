@@ -186,8 +186,15 @@ describe('studio3d pc-check and handlers', () => {
 
     const res = await env.handlers['studio3d:pc-check']()
     expect(res.tier).toBe('mid-local')
-    expect(res.summary).toContain('about 10 GB')
+    expect(res.summary).toContain('about 7.5 GB')
     expect(res.summary).toContain('142 GB free')
+    expect(res.installSizeLabel).toBe('7.5 GB')
+    expect(res.recommendedItems.map((i) => i.id)).toEqual([
+      'trellis2-q4',
+      'mv-adapter',
+      'portable-blender',
+      'auto-remesher'
+    ])
 
     const status = await env.handlers['studio3d:pc-status']()
     expect(status.lastCheck).toEqual(res)
@@ -324,5 +331,21 @@ describe('studio3d pc-check and handlers', () => {
       expect(checked.ok, c.label).toBe(true)
       expect(checked.report?.pick.tier, c.label).toBe(c.expectedTier)
     }
+  })
+
+  it('keeps even worst-case 120-char GPU/CPU reports strictly under 1 KB and valid for relay/pc-report.mjs', async () => {
+    const env = await makeTempEnv({
+      gpu: { name: 'N'.repeat(120), vramMB: 8151, driverVersion: '576.57', computeCap: '12.0' }
+    })
+    const now = new Date('2026-11-28T19:00:00.000Z')
+    const evaluation = await runPcCheck(env.ctx.host, env.paths.dataDir, now, {
+      totalmem: () => 12_345 * 1024 ** 3,
+      cpuModel: () => 'C'.repeat(120),
+      freeDiskGB: async () => 99_999.9
+    })
+    const id = newPcReportId(now)
+    const wire = serializePcReport(id, evaluation)
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(MAX_PC_REPORT_WIRE_BYTES)
+    expect((await validateWithRelay(wire, id)).ok).toBe(true)
   })
 })

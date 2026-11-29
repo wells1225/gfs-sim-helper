@@ -31,10 +31,16 @@ function sampleReportObj(id = PC1, overrides = {}) {
     },
     pick: {
       tier: 'mid-local',
-      modelId: 'hunyuan3d-2mini-pbr',
-      modelLabel: 'Hunyuan3D-2mini',
-      estimatedDownloadGB: 10,
-      reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements',
+      modelId: 'trellis2-gguf-q4',
+      modelLabel: 'trellis.cpp + trellis2-gguf Q4 + MV-Adapter',
+      estimatedDownloadGB: 7.5,
+      components: [
+        'trellis.cpp + trellis2-gguf Q4 (MIT, ungated)',
+        'MV-Adapter SD2.1 (Apache-2.0)',
+        'Portable Blender + blender-skills + CC0 materials',
+        'AutoRemesher (MIT)',
+      ],
+      reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements for ungated trellis.cpp Q4 + MV-Adapter',
       warnings: [],
     },
     ...overrides,
@@ -52,10 +58,11 @@ describe('pc-report validation and email builder', () => {
       hardware: { nvidia: null, systemRamGB: 16, cpuModel: 'Intel Core i5-12400', freeDiskGB: 80 },
       pick: {
         tier: 'procedural-only',
-        modelId: 'procedural-studio',
-        modelLabel: 'Procedural 3D Builder',
-        estimatedDownloadGB: 0.15,
-        reason: 'No NVIDIA GPU detected',
+        modelId: 'procedural-blender',
+        modelLabel: 'Portable Blender + Modular Studio',
+        estimatedDownloadGB: 0.35,
+        components: ['Portable Blender + blender-skills + CC0 materials', 'Modular Builder & Recolor Studio'],
+        reason: 'No NVIDIA GPU detected; using Portable Blender, Claude procedural bpy, and Modular Studio',
         warnings: [],
       },
     })
@@ -63,7 +70,7 @@ describe('pc-report validation and email builder', () => {
     assert.equal(resNoGpu.ok, true)
     assert.equal(
       buildPcReportSubject(resNoGpu.report),
-      '[Sims Helper] PC check: No NVIDIA GPU / 16 GB RAM -> procedural-only (Procedural 3D Builder)',
+      '[Sims Helper] PC check: No NVIDIA GPU / 16 GB RAM -> procedural-only (Portable Blender + Modular Studio)',
     )
   })
 
@@ -73,6 +80,8 @@ describe('pc-report validation and email builder', () => {
     ['bad fingerprint', (o) => ({ ...o, fingerprint: 'not-hex!' }), /fingerprint/],
     ['unknown tier', (o) => ({ ...o, pick: { ...o.pick, tier: 'super-ultra' } }), /pick\.tier/],
     ['unknown modelId', (o) => ({ ...o, pick: { ...o.pick, modelId: 'paid-cloud-api' } }), /pick\.modelId/],
+    ['empty components', (o) => ({ ...o, pick: { ...o.pick, components: [] } }), /pick\.components/],
+    ['control char in component', (o) => ({ ...o, pick: { ...o.pick, components: ['ok\u0007bad'] } }), /pick\.components has a bad entry/],
     ['negative VRAM', (o) => ({ ...o, hardware: { ...o.hardware, nvidia: { ...o.hardware.nvidia, vramMB: -1 } } }), /vramMB/],
     ['huge RAM', (o) => ({ ...o, hardware: { ...o.hardware, systemRamGB: 99999 } }), /systemRamGB/],
     ['bad driverVersion', (o) => ({ ...o, hardware: { ...o.hardware, nvidia: { ...o.hardware.nvidia, driverVersion: '576.57\r\nBcc: evil@x.test' } } }), /driverVersion/],
@@ -119,7 +128,7 @@ describe('m8-relay pc-reports integration', () => {
     t.cleanup()
   })
 
-  it('emails Tyler once for a new PC report even when requests/ does not exist, and deduplicates on the second run', async () => {
+  it('emails Tyler once for a new PC report with components and rationale, even when requests/ does not exist, and deduplicates on the second run', async () => {
     t.addPcReport(PC1)
     const r = await t.run(RELAY)
     assert.equal(r.code, 0, r.stderr)
@@ -130,7 +139,7 @@ describe('m8-relay pc-reports integration', () => {
     assert.match(mail, new RegExp(`^To: ${SECRET_TO.replace(/\./g, '\\.')}$`, 'm'))
     assert.match(
       mail,
-      /^Subject: \[Sims Helper\] PC check: NVIDIA GeForce RTX 5060 \(8 GB\) \/ 32 GB RAM -> mid-local \(Hunyuan3D-2mini\)$/m,
+      /^Subject: \[Sims Helper\] PC check: NVIDIA GeForce RTX 5060 \(8 GB\) \/ 32 GB RAM -> mid-local \(trellis\.cpp \+ trellis2-gguf Q4 \+ MV-Adapter\)$/m,
     )
     assert.ok(mail.includes('GPU: NVIDIA GeForce RTX 5060'))
     assert.ok(mail.includes('VRAM: 8 GB (8151 MB)'))
@@ -139,6 +148,11 @@ describe('m8-relay pc-reports integration', () => {
     assert.ok(mail.includes('RAM: 32 GB'))
     assert.ok(mail.includes('Free disk: 142.5 GB'))
     assert.ok(mail.includes('Tier: mid-local'))
+    assert.ok(mail.includes('Components:'))
+    assert.ok(mail.includes('trellis.cpp + trellis2-gguf Q4 (MIT, ungated)'))
+    assert.ok(mail.includes('MV-Adapter SD2.1 (Apache-2.0)'))
+    assert.ok(mail.includes('AutoRemesher (MIT)'))
+    assert.ok(mail.includes('Rationale:'))
     assert.deepEqual(t.seen().seen, [PC1])
 
     // Second run sends nothing and does not re-read the file

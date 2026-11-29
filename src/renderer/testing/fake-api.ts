@@ -172,12 +172,43 @@ export function sampleStudio3dPcCheck(overrides: Partial<Studio3dPcCheckResult> 
   return {
     checkedAt: '2026-11-28T18:00:00.000Z',
     tier: 'mid-local',
-    downloadLabel: 'about 10 GB',
-    estimatedDownloadGB: 10,
+    downloadLabel: 'about 7.5 GB',
+    installSizeLabel: '7.5 GB',
+    estimatedDownloadGB: 7.5,
     freeDiskGB: 142.5,
+    recommendedItems: [
+      {
+        id: 'trellis2-q4',
+        name: '3D Model Builder (trellis.cpp)',
+        description: 'Turns your ideas into detailed 3D shapes right on your PC.',
+        sizeLabel: '4.2 GB',
+        estimatedGB: 4.2
+      },
+      {
+        id: 'mv-adapter',
+        name: '3D Texture Painter (MV-Adapter)',
+        description: 'Paints matching colors and patterns smoothly around every side.',
+        sizeLabel: '2.1 GB',
+        estimatedGB: 2.1
+      },
+      {
+        id: 'portable-blender',
+        name: '3D Cleanup & Materials (Portable Blender)',
+        description: 'Adds realistic wood, fabric, and stone finishes and packs items for The Sims 4.',
+        sizeLabel: '1.1 GB',
+        estimatedGB: 1.1
+      },
+      {
+        id: 'auto-remesher',
+        name: 'Mesh Smoother (AutoRemesher)',
+        description: 'Keeps 3D shapes smooth and light so your game runs fast.',
+        sizeLabel: '100 MB',
+        estimatedGB: 0.1
+      }
+    ],
     headline: 'Your PC is ready for the 3D furniture & decor add-on',
     summary:
-      'We checked your PC and picked the best 3D add-on for building mods (about 10 GB, you have 142 GB free). The download will unlock in the next update.',
+      'We checked your PC and picked the best 3D add-on for building mods (about 7.5 GB, you have 142 GB free). The download will unlock in the next update.',
     tip: null,
     ...overrides
   }

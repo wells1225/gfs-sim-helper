@@ -36,6 +36,7 @@ export interface PcReportPayload {
     modelId: Studio3dModelId
     modelLabel: string
     estimatedDownloadGB: number
+    components: string[]
     reason: string
     warnings: string[]
   }
@@ -171,8 +172,10 @@ export async function runPcCheck(
     checkedAt,
     tier: recommendation.tier,
     downloadLabel: recommendation.downloadLabel,
+    installSizeLabel: recommendation.installSizeLabel,
     estimatedDownloadGB: recommendation.estimatedDownloadGB,
     freeDiskGB: hardware.freeDiskGB,
+    recommendedItems: recommendation.recommendedItems,
     headline: recommendation.headline,
     summary: recommendation.summary,
     tip: recommendation.tip
@@ -251,6 +254,10 @@ export function serializePcReport(
       modelId: evaluation.recommendation.modelId,
       modelLabel: sanitizeShortText(evaluation.recommendation.modelLabel, 80),
       estimatedDownloadGB: evaluation.recommendation.estimatedDownloadGB,
+      components: evaluation.recommendation.components
+        .slice(0, 8)
+        .map((c) => sanitizeShortText(c, 120))
+        .filter((c) => c.length > 0),
       reason: sanitizeShortText(evaluation.recommendation.reason, 240, redact),
       warnings: evaluation.recommendation.warnings
         .slice(0, 10)
@@ -269,7 +276,7 @@ export function serializePcReport(
     return compact
   }
 
-  // Last-resort trim of warnings so the report stays strictly <= 1 KB on wire.
+  // Last-resort trim of warnings, reason, and extra component entries while keeping the report valid for relay/pc-report.mjs (<= 1 KB).
   const trimmedWarnings = [...payload.pick.warnings]
   while (trimmedWarnings.length > 0) {
     trimmedWarnings.pop()
@@ -279,8 +286,39 @@ export function serializePcReport(
     }
   }
 
-  return `${JSON.stringify({
+  let trimmed: PcReportPayload = {
     ...payload,
-    pick: { ...payload.pick, reason: payload.pick.reason.slice(0, 120), warnings: [] }
-  })}\n`
+    pick: { ...payload.pick, reason: payload.pick.reason.slice(0, 120).trimEnd() || payload.pick.tier, warnings: [] }
+  }
+  compact = `${JSON.stringify(trimmed)}\n`
+  if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
+    return compact
+  }
+
+  const trimmedComponents = [...trimmed.pick.components]
+  while (trimmedComponents.length > 1) {
+    trimmedComponents.pop()
+    trimmed = { ...trimmed, pick: { ...trimmed.pick, components: [...trimmedComponents] } }
+    compact = `${JSON.stringify(trimmed)}\n`
+    if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
+      return compact
+    }
+  }
+
+  trimmed = {
+    ...trimmed,
+    hardware: {
+      ...trimmed.hardware,
+      nvidia: trimmed.hardware.nvidia
+        ? { ...trimmed.hardware.nvidia, name: trimmed.hardware.nvidia.name.slice(0, 60).trimEnd() || 'NVIDIA GPU' }
+        : null,
+      cpuModel: trimmed.hardware.cpuModel ? trimmed.hardware.cpuModel.slice(0, 60).trimEnd() || null : null
+    },
+    pick: {
+      ...trimmed.pick,
+      components: [trimmedComponents[0]?.slice(0, 60).trimEnd() || trimmed.pick.modelLabel],
+      reason: trimmed.pick.reason.slice(0, 80).trimEnd() || trimmed.pick.tier
+    }
+  }
+  return `${JSON.stringify(trimmed)}\n`
 }

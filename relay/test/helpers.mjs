@@ -148,10 +148,16 @@ export function makeEnv({ webhookUrl } = {}) {
         },
         pick: {
           tier: 'mid-local',
-          modelId: 'hunyuan3d-2mini-pbr',
-          modelLabel: 'Hunyuan3D-2mini',
-          estimatedDownloadGB: 10,
-          reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements',
+          modelId: 'trellis2-gguf-q4',
+          modelLabel: 'trellis.cpp + trellis2-gguf Q4 + MV-Adapter',
+          estimatedDownloadGB: 7.5,
+          components: [
+            'trellis.cpp + trellis2-gguf Q4 (MIT, ungated)',
+            'MV-Adapter SD2.1 (Apache-2.0)',
+            'Portable Blender + blender-skills + CC0 materials',
+            'AutoRemesher (MIT)',
+          ],
+          reason: '8 GB NVIDIA GPU, 32 GB RAM, and 142.5 GB free disk meet mid-local requirements for ungated trellis.cpp Q4 + MV-Adapter',
           warnings: [],
         },
       }

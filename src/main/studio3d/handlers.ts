@@ -21,14 +21,35 @@ interface StoredPcCheckState {
   result: Studio3dPcCheckResult
 }
 
+function isValidRecommendedItem(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return (
+    typeof item.id === 'string' &&
+    item.id.trim() !== '' &&
+    typeof item.name === 'string' &&
+    item.name.trim() !== '' &&
+    typeof item.description === 'string' &&
+    item.description.trim() !== '' &&
+    typeof item.sizeLabel === 'string' &&
+    item.sizeLabel.trim() !== '' &&
+    typeof item.estimatedGB === 'number' &&
+    Number.isFinite(item.estimatedGB) &&
+    item.estimatedGB >= 0
+  )
+}
+
 function isValidPcCheckResult(value: unknown): value is Studio3dPcCheckResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const obj = value as Record<string, unknown>
   if (typeof obj.checkedAt !== 'string' || obj.checkedAt.trim() === '') return false
   if (typeof obj.tier !== 'string' || !ALLOWED_TIERS.has(obj.tier as Studio3dTier)) return false
   if (typeof obj.downloadLabel !== 'string' || obj.downloadLabel.trim() === '') return false
+  if (typeof obj.installSizeLabel !== 'string' || obj.installSizeLabel.trim() === '') return false
   if (typeof obj.estimatedDownloadGB !== 'number' || !Number.isFinite(obj.estimatedDownloadGB)) return false
   if (obj.freeDiskGB !== null && (typeof obj.freeDiskGB !== 'number' || !Number.isFinite(obj.freeDiskGB))) return false
+  if (!Array.isArray(obj.recommendedItems) || obj.recommendedItems.length === 0) return false
+  if (!obj.recommendedItems.every(isValidRecommendedItem)) return false
   if (typeof obj.headline !== 'string' || obj.headline.trim() === '') return false
   if (typeof obj.summary !== 'string' || obj.summary.trim() === '') return false
   if (obj.tip !== null && typeof obj.tip !== 'string') return false

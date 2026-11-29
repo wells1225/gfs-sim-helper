@@ -1,4 +1,4 @@
-import { AlertTriangle, Box, CheckCircle2, LoaderCircle, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Box, CheckCircle2, Download, LoaderCircle, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Studio3dPcCheckResult } from '../../shared/model.ts'
 import { Alert, AlertDescription } from '../components/ui/alert.tsx'
@@ -113,7 +113,7 @@ export function PcCheckCard({ disabled = false }: PcCheckCardProps) {
       )}
 
       {result && (
-        <CardContent className="p-0">
+        <CardContent className="flex flex-col gap-3 p-0">
           <div
             role="status"
             data-testid="studio3d-pc-check-result"
@@ -126,6 +126,38 @@ export function PcCheckCard({ disabled = false }: PcCheckCardProps) {
               {result.tip && <p className="text-xs leading-relaxed text-muted-foreground">{result.tip}</p>}
             </div>
           </div>
+
+          {result.recommendedItems.length > 0 && (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/40 p-3.5">
+              <p className="text-xs font-semibold text-foreground">Included in your recommended add-on</p>
+              <ul
+                data-testid="studio3d-recommended-items"
+                className="flex flex-col divide-y divide-border/70 rounded-lg border border-border/70 bg-card/80"
+              >
+                {result.recommendedItems.map((item) => (
+                  <li key={item.id} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-sm font-medium text-foreground">{item.name}</span>
+                      <span className="text-xs leading-relaxed text-muted-foreground">{item.description}</span>
+                    </div>
+                    <Badge variant="outline" className="mt-0.5 shrink-0 tabular-nums">
+                      {item.sizeLabel}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                <Button type="button" size="sm" disabled aria-describedby="studio3d-install-all-note">
+                  <Download className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                  Install all ({result.installSizeLabel})
+                </Button>
+                <span id="studio3d-install-all-note" className="text-xs text-muted-foreground">
+                  One-click install unlocks in the next update. Everything installs together automatically.
+                </span>
+              </div>
+            </div>
+          )}
         </CardContent>
       )}
     </Card>

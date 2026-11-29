@@ -9,13 +9,21 @@ import {
   vramMBToGB
 } from './model-picker.ts'
 
-const FORBIDDEN_HER_JARGON = /\b(?:VRAM|CUDA|sm_120|Blackwell|MiB|Hunyuan|PyTorch|nvidia-smi|DBPF|FNV|IPC|JSON|SHA-256|traceback)\b/i
+const FORBIDDEN_HER_JARGON =
+  /\b(?:VRAM|CUDA|sm_120|Blackwell|MiB|PyTorch|nvidia-smi|SF3D|GGUF|DBPF|FNV|IPC|JSON|SHA-256|traceback)\b/i
 
 function assertPlainLanguage(rec: ReturnType<typeof pickStudio3dModel>): void {
-  const herText = [rec.headline, rec.summary, rec.tip ?? ''].join(' ')
+  const herText = [
+    rec.headline,
+    rec.summary,
+    rec.tip ?? '',
+    ...rec.recommendedItems.flatMap((i) => [i.name, i.description, i.sizeLabel])
+  ].join(' ')
   expect(herText).not.toMatch(FORBIDDEN_HER_JARGON)
   expect(herText).not.toMatch(/[\u2014\u2013]/)
   expect(herText).not.toMatch(/email|tyler|drive|relay/i)
+  expect(rec.recommendedItems.length).toBeGreaterThan(0)
+  expect(rec.components.length).toBeGreaterThan(0)
 }
 
 function makeHardware(overrides: Partial<Studio3dHardware> = {}): Studio3dHardware {
@@ -60,7 +68,7 @@ describe('studio3d model-picker', () => {
     expect(isDriverAtLeast('bad', 576, 57)).toBe(false)
   })
 
-  it('picks Tier 1 (high-local) for >= 16 GB NVIDIA, >= 24 GB RAM, >= 25 GB free disk, driver OK', () => {
+  it('picks Tier 1 (high-local) ungated trellis.cpp Q8 stack for >= 16 GB NVIDIA, >= 24 GB RAM, >= 25 GB free disk', () => {
     const hw = makeHardware({
       nvidia: evaluateNvidiaGpu({
         name: 'NVIDIA GeForce RTX 5060 Ti',
@@ -73,23 +81,35 @@ describe('studio3d model-picker', () => {
     })
     const rec = pickStudio3dModel(hw)
     expect(rec.tier).toBe('high-local')
-    expect(rec.modelId).toBe('hunyuan3d-2')
-    expect(rec.estimatedDownloadGB).toBe(14)
+    expect(rec.modelId).toBe('trellis2-gguf-q8')
+    expect(rec.estimatedDownloadGB).toBe(11)
+    expect(rec.installSizeLabel).toBe('11 GB')
+    expect(rec.recommendedItems.map((i) => i.id)).toEqual(['trellis2-q8', 'portable-blender', 'auto-remesher'])
+    expect(rec.components.some((c) => c.includes('trellis2-gguf Q8'))).toBe(true)
     expect(rec.warnings).toEqual([])
     expect(rec.tip).toBeNull()
-    expect(rec.summary).toContain('about 14 GB')
+    expect(rec.summary).toContain('about 11 GB')
     expect(rec.summary).toContain('25 GB free')
     assertPlainLanguage(rec)
   })
 
-  it('picks Tier 2 (mid-local) for RTX 5060 8 GB (8151 MiB), 32 GB RAM, >= 20 GB free disk, driver 576.57', () => {
+  it('picks Tier 2 (mid-local) ungated trellis.cpp Q4 + MV-Adapter stack for RTX 5060 8 GB, 32 GB RAM, >= 20 GB disk', () => {
     const rec = pickStudio3dModel(makeHardware({ systemRamGB: 32, freeDiskGB: 20 }))
     expect(rec.tier).toBe('mid-local')
-    expect(rec.modelId).toBe('hunyuan3d-2mini-pbr')
-    expect(rec.estimatedDownloadGB).toBe(10)
+    expect(rec.modelId).toBe('trellis2-gguf-q4')
+    expect(rec.estimatedDownloadGB).toBe(7.5)
+    expect(rec.installSizeLabel).toBe('7.5 GB')
+    expect(rec.recommendedItems.map((i) => i.id)).toEqual([
+      'trellis2-q4',
+      'mv-adapter',
+      'portable-blender',
+      'auto-remesher'
+    ])
+    expect(rec.components.some((c) => c.includes('trellis2-gguf Q4'))).toBe(true)
+    expect(rec.components.some((c) => c.includes('MV-Adapter'))).toBe(true)
     expect(rec.warnings).toEqual([])
     expect(rec.tip).toBeNull()
-    expect(rec.summary).toContain('about 10 GB')
+    expect(rec.summary).toContain('about 7.5 GB')
     assertPlainLanguage(rec)
   })
 
@@ -106,30 +126,40 @@ describe('studio3d model-picker', () => {
     })
     const rec = pickStudio3dModel(hw)
     expect(rec.tier).toBe('mid-local')
+    expect(rec.warningCodes).toEqual(['disk-below-high'])
     expect(rec.warnings.length).toBe(1)
     expect(rec.tip).not.toBeNull()
     assertPlainLanguage(rec)
   })
 
-  it('picks Tier 3 (tight-local) for >= 8 GB NVIDIA with < 24 GB RAM and >= 15 GB free disk', () => {
+  it('picks Tier 3 (tight-local) ungated TripoSR + MV-Adapter stack for >= 8 GB NVIDIA with < 24 GB RAM and >= 15 GB disk', () => {
     const rec = pickStudio3dModel(makeHardware({ systemRamGB: 16, freeDiskGB: 15 }))
     expect(rec.tier).toBe('tight-local')
-    expect(rec.modelId).toBe('hunyuan3d-2mini-shape')
-    expect(rec.estimatedDownloadGB).toBe(7)
+    expect(rec.modelId).toBe('triposr-mvadapter')
+    expect(rec.estimatedDownloadGB).toBe(5.5)
+    expect(rec.installSizeLabel).toBe('5.5 GB')
+    expect(rec.recommendedItems.map((i) => i.id)).toEqual([
+      'triposr',
+      'mv-adapter',
+      'portable-blender',
+      'auto-remesher'
+    ])
+    expect(rec.components.some((c) => c.includes('TripoSR'))).toBe(true)
     expect(rec.warnings.some((w) => w.includes('below 24 GB'))).toBe(true)
-    expect(rec.summary).toContain('about 7 GB')
+    expect(rec.summary).toContain('about 5.5 GB')
     assertPlainLanguage(rec)
   })
 
   it('falls back to tight-local when >= 24 GB RAM has 15-19.9 GB free disk', () => {
     const rec = pickStudio3dModel(makeHardware({ systemRamGB: 32, freeDiskGB: 18.2 }))
     expect(rec.tier).toBe('tight-local')
+    expect(rec.warningCodes).toEqual(['disk-below-mid'])
     expect(rec.warnings.some((w) => w.includes('below 20 GB'))).toBe(true)
     expect(rec.tip).not.toBeNull()
     assertPlainLanguage(rec)
   })
 
-  it('picks Tier 4 (procedural-only) when Blackwell driver is below 576.57', () => {
+  it('picks Tier 4 (procedural-only) Portable Blender + Modular Studio when Blackwell driver is below 576.57', () => {
     const hw = makeHardware({
       nvidia: evaluateNvidiaGpu({
         name: 'NVIDIA GeForce RTX 5060',
@@ -145,8 +175,10 @@ describe('studio3d model-picker', () => {
 
     const rec = pickStudio3dModel(hw)
     expect(rec.tier).toBe('procedural-only')
-    expect(rec.modelId).toBe('procedural-studio')
-    expect(rec.estimatedDownloadGB).toBe(0.15)
+    expect(rec.modelId).toBe('procedural-blender')
+    expect(rec.estimatedDownloadGB).toBe(0.35)
+    expect(rec.installSizeLabel).toBe('350 MB')
+    expect(rec.recommendedItems.map((i) => i.id)).toEqual(['portable-blender-core', 'modular-studio'])
     expect(rec.warnings.some((w) => w.includes('576.57'))).toBe(true)
     expect(rec.tip).toContain('graphics software')
     assertPlainLanguage(rec)
@@ -184,7 +216,8 @@ describe('studio3d model-picker', () => {
 
     const noGpu = pickStudio3dModel(makeHardware({ nvidia: null }))
     expect(noGpu.tier).toBe('procedural-only')
-    expect(noGpu.downloadLabel).toBe('about 150 MB')
+    expect(noGpu.downloadLabel).toBe('about 350 MB')
+    expect(noGpu.installSizeLabel).toBe('350 MB')
     assertPlainLanguage(noGpu)
 
     const lowDisk = pickStudio3dModel(makeHardware({ freeDiskGB: 14.9 }))
