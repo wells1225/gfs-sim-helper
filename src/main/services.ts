@@ -66,6 +66,7 @@ export interface CreateContextInput {
   updater?: Updater | ((seams: { busy: () => boolean }) => Updater)
   // index.ts passes Electron's folder dialog on the app window. Without one, nothing is ever picked.
   pickFolder?: () => Promise<string | null>
+  pickImage?: () => Promise<string | null>
   // index.ts passes shell.openExternal. It only ever gets a url safeWebLink gave back. Without one, nothing opens.
   openExternal?: (url: string) => Promise<void>
   // PR 16: index.ts passes shell.openPath, wrapped to reject on failure. It only ever gets the game's own exe path
@@ -345,10 +346,13 @@ export function createContext(input: CreateContextInput): AppContext {
     send: (message) => sendWithKey(keyStoreDeps, message),
     // PR 14, unit D: becomes findWithKey(keyStoreDeps, message) from ./assist/key-store.ts
     find: async () => ({ status: 'failed', why: 'no-key' }),
-    generate: (message) => generateWithKey(keyStoreDeps, message)
+    generate: (message) => generateWithKey(keyStoreDeps, message),
+    // PR 3D-8: becomes generateVisionWithKey(keyStoreDeps, message) from ./assist/key-store.ts
+    generateVision: async () => ({ status: 'failed', why: 'error' })
   }
 
   const pickFolder = input.pickFolder ?? (async () => null)
+  const pickImage = input.pickImage ?? (async () => null)
   const share: Share = createShare({ gate, safety, paths, clock, newId, host, gameState, redact, pickFolder })
 
   const scan: ScanDeps = {
@@ -375,6 +379,7 @@ export function createContext(input: CreateContextInput): AppContext {
     keyStore,
     share,
     pickFolder,
+    pickImage,
     openWeb: makeOpenWeb(safeWebLink, input.openExternal),
     openGame: makeOpenGame(input.openGame),
     startupRecovery,

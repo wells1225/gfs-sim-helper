@@ -34,6 +34,9 @@ function fakeKeyStore(initial: KeyStatus = 'set', reply: AssistReply = { status:
     },
     async generate() {
       throw new Error('generate is not used in these tests')
+    },
+    async generateVision() {
+      throw new Error('generateVision is not used in these tests')
     }
   }
   return { store, sent, setCalls }

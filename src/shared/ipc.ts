@@ -45,8 +45,18 @@ import type {
   ShareSendResult,
   ShareView,
   StartupRecovery,
+  Studio3dAddonInstallBy,
+  Studio3dAddonResult,
+  Studio3dAddonStatus,
+  Studio3dCreatePreview,
+  Studio3dCreateRequest,
+  Studio3dCreateResult,
+  Studio3dJobCancel,
   Studio3dPcCheckResult,
   Studio3dPcStatus,
+  Studio3dPickedImage,
+  Studio3dPreviewMesh,
+  Studio3dProject,
   Symptom,
   UpdateInstall,
   UpdateState,
@@ -133,6 +143,20 @@ export interface IpcInvoke {
   // 3D Creator PC Checker (Phase 1)
   'studio3d:pc-status': { req: void; res: Studio3dPcStatus }
   'studio3d:pc-check': { req: void; res: Studio3dPcCheckResult }
+  // v0.6.0 3D Creator (PR 3D-2 contract). Every channel answers not-ready while STUDIO3D_READY is false.
+  'studio3d:addon-status': { req: void; res: Studio3dAddonStatus } // PR 3D-5
+  'studio3d:addon-install': { req: { by: Studio3dAddonInstallBy }; res: Studio3dAddonResult } // progress on the 'progress' event
+  'studio3d:addon-cancel': { req: void; res: Studio3dAddonResult }
+  'studio3d:addon-remove': { req: void; res: Studio3dAddonResult } // removes tools only, never her projects
+  'studio3d:projects': { req: void; res: Studio3dProject[] } // PR 3D-4; newest first
+  'studio3d:preview-mesh': { req: { projectId: string; lod?: 0 | 1 | 2 }; res: Studio3dPreviewMesh | null }
+  'studio3d:pick-image': { req: void; res: Studio3dPickedImage } // main's own dialog; never returns the path
+  'studio3d:create-preview': { req: Studio3dCreateRequest; res: Studio3dCreatePreview }
+  'studio3d:create': { req: { previewId: string }; res: Studio3dCreateResult }
+  'studio3d:job-cancel': { req: { jobId: string }; res: Studio3dJobCancel } // jobId: the create preview's id
+  'studio3d:qa-sheet': { req: { jobId: string; round: 1 | 2; png: Uint8Array }; res: Studio3dCreateResult }
+  'studio3d:install': { req: { projectId: string }; res: FixOutcome } // backup first, Undo in History
+  'studio3d:delete-project': { req: { projectId: string }; res: FixOutcome }
 }
 
 export interface IpcEvents {
@@ -207,7 +231,20 @@ export const INVOKE_CHANNELS = [
   'maker:fix-preview',
   'maker:fix',
   'studio3d:pc-status',
-  'studio3d:pc-check'
+  'studio3d:pc-check',
+  'studio3d:addon-status',
+  'studio3d:addon-install',
+  'studio3d:addon-cancel',
+  'studio3d:addon-remove',
+  'studio3d:projects',
+  'studio3d:preview-mesh',
+  'studio3d:pick-image',
+  'studio3d:create-preview',
+  'studio3d:create',
+  'studio3d:job-cancel',
+  'studio3d:qa-sheet',
+  'studio3d:install',
+  'studio3d:delete-project'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

@@ -11,6 +11,7 @@ import type {
   Progress,
   ShareView,
   StartupRecovery,
+  Studio3dAddonStatus,
   Studio3dPcCheckResult,
   UpdateState
 } from '../../shared/model.ts'
@@ -219,6 +220,19 @@ export function sampleStudio3dPcCheck(overrides: Partial<Studio3dPcCheckResult> 
  * saying why updates are off; a start-up recovery that touched nothing; no safety copies yet; Share saves not set up,
  * with empty lists; no save copies; no game update and nothing waiting; no Sims Helper Mods folder and no requests.
  */
+const STUDIO3D_NOT_READY_MESSAGE = 'The 3D tools are not available in this version yet.'
+
+export const STUDIO3D_ADDON_NOT_READY: Studio3dAddonStatus = {
+  ready: false,
+  tier: null,
+  components: [],
+  totalDownloadBytes: 0,
+  freeDiskBytes: null,
+  enoughDisk: false,
+  interrupted: false,
+  busy: false
+}
+
 const DEFAULT_ANSWERS: FakeApiAnswers = {
   'update:get': UPDATES_OFF,
   'update:check': UPDATES_OFF,
@@ -243,7 +257,28 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'maker:fix-preview': null,
   'maker:fix': DEFAULT_BUILD_RESULT,
   'studio3d:pc-status': { lastCheck: null },
-  'studio3d:pc-check': sampleStudio3dPcCheck()
+  'studio3d:pc-check': sampleStudio3dPcCheck(),
+  // v0.6.0 3D Creator: the same not-ready answers main's stubs give while STUDIO3D_READY is false
+  'studio3d:addon-status': STUDIO3D_ADDON_NOT_READY,
+  'studio3d:addon-install': { status: 'refused', why: 'not-ready', message: STUDIO3D_NOT_READY_MESSAGE, addon: STUDIO3D_ADDON_NOT_READY },
+  'studio3d:addon-cancel': { status: 'nothing-running', addon: STUDIO3D_ADDON_NOT_READY },
+  'studio3d:addon-remove': { status: 'refused', why: 'not-ready', message: STUDIO3D_NOT_READY_MESSAGE, addon: STUDIO3D_ADDON_NOT_READY },
+  'studio3d:projects': [],
+  'studio3d:preview-mesh': null,
+  'studio3d:pick-image': { status: 'refused', why: 'not-ready' },
+  'studio3d:create-preview': (req) => ({
+    id: '',
+    projectId: req.projectId ?? '',
+    text: '',
+    sendsToClaude: false,
+    eligibility: { kind: 'not-ready' },
+    estimatedMaxCents: 0
+  }),
+  'studio3d:create': { status: 'not-ready' },
+  'studio3d:job-cancel': { status: 'nothing-running' },
+  'studio3d:qa-sheet': { status: 'not-ready' },
+  'studio3d:install': { status: 'refused', refusal: { why: 'not-started' } },
+  'studio3d:delete-project': { status: 'refused', refusal: { why: 'not-started' } }
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

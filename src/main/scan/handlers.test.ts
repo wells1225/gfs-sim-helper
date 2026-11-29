@@ -110,6 +110,7 @@ async function makeFixtureEnv(): Promise<{
     updater: {} as AppContext['updater'],
     share: {} as AppContext['share'],
     pickFolder: async () => null,
+    pickImage: async () => null,
     openWeb: async () => 'refused',
     openGame: async () => {
       throw new Error('not in this test')

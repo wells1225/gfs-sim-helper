@@ -18,6 +18,7 @@ import type {
   DisabledGroup,
   FiftyDamaged,
   FiftyStopPartWay,
+  FixOutcome,
   FixRefusal,
   GameRunState as ModelGameRunState,
   GameVersionWatch,
@@ -41,10 +42,14 @@ import type {
   ShareRefusal,
   ShareView,
   StartupRecovery,
+  Studio3dManifestComponent,
+  Studio3dPreviewMesh,
+  Studio3dProject,
   UpdateInstall,
   UpdateState,
   WaitingOnMod
 } from '../shared/model.ts'
+import { STUDIO3D_READY } from '../shared/model.ts'
 import { sampleFiftyFifty, sampleJournalEntry, sampleScan, sampleShareView } from '../shared/testing/sample.ts'
 import { appPaths } from './app-paths.ts'
 import { assistHandlers } from './assist/handlers.ts'
@@ -53,7 +58,7 @@ import { fixHandlers } from './fixes/handlers.ts'
 import type { IpcMainInvokeEvent } from 'electron'
 import { CHANGING_CHANNELS, collectHandlers, registerIpc, sanitizeIpcError } from './ipc.ts'
 import type { Host } from './locate/host.ts'
-import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
+import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, MakerVisionMessage, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
 import { makerHandlers } from './maker/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
@@ -72,6 +77,8 @@ import {
   type CreateContextInput
 } from './services.ts'
 import { shareHandlers } from './share/handlers.ts'
+import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
+import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
 import { studio3dHandlers } from './studio3d/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 import { createUpdater } from './update/updater.ts'
@@ -142,7 +149,9 @@ describe('contract', () => {
       patchGuardHandlers(ctx),
       requestsHandlers(ctx),
       makerHandlers(ctx),
-      studio3dHandlers(ctx)
+      studio3dHandlers(ctx),
+      studio3dAddonHandlers(ctx),
+      studio3dCreatorHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -554,7 +563,17 @@ describe('auto-update contract (PR 13)', () => {
         'maker:build',
         'maker:install',
         'maker:fix',
-        'studio3d:pc-check'
+        'studio3d:pc-check',
+        'studio3d:addon-install',
+        'studio3d:addon-cancel',
+        'studio3d:addon-remove',
+        'studio3d:pick-image',
+        'studio3d:create-preview',
+        'studio3d:create',
+        'studio3d:job-cancel',
+        'studio3d:qa-sheet',
+        'studio3d:install',
+        'studio3d:delete-project'
       ])
     })
 
@@ -2108,6 +2127,174 @@ describe('v0.4.0 contract: In-App AI Mod Maker', () => {
       45,
       3,
       project.id
+    ])
+  })
+})
+
+describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
+  const V060_CHANNELS: (keyof IpcInvoke)[] = [
+    'studio3d:addon-status',
+    'studio3d:addon-install',
+    'studio3d:addon-cancel',
+    'studio3d:addon-remove',
+    'studio3d:projects',
+    'studio3d:preview-mesh',
+    'studio3d:pick-image',
+    'studio3d:create-preview',
+    'studio3d:create',
+    'studio3d:job-cancel',
+    'studio3d:qa-sheet',
+    'studio3d:install',
+    'studio3d:delete-project'
+  ]
+
+  function v060Context() {
+    const written: WriteRequest[] = []
+    const picked: string[] = []
+    const ctx = createContext({
+      host: makeFakeHost(),
+      paths: appPaths({ localAppData: '/fake/LocalAppData', appData: '/fake/Roaming', desktopDir: '/fake/Desktop', env: {} }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (text) => Buffer.from(text, 'utf8'),
+        decryptString: (data) => Buffer.from(data).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {},
+      pickImage: async () => {
+        picked.push('asked')
+        return '/fake/picture.png'
+      }
+    })
+    const gate = ctx.gate
+    ctx.gate = {
+      run: (request) => {
+        written.push(request)
+        return gate.run(request)
+      }
+    }
+    return { ctx, written, picked }
+  }
+
+  it('registers every new studio3d:* channel after Phase 1, in order, with its changing flag', () => {
+    expect(INVOKE_CHANNELS.filter((c) => c.startsWith('studio3d:')).slice(2)).toEqual(V060_CHANNELS)
+    const { ctx } = v060Context()
+    expect([...Object.keys(studio3dAddonHandlers(ctx)), ...Object.keys(studio3dCreatorHandlers(ctx))]).toEqual(
+      V060_CHANNELS
+    )
+    expect(V060_CHANNELS.map((c) => CHANGING_CHANNELS[c])).toEqual([
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ])
+  })
+
+  it('keeps the feature off, and every stub answers not-ready without a dialog or a write', async () => {
+    expect(STUDIO3D_READY).toBe(false)
+    const { ctx, written, picked } = v060Context()
+    const addon = studio3dAddonHandlers(ctx)
+    const creator = studio3dCreatorHandlers(ctx)
+    const notReadyAddon = await addon['studio3d:addon-status']()
+    expect(notReadyAddon.ready).toBe(false)
+    expect((await addon['studio3d:addon-install']({ by: 'install-all' })).status).toBe('refused')
+    expect((await addon['studio3d:addon-cancel']()).status).toBe('nothing-running')
+    expect((await addon['studio3d:addon-remove']()).status).toBe('refused')
+    expect(await creator['studio3d:projects']()).toEqual([])
+    expect(await creator['studio3d:preview-mesh']({ projectId: 's3-1' })).toBeNull()
+    expect(await creator['studio3d:pick-image']()).toEqual({ status: 'refused', why: 'not-ready' })
+    const preview = await creator['studio3d:create-preview']({ mode: 'picture', archetype: 'wall-painting' })
+    expect(preview.eligibility).toEqual({ kind: 'not-ready' })
+    expect(await creator['studio3d:create']({ previewId: preview.id })).toEqual({ status: 'not-ready' })
+    expect(await creator['studio3d:job-cancel']({ jobId: 'j' })).toEqual({ status: 'nothing-running' })
+    expect(await creator['studio3d:qa-sheet']({ jobId: 'j', round: 1, png: new Uint8Array(4) })).toEqual({
+      status: 'not-ready'
+    })
+    const refused: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
+    expect(await creator['studio3d:install']({ projectId: 's3-1' })).toEqual(refused)
+    expect(await creator['studio3d:delete-project']({ projectId: 's3-1' })).toEqual(refused)
+    expect(picked).toEqual([])
+    expect(written).toEqual([])
+  })
+
+  it('types the add-on, project and preview mesh shapes, the append op, the addon reason and KeyStore.generateVision', async () => {
+    const append: WriteRequest = {
+      reason: 'addon',
+      folderPath: null,
+      ops: [{ op: 'append', path: '/fake/x.part', data: new Uint8Array(1), at: 0 }]
+    }
+    const mesh: Studio3dPreviewMesh = {
+      projectId: 's3-20261128-120000-ab12',
+      lod: 0,
+      positions: new Float32Array(9),
+      normals: new Float32Array(9),
+      uvs: new Float32Array(6),
+      indices: new Uint32Array([0, 1, 2]),
+      texture: { width: 1, height: 1, rgba: new Uint8Array(4) },
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] }
+    }
+    const project: Studio3dProject = {
+      id: mesh.projectId,
+      createdAt: '2026-11-28T12:00:00.000Z',
+      updatedAt: '2026-11-28T12:00:00.000Z',
+      title: 'Sunset painting',
+      mode: 'picture',
+      archetype: 'wall-painting',
+      status: 'ready',
+      swatchCount: 1,
+      triangles: 12,
+      spentCents: 0,
+      installedFolder: null,
+      installedGroupId: null,
+      lastEntryId: null,
+      lastError: null
+    }
+    const component: Studio3dManifestComponent = {
+      id: 'blender',
+      version: '0.0.0',
+      license: 'GPL-3.0-or-later',
+      files: [
+        {
+          url: 'https://example.invalid/blender.zip',
+          bytes: 1,
+          sha256: '0'.repeat(64),
+          archive: 'zip',
+          unpackTo: 'blender',
+          entries: 1,
+          unpackedBytes: 1,
+          treeSha256: '0'.repeat(64)
+        }
+      ],
+      peakInstallBytes: 2,
+      launcher: 'blender/blender.exe'
+    }
+    const { ctx } = v060Context()
+    const vision: MakerVisionMessage = {
+      model: 'claude-sonnet-4-5',
+      system: 's',
+      maxTokens: 16,
+      messages: [
+        {
+          role: 'user',
+          content: ['Check this', { type: 'image', mediaType: 'image/png', data: new Uint8Array(4), width: 1, height: 1 }]
+        }
+      ]
+    }
+    expect((await ctx.keyStore.generateVision(vision)).status).toBe('failed')
+    expect([append.ops[0]!.op, mesh.indices.length, project.mode, component.files.length]).toEqual([
+      'append',
+      3,
+      'picture',
+      1
     ])
   })
 })

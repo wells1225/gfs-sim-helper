@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
+import { STUDIO3D_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
@@ -18,6 +19,7 @@ import { RecoveryNotice } from './fixes/RecoveryNotice.tsx'
 import { NavProvider, useNav, type Route } from './nav.tsx'
 import { MAKER_READY } from './maker/feature.ts'
 import { ModMakerScreen } from './maker/ModMakerScreen.tsx'
+import { Studio3dScreen } from './studio3d/Studio3dScreen.tsx'
 import { PatchGuardBanner } from './patchguard/PatchGuardBanner.tsx'
 import { PlayButton } from './patchguard/PlayButton.tsx'
 import { PatchDayScreen } from './patchday/PatchDayScreen.tsx'
@@ -93,6 +95,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <AskTylerSetupScreen />
     case 'mod-maker':
       return <ModMakerScreen fixProjectId={route.fixProjectId} fixGroupId={route.fixGroupId} />
+    case 'studio3d':
+      return <Studio3dScreen />
   }
 }
 
@@ -193,6 +197,7 @@ function Shell() {
     ...(SAVE_COPIES_READY ? [{ label: 'Save copies', screen: 'save-copies' as const }] : []),
     ...(SHARE_READY ? [{ label: 'Share saves', screen: 'share' as const }] : []),
     ...(MAKER_READY ? [{ label: 'Make a mod', screen: 'mod-maker' as const }] : []),
+    ...(STUDIO3D_READY ? [{ label: 'Make furniture', screen: 'studio3d' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
     { label: 'About', screen: 'about' }
   ]

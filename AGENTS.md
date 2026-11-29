@@ -45,9 +45,14 @@ herself, so every screen is for a non-technical player.
 - Branch from `main`, one change per PR, title `type(scope): subject`.
 - No `Co-Authored-By` lines in commits and no "Generated with" lines in PR bodies. Tyler is the only author. A
   `commit-msg` hook in this clone strips co-author lines.
-- Who does what in this project: Neon and Opus each build about half the PRs, and each reviews the other's PRs. Fable
-  does the last check. Fable writes the write gate and the AI key store. Whoever finds an
-  issue fixes it, with a failing test first. Sol does one quick, light review of a finished stage. Astra is not used
-  here.
-- PRs 15 to 17 (Tyler, 2026-11-26): Opus through OpenCode and Neon build and review each other's PRs, gate zones
-  included. No Fable, no Claude-app Opus.
+- Who does what in this project (Tyler, 2026-11-28; replaces the earlier per-PR role lines):
+  - Neon (`antigravity` / `gemini-4-neon`) and Opus (`claude-opus-5-5`) build, fix, cross-review and merge. Each
+    reviews the other's PRs. Whoever finds an issue fixes it, with a failing test first.
+  - Fable (`claude-fable-5-2`) has only three jobs: the extremely sensitive lines (allow/deny verdicts in the write
+    gate and other guards, identity checks, and code that handles keys, tokens or secrets), planning, and advising.
+    Fable never reviews, never does a final check, never merges, and never writes ordinary code.
+  - Astra (`codex` / `gpt-6.2-astra`) does the deep read-only check before a PR is called ready to merge, and nothing
+    else. If Astra is unavailable (for example no Codex quota), skip that step and say so; no other model stands in.
+    What Astra finds is fixed by Opus or Neon, except inside Fable's lines, which Fable fixes.
+  - Grok does X research and very mundane edits only (renames, boilerplate). No sensitive code, reviews or merges.
+  - Code built by Neon or Grok gets an Opus review before it is merged.
