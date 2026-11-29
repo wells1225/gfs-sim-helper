@@ -121,8 +121,18 @@ export function parseVramAnswer(stdout: string): VramReport {
   return { status: 'ok', adapters }
 }
 
-/** The most free video memory on any one GPU, or null when the reading is unknown. */
+/** PCI vendor id of NVIDIA. Every GPU tool the app runs (trellis.cpp, TripoSR) is CUDA-only. */
+export const NVIDIA_VENDOR_ID = 0x10de
+
+/**
+ * The most free video memory on any one GPU the jobs can use, or null when the reading is unknown.
+ * When an NVIDIA GPU is present only NVIDIA GPUs count: an AMD or Intel iGPU reports its shared system-RAM budget as
+ * local memory (16.42 GB on Tylers_PC, above the RTX 5070 Ti's 15.97 GB), and CUDA can't use it anyway.
+ * The result is never above the plain per-adapter maximum, so this only ever makes the admit gate stricter.
+ */
 export function mostFreeVram(report: VramReport): number | null {
   if (report.status !== 'ok') return null
-  return Math.max(...report.adapters.map((adapter) => adapter.freeBytes))
+  const nvidia = report.adapters.filter((adapter) => adapter.vendorId === NVIDIA_VENDOR_ID)
+  const usable = nvidia.length > 0 ? nvidia : report.adapters
+  return Math.max(...usable.map((adapter) => adapter.freeBytes))
 }
