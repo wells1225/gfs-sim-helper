@@ -212,3 +212,10 @@ write gate and both gate tests, and `AGENTS.md`.
 - the `'addon'` reason: `main/studio3d/addon/download.ts`, `main/studio3d/addon/unpack.ts`,
   `main/studio3d/addon/state.ts`, `main/studio3d/run/outbox.ts`
 - `fetch`: `main/assist/key-store.ts`, `main/studio3d/addon/download.ts` (K3: `trellis.cpp` ships `trellis-cli.exe`, so no loopback client is needed)
+
+The lint is strict about words, comments included:
+
+- `launch.ts` may call only `spawn` or `execFile(LAUNCHER_PATH, [args], { plain options })`, with
+  `LAUNCHER_PATH = join(process.resourcesPath, …, 'sandbox-run.exe')`, and the word `shell` appears nowhere in it.
+- A quoted `'addon'` or the word `fetch` anywhere else under `src/` fails the lint, even in a comment.
+- An `'addon'` copy has both ends in the add-on folder, so `outbox.ts` reads its inputs elsewhere and uses `write`.
