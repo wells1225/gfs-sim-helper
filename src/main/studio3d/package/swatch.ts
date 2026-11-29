@@ -452,6 +452,10 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     })
 
     // 4. Per color: an OBJD + COBJ pair on the same instance, all in one catalog group so the game shows chips.
+    // Measured read-only on the game's COBJs (Tyler's PC, 2026-11-29): each COBJ shares its OBJD's instance; the colors
+    // of one object share one catalogGroup in 1,667 of 1,707 groups, a value of its own (never zero, never an OBJD,
+    // COBJ or MODL instance); they usually share the name; each carries 0-3 chips; and where sort priorities differ,
+    // 0..n-1 is the most common pattern (most objects leave them all at 65535).
     const catalogGroup = studio3dInstance(makeStudio3dSeed(projectId, 'catalog-group'))
     const objInstances: bigint[] = []
     for (const { sw, variantName } of variants) {
