@@ -82,7 +82,7 @@ describe('encodeLiteResource + decodeLite', () => {
   })
 
   it('round-trips every field through the independent decoder', () => {
-    const lights = [LIGHT, { ...LIGHT, type: 7, position: [0, 1.5, 0] as const, flags: 1 }]
+    const lights: LiteLight[] = [LIGHT, { ...LIGHT, type: 7, position: [0, 1.5, 0], flags: 1 }]
     const decoded = decodeLite(encodeLiteResource({ key: KEY, rcolVersion: 3, version: LITE_VERSION, lights }), KEY)
     expect(decoded.version).toBe(8)
     expect(decoded.recordCount).toBe(0)
