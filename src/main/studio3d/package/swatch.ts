@@ -243,8 +243,10 @@ function validateSwatchInput(input: CompileObjectInput, options: CompileSwatchOp
   return issues
 }
 
-interface SwatchMaterial {
+/** One color's material in a multi-color MLOD. */
+export interface SwatchMaterial {
   materialNameHash: number
+  /** fnv32 of the color's OBJD MaterialVariant. */
   variantHash: number
   diffuseKey: TGIKey
   normalKey?: TGIKey
@@ -255,9 +257,9 @@ interface SwatchMaterial {
  * One MLOD resource whose mesh points at an MTST holding one MATD per color, laid out the way the game's own object
  * MLODs are: [MLOD, VRTF, VBUF, IBUF, MTST, MATD 0..k-1]. Chunk 0's refs read the same under both rules (§5.2). The
  * MTST's refs use the s4pi reading (chunk N), which every MTST in the game's packages follows, and its default ref is
- * 0, as in every one of them.
+ * 0, as in every one of them. The Theme Pack object compiler (themepack/objects/compile.ts) uses it too.
  */
-function encodeSwatchMlod(input: {
+export function encodeSwatchMlod(input: {
   mlodKey: TGIKey
   meshNameHash: number
   mtstNameHash: number

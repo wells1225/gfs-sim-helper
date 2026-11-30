@@ -60,11 +60,19 @@ const UNTRUSTED_NOTE =
 // ── Which tunings can be built today
 
 /**
+ * The object tuning classes a pack may use: the classes of the 9 measured donors' own object tunings. Every other
+ * measured object class (Door, Sim, SwimmingPool, Terrain and so on) is a game system no pack object should become.
+ */
+export const BUILDABLE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['GameObject', 'Rug'])
+
+/**
  * Whether the planner may ask for a tuning of this type and class: the compiler can always give it its SimData, or
- * it does not need any. Read from the measured schemas each time, so it opens up when they do.
+ * it does not need any. Read from the measured schemas each time, so it opens up when they do. Object tunings are
+ * also held to BUILDABLE_OBJECT_CLASSES.
  */
 export function isBuildableTuning(tuningType: ThemePackTuningType, tuningClass: string): boolean {
   if (!isThemePackTuningType(tuningType) || typeof tuningClass !== 'string' || !THEMEPACK_CLASS_PATTERN.test(tuningClass)) return false
+  if (tuningType === 'object' && !BUILDABLE_OBJECT_CLASSES.has(tuningClass)) return false
   const schema = getThemePackSimDataSchema(tuningType, tuningClass)
   return schema.status === 'encodable' || schema.rule !== 'required'
 }
@@ -300,7 +308,7 @@ export function parseOutlineResponse(rawText: unknown, packId: string): OutlineP
       add('tuning-class', at, 'tuningClass is not a class name')
       ok = false
     } else if (isThemePackTuningType(tuningType) && !isBuildableTuning(tuningType, tuningClass)) {
-      add('tuning-unbuildable', at, `a ${tuningType} tuning of class ${tuningClass} needs SimData the app cannot make yet`)
+      add('tuning-unbuildable', at, `the app cannot build a ${tuningType} tuning of class ${tuningClass} yet`)
       ok = false
     }
     if (!isThemePackTuningName(name)) {

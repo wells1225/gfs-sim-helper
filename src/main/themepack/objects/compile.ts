@@ -22,7 +22,7 @@ import { encodeDstImage, packNormalMapRgba } from '../../studio3d/package/bc.ts'
 import { encodeCobj } from '../../studio3d/package/cobj.ts'
 import { encodeObjd } from '../../studio3d/package/objd.ts'
 import { computeMeshBounds, encodeMlodResource, encodeModlResource } from '../../studio3d/package/rcol.ts'
-import { MULTI_SWATCH_LIVE_CHECKED } from '../../studio3d/package/swatch.ts'
+import { encodeSwatchMlod, MULTI_SWATCH_LIVE_CHECKED, type SwatchMaterial } from '../../studio3d/package/swatch.ts'
 import type {
   BoundingBox3D,
   DonorProfile,
@@ -43,7 +43,6 @@ import {
   packObjectSeed,
   packStringKey
 } from './seeds.ts'
-import { encodeSwatchMlod, type SwatchMaterial } from './swatch-mlod.ts'
 
 const U64_MAX = 0xffffffffffffffffn
 
@@ -254,7 +253,7 @@ export function compilePackObject(input: PackObjectInput): PackObjectResult {
     }
 
     // 2. Shared geometry: one MLOD per LOD and one MODL. One color points its mesh straight at its MATD, as Studio 3D
-    // does for one color; several colors go through an MTST, as swatch.ts does.
+    // does for one color; several colors go through an MTST, with swatch.ts's own encoder.
     const sortedLods = [...input.lods].sort((a, b) => a.lod - b.lod)
     const bounds = computeMeshBounds(sortedLods[0]!.positions)
     const modlSeed = seed('modl')
