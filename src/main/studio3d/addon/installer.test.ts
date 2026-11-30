@@ -13,6 +13,7 @@ import type { Get } from './download.ts'
 import type { PcAddonOutcome } from '../pc-check.ts'
 import { studio3dAddonHandlers } from './handlers.ts'
 import { createAddonInstaller, MESSAGES, type InstallerDeps } from './installer.ts'
+import { SMOKE_FAILED_DETAIL, type SmokeTestReport } from './smoke-test.ts'
 import { ADDON_MANIFEST, type AddonManifest, type AddonManifestComponent, type AddonManifestFile } from './manifest.ts'
 import { addonPaths, MARKER_NAME, type AddonPaths } from './state.ts'
 import { treeSha256 } from './verify.ts'
@@ -598,6 +599,127 @@ describe('add-on installer: review round 1', () => {
   })
 })
 
+describe('add-on installer: the post-install smoke test', () => {
+  function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => (resolve = r))
+    return { promise, resolve }
+  }
+
+  it('runs once after a finished install, with installed.json written and the cut-off marker gone', async () => {
+    const w = await world('tight-local')
+    const seen: { installed: string[]; marker: boolean }[] = []
+    const { installer: it_ } = installer(w, {
+      smokeTest: async () => {
+        seen.push({ installed: Object.keys(await installed(w)), marker: await exists(join(w.paths.addonDir, MARKER_NAME)) })
+        return { result: 'passed', failed: [] }
+      }
+    })
+    const answer = await it_.installAndCheck('install-all')
+    expect(answer.result.status).toBe('done')
+    expect(answer.smokeTest).toBe('passed')
+    expect(seen).toEqual([{ installed: ['blender', 'autoremesher'], marker: false }])
+    expect(answer.result.addon.components.every((c) => c.detail === null || /later update/.test(c.detail))).toBe(true)
+  })
+
+  it('is not-run without a smoke test, and install() still answers as before', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w)
+    expect(await it_.installAndCheck('install-all')).toMatchObject({ result: { status: 'done' }, smokeTest: 'not-run' })
+    expect((await installer(await world('tight-local')).installer.install('install-all')).status).toBe('done')
+  })
+
+  it('never runs after an install that did not finish', async () => {
+    const w = await world('tight-local')
+    let calls = 0
+    const smokeTest = async (): Promise<SmokeTestReport> => {
+      calls += 1
+      return { result: 'passed', failed: [] }
+    }
+    const low = installer(w, { freeDiskBytes: async () => 1, smokeTest }).installer
+    expect(await low.installAndCheck('install-all')).toMatchObject({ result: { status: 'refused', why: 'low-disk' }, smokeTest: 'not-run' })
+    const offline = installer(await world('tight-local'), {
+      get: async () => {
+        throw new TypeError('network down')
+      },
+      smokeTest
+    }).installer
+    const answer = await offline.installAndCheck('install-all')
+    expect(answer.result.status).toBe('refused')
+    expect(answer.smokeTest).toBe('not-run')
+    expect(calls).toBe(0)
+  })
+
+  it('a failed probe keeps the tool installed and tells her what to do under it', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w, { smokeTest: async () => ({ result: 'failed', failed: ['blender'] }) })
+    const answer = await it_.installAndCheck('install-all')
+    expect(answer.smokeTest).toBe('failed')
+    expect(answer.result.status).toBe('done')
+    const blender = answer.result.addon.components.find((c) => c.id === 'blender')
+    expect(blender).toMatchObject({ state: 'installed', detail: SMOKE_FAILED_DETAIL })
+    expect(answer.result.addon.components.find((c) => c.id === 'autoremesher')?.detail).toBeNull()
+    expect(SMOKE_FAILED_DETAIL).toMatch(/Remove 3D Add-on/)
+    expect(SMOKE_FAILED_DETAIL).toMatch(/Install all/)
+    expect(SMOKE_FAILED_DETAIL).not.toMatch(/exit|code|sandbox|binary|\.exe/i)
+    // Remove takes the message away with the tool.
+    await it_.remove()
+    expect((await it_.status()).components.find((c) => c.id === 'blender')?.detail).toBeNull()
+  })
+
+  it('a later passing check clears the message', async () => {
+    const w = await world('tight-local')
+    let next: SmokeTestReport = { result: 'failed', failed: ['blender'] }
+    const { installer: it_ } = installer(w, { smokeTest: async () => next })
+    await it_.installAndCheck('install-all')
+    next = { result: 'passed', failed: [] }
+    const again = await it_.installAndCheck('install-all')
+    expect(again.smokeTest).toBe('passed')
+    expect(again.result.addon.components.find((c) => c.id === 'blender')?.detail).toBeNull()
+  })
+
+  it('a smoke test that throws is not-run and never changes the install answer', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w, {
+      smokeTest: async () => {
+        throw new Error('boom')
+      }
+    })
+    expect(await it_.installAndCheck('install-all')).toMatchObject({ result: { status: 'done' }, smokeTest: 'not-run' })
+  })
+
+  it('a smoke test that answers something unknown is not-run', async () => {
+    const w = await world('tight-local')
+    const { installer: it_ } = installer(w, { smokeTest: async () => ({ result: 'bogus' as never, failed: [] }) })
+    expect((await it_.installAndCheck('install-all')).smokeTest).toBe('not-run')
+  })
+
+  it('holds busy while it runs, so Remove and a second install wait, and Cancel stops it', async () => {
+    const w = await world('tight-local')
+    const started = deferred<AbortSignal>()
+    const { installer: it_ } = installer(w, {
+      smokeTest: (signal) =>
+        new Promise<SmokeTestReport>((resolve) => {
+          started.resolve(signal)
+          signal.addEventListener('abort', () => resolve({ result: 'not-run', failed: [] }), { once: true })
+        })
+    })
+    const running = it_.installAndCheck('install-all')
+    const signal = await started.promise
+    expect((await it_.status()).busy).toBe(true)
+    expect(await it_.remove()).toMatchObject({ status: 'refused', why: 'busy' })
+    expect(await it_.install('install-all')).toMatchObject({ status: 'refused', why: 'busy' })
+    expect(signal.aborted).toBe(false)
+    const cancelled = await it_.cancel()
+    expect(signal.aborted).toBe(true)
+    // The tools were already installed when the check began; a Cancel of the check leaves them installed.
+    expect(cancelled.status).toBe('done')
+    expect(await running).toMatchObject({ result: { status: 'done' }, smokeTest: 'not-run' })
+    expect(Object.keys(await installed(w))).toEqual(['blender', 'autoremesher'])
+    expect((await it_.status()).busy).toBe(false)
+  })
+})
+
 describe('add-on handlers', () => {
   function context(w: World, held: string[]): AppContext {
     return {
@@ -672,6 +794,40 @@ describe('add-on handlers', () => {
     })
     expect(await refused['studio3d:addon-install']({ by: 'update' })).toMatchObject({ status: 'refused', why: 'low-disk' })
     expect(sent.at(-1)).toMatchObject({ by: 'update', result: 'failed', reason: 'low-disk', smokeTest: 'not-run' })
+  })
+
+  it('sends the smoke test result with a finished install', async () => {
+    const sent: PcAddonOutcome[] = []
+    const handlers = studio3dAddonHandlers(context(await world('tight-local'), []), {
+      enabled: true,
+      deps: {
+        get: site().get,
+        freeDiskBytes: async () => 100e9,
+        manifest: manifest(),
+        smokeTest: async () => ({ result: 'failed', failed: ['blender'] })
+      },
+      reportOutcome: async (outcome) => {
+        sent.push(outcome)
+      }
+    })
+    const answer = await handlers['studio3d:addon-install']({ by: 'install-all' })
+    expect(answer.status).toBe('done')
+    expect(answer.addon.components.find((c) => c.id === 'blender')?.detail).toBe(SMOKE_FAILED_DETAIL)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ result: 'installed', reason: 'none', smokeTest: 'failed' })
+  })
+
+  it('with no 3D sandbox on this PC, the default smoke test is not-run', async () => {
+    const sent: PcAddonOutcome[] = []
+    const handlers = studio3dAddonHandlers(context(await world('tight-local'), []), {
+      enabled: true,
+      deps: { get: site().get, freeDiskBytes: async () => 100e9, manifest: manifest() },
+      reportOutcome: async (outcome) => {
+        sent.push(outcome)
+      }
+    })
+    expect((await handlers['studio3d:addon-install']({ by: 'install-all' })).status).toBe('done')
+    expect(sent[0]?.smokeTest).toBe('not-run')
   })
 
   it('a report that fails or throws never changes the install answer', async () => {

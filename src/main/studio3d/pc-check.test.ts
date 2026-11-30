@@ -420,6 +420,27 @@ describe('studio3d install outcome in the PC report', () => {
     expect(addonOutcomeFrom('install-all', { status: 'refused', why: 'busy', message: 'busy', addon: addonStatus(comps) }, AT)).toBeNull()
   })
 
+  it('carries a real smoke test result only for an install that finished', () => {
+    const comps = [component('blender', 'installed')]
+    const done: Studio3dAddonResult = { status: 'done', addon: addonStatus(comps) }
+    expect(addonOutcomeFrom('install-all', done, AT, 'passed')?.smokeTest).toBe('passed')
+    expect(addonOutcomeFrom('install-all', done, AT, 'failed')?.smokeTest).toBe('failed')
+    expect(addonOutcomeFrom('install-all', done, AT, 'not-run')?.smokeTest).toBe('not-run')
+    expect(addonOutcomeFrom('install-all', done, AT)?.smokeTest).toBe('not-run')
+    // An install that did not finish never says a smoke test ran, whatever the caller passes.
+    const unfinished: Studio3dAddonResult[] = [
+      { status: 'cancelled', addon: addonStatus(comps) },
+      { status: 'nothing-running', addon: addonStatus(comps) },
+      { status: 'refused', why: 'offline', message: 'm', addon: addonStatus(comps) }
+    ]
+    for (const result of unfinished) {
+      expect(addonOutcomeFrom('install-all', result, AT, 'passed')?.smokeTest).toBe('not-run')
+      expect(addonOutcomeFrom('install-all', result, AT, 'failed')?.smokeTest).toBe('not-run')
+    }
+    // An unknown value is never passed on.
+    expect(addonOutcomeFrom('install-all', done, AT, 'bogus' as never)).toBeNull()
+  })
+
   it('every component id and state the app knows passes relay/pc-report.mjs', async () => {
     const env = await makeTempEnv({})
     const evaluation = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, env.probeDeps)
@@ -559,11 +580,27 @@ describe('studio3d install outcome in the PC report', () => {
     await reportAddonOutcome(env.ctx, failed, env.probeDeps)
     expect(await readdir(reportsDir)).toHaveLength(3)
 
-    // New hardware with the same outcome is sent too.
+    // The same install with a new smoke test result is sent again, and its key replaces the old one.
+    const smokePassed = { ...failed, result: 'installed' as const, reason: 'none' as const, smokeTest: 'passed' as const }
+    env.setTime('2026-11-28T19:33:20.000Z')
+    await reportAddonOutcome(env.ctx, smokePassed, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(4)
+    const keyAfterPass = JSON.parse(await readFile(stateFile, 'utf8')).reportedAddonOutcome as string
+    expect(keyAfterPass.endsWith('|installed|none|passed')).toBe(true)
+    env.setTime('2026-11-28T19:33:30.000Z')
+    await reportAddonOutcome(env.ctx, smokePassed, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(4)
+    env.setTime('2026-11-28T19:33:40.000Z')
+    await reportAddonOutcome(env.ctx, { ...smokePassed, smokeTest: 'failed' }, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(5)
+    expect(JSON.parse(await readFile(stateFile, 'utf8')).reportedAddonOutcome.endsWith('|installed|none|failed')).toBe(true)
+    await reportAddonOutcome(env.ctx, failed, env.probeDeps)
+
+
     env.setGpu({ name: 'NVIDIA GeForce RTX 5060', vramMB: 8151, driverVersion: '576.80', computeCap: '12.0' })
     env.setTime('2026-11-28T19:34:00.000Z')
     await reportAddonOutcome(env.ctx, failed, env.probeDeps)
-    expect(await readdir(reportsDir)).toHaveLength(4)
+    expect(await readdir(reportsDir)).toHaveLength(7)
   })
 
   it('never throws, and writes nothing to an unconnected Drive folder', async () => {

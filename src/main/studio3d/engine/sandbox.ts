@@ -33,7 +33,20 @@ async function isPlainFile(path: string): Promise<boolean> {
   }
 }
 
+// One sandbox (and so one job manager) per app context: Describe, Photo to 3D and the add-on's post-install smoke
+// test all share it, so only one sandboxed job ever runs at a time.
+const sandboxes = new WeakMap<AppContext, DescribeSandbox>()
+
 export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
+  let sandbox = sandboxes.get(ctx)
+  if (sandbox === undefined) {
+    sandbox = makeDescribeSandbox(ctx)
+    sandboxes.set(ctx, sandbox)
+  }
+  return sandbox
+}
+
+function makeDescribeSandbox(ctx: AppContext): DescribeSandbox {
   const paths = studio3dPaths(ctx.paths)
   let jobs: JobManager | null = null
 
