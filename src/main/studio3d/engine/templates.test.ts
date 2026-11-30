@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DESCRIBE_ARCHETYPES, DESCRIBE_DONORS } from './templates.ts'
+import { DESCRIBE_ARCHETYPES, DESCRIBE_DONORS, DESCRIBE_TEMPLATES, describeDonorProfile } from './templates.ts'
 
 describe('Describe it donors', () => {
   it('holds the measured base-game object for every kind, from game 1.128.90.1030, no longer a placeholder', () => {
@@ -46,5 +46,27 @@ describe('Describe it donors', () => {
       envelopeModl: { min: [-0.389, 0, -0.372], max: [0.372, 1.319, 0.372] },
       cobj: { placementFlagsLow: 0x800, slotTypeSet: 0n, slotDecoSize: 0 }
     })
+  })
+})
+
+describe('Describe it size limits', () => {
+  it('keep everything Claude builds, centred on the origin, inside the donor the compiler checks at install', () => {
+    for (const archetype of DESCRIBE_ARCHETYPES) {
+      const { anchors } = DESCRIBE_TEMPLATES[archetype]
+      const { envelope } = describeDonorProfile(archetype) // Y-up: x width, y height, z depth
+      expect(anchors.widthAtMost / 2, archetype).toBeLessThanOrEqual(Math.min(-envelope.min[0], envelope.max[0]))
+      expect(anchors.depthAtMost / 2, archetype).toBeLessThanOrEqual(Math.min(-envelope.min[2], envelope.max[2]))
+      expect(anchors.heightAtMost, archetype).toBeLessThanOrEqual(envelope.max[1])
+      expect(anchors.heightAtLeast, archetype).toBeLessThan(anchors.heightAtMost)
+      expect(anchors.baseRadiusAtMost, archetype).toBeLessThanOrEqual(Math.min(anchors.widthAtMost, anchors.depthAtMost) / 2)
+      if (anchors.potHeight !== null) expect(anchors.potHeight.to, archetype).toBeLessThan(anchors.heightAtMost)
+    }
+  })
+
+  it('pins the limits she gets since v0.6.1', () => {
+    const limits = Object.fromEntries(
+      DESCRIBE_ARCHETYPES.map((a) => [a, [DESCRIBE_TEMPLATES[a].anchors.widthAtMost, DESCRIBE_TEMPLATES[a].anchors.depthAtMost, DESCRIBE_TEMPLATES[a].anchors.heightAtMost]])
+    )
+    expect(limits).toEqual({ 'tabletop-decor': [0.482, 0.391, 0.392], 'table-plant': [0.342, 0.342, 0.41], 'floor-plant': [0.67, 0.67, 1.187] })
   })
 })

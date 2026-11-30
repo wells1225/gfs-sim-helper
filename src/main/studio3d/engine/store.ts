@@ -11,7 +11,7 @@ import { oneAtATime } from '../../safety/lock.ts'
 import { parseGlb, type ParsedGlbMesh } from '../package/glb.ts'
 import { decodePng } from '../package/png.ts'
 import type { RgbaImage } from '../package/types.ts'
-import { sha256Hex, STUDIO3D_PROJECT_ID } from '../projects/store.ts'
+import { readInstalled, sha256Hex, STUDIO3D_PROJECT_ID, type InstalledCopy } from '../projects/store.ts'
 import { isDescribeArchetype, type DescribeArchetype } from './templates.ts'
 
 const FORMAT = 1
@@ -40,6 +40,13 @@ export interface StoredDescribeProject {
   version: number
   files: { lod0: StoredFile; lod1: StoredFile; lod2: StoredFile; diffuse: StoredFile }
   qa: { rounds: number; looksRight: boolean | null }
+  /** Where its package is in her Mods folder, from the last install (v0.6.1; null before). */
+  installed: InstalledCopy | null
+  /**
+   * True when Blender fitted this build to the donor's own bounds (v0.6.1). Builds from v0.6.0 were fitted to a
+   * larger envelope, so they read false and are checked against the donor before she is offered to add them.
+   */
+  sizedForGame: boolean
 }
 
 export interface BuiltFiles {
@@ -129,6 +136,10 @@ export function parseStoredDescribe(raw: string, id: string): StoredDescribeProj
   const qa = parsed.qa
   if (!isPlainObject(qa) || !isCount(qa.rounds) || qa.rounds > 2) return null
   if (qa.looksRight !== null && typeof qa.looksRight !== 'boolean') return null
+  // Both are missing from a v0.6.0 file: never installed, and built before sizes followed the donor.
+  const installed = parsed.installed === undefined ? null : readInstalled(parsed.installed)
+  if (installed === undefined) return null
+  if (parsed.sizedForGame !== undefined && typeof parsed.sizedForGame !== 'boolean') return null
   return {
     project,
     archetype: project.archetype as DescribeArchetype,
@@ -136,7 +147,9 @@ export function parseStoredDescribe(raw: string, id: string): StoredDescribeProj
     script: parsed.script,
     version: parsed.version,
     files: { lod0, lod1, lod2, diffuse },
-    qa: { rounds: qa.rounds, looksRight: qa.looksRight as boolean | null }
+    qa: { rounds: qa.rounds, looksRight: qa.looksRight as boolean | null },
+    installed,
+    sizedForGame: parsed.sizedForGame === true
   }
 }
 

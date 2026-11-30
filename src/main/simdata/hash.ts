@@ -64,7 +64,9 @@ export const SIMDATA_TUNING_TYPES = [
   'holiday_tradition',
   'situation_job',
   'venue',
-  'club_seed'
+  'club_seed',
+  'developmental_milestone',
+  'action'
 ] as const
 
 export type SimDataTuningType = (typeof SIMDATA_TUNING_TYPES)[number]

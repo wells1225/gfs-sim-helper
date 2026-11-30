@@ -30,7 +30,9 @@ import { BPY_GUARD_MODULE } from './bpy/guard.ts'
 import { judgeBpyScript } from './bpy/verdict.ts'
 import { createDescribeEngine, type DescribeEngineDeps } from './engine/describe.ts'
 import { createDescribeSandbox, type DescribeSandbox } from './engine/sandbox.ts'
-import { createDescribeStore, type StoredDescribeProject } from './engine/store.ts'
+import { describeInstallNote, describeInstallSource } from './engine/install.ts'
+import { createDescribeStore } from './engine/store.ts'
+import { describeDonorProfile } from './engine/templates.ts'
 import { decodePng, encodePng } from './package/index.ts'
 import { planSwatches, swatchPreviewTexture } from './package/swatch.ts'
 import { createMadeCreator, keepColors, type MadeCreatorOptions } from './modular/creator.ts'
@@ -133,14 +135,10 @@ export interface Studio3dCreatorOptions {
   enabled?: boolean // defaults to STUDIO3D_READY; tests turn it off
   donorFor?: DonorFor // defaults to the shipped templates' donors
   /** Describe it (PR 3D-8): tests swap the sandbox, the pipeline and the wait; the verdict and guard stay real. */
-  describe?: Partial<Pick<DescribeEngineDeps, 'sandboxState' | 'runPipeline' | 'cancelPipeline' | 'qaWaitMs'>>
+  describe?: Partial<Pick<DescribeEngineDeps, 'sandboxState' | 'runPipeline' | 'cancelPipeline' | 'qaWaitMs' | 'donorFor'>>
   /** Photo to 3D and the Modular builder (PR 3D-13): tests swap Photo to 3D's steps; the kit and checks stay real. */
   made?: MadeCreatorOptions
 }
-
-/** What she reads on a Describe it creation: Describe it has no install path yet (PR 3D-10 / Tyler). */
-export const DESCRIBE_NOT_INSTALLABLE_YET =
-  'Things made from your words can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
 
 export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreatorOptions = {}): Handlers<Studio3dCreatorChannel> {
   const enabled = options.enabled ?? STUDIO3D_READY
@@ -156,6 +154,8 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   // Photo to 3D shares this one sandbox, so one job manager runs every job (made on first use in tests).
   const sharedSandbox = (): DescribeSandbox => (sandbox ??= createDescribeSandbox(ctx))
   const made = createMadeCreator(ctx, sharedSandbox, options.made)
+  const describeDonorFor = options.describe?.donorFor ?? describeDonorProfile
+  const describeSource = describeInstallSource(describeStore, describeDonorFor)
   const describe = createDescribeEngine({
     ctx,
     store: describeStore,
@@ -164,19 +164,10 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     sandboxState: options.describe?.sandboxState ?? (() => sandbox!.state()),
     runPipeline: options.describe?.runPipeline ?? ((request) => sandbox!.run(request)),
     cancelPipeline: options.describe?.cancelPipeline ?? (() => sandbox?.cancel() ?? false),
+    donorFor: describeDonorFor,
     ...(options.describe?.qaWaitMs === undefined ? {} : { qaWaitMs: options.describe.qaWaitMs })
   })
 
-  const presentDescribe = (stored: StoredDescribeProject): Studio3dProject => {
-    const project = {
-      ...stored.project,
-      swatches: stored.project.swatches.map((s) => ({ ...s }))
-    }
-    // A creation whose checks were cut off (the app closed) is kept as it is: built and ready.
-    if (project.status === 'building' && !describe.isActive(project.id)) project.status = 'ready'
-    project.lastError = DESCRIBE_NOT_INSTALLABLE_YET
-    return project
-  }
   const pendingColors = new Map<string, { at: number; projectId: string; swatches: unknown }>() // PR 3D-9
 
   /** Saves her color list on a creation in either store; the original's chip stays as it is. */
@@ -229,10 +220,16 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       await ctx.startupRecovery()
       const stored = await store.list()
       const madeList = await made.store.list()
-      const out: Studio3dProject[] = (await describeStore.list()).map(presentDescribe)
-      if (stored.length === 0 && madeList.length === 0 && out.length === 0) return []
-      const installable = stored.length + madeList.length > 0
-      const [journal, sims] = installable ? await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)]) : [null, null]
+      const described = await describeStore.list()
+      if (stored.length === 0 && madeList.length === 0 && described.length === 0) return []
+      const [journal, sims] = await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
+      const out: Studio3dProject[] = []
+      for (const item of described) {
+        const project = await present(item, await describeInstallNote(describeStore, item, describeDonorFor), sims, journal)
+        // A creation whose checks were cut off (the app closed) is kept as it is: built and ready.
+        if (project.status === 'building' && !describe.isActive(project.id)) project.status = 'ready'
+        out.push(project)
+      }
       for (const item of stored) out.push(await present(item, installNote(item.archetype), sims, journal))
       for (const item of madeList) {
         const project = await present(item, made.installNote(item), sims, journal)
@@ -500,9 +497,10 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:install'(req) {
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
-      // Describe it creations have no install path yet, so they never go into her game in this version.
       const described = await describeStore.get(projectId)
-      if (!described.ok || described.stored !== null) return NOT_STARTED
+      if (!described.ok) return NOT_STARTED
+      // Never while it is still being made or checked: the build in Sims Helper's copy may still change.
+      if (described.stored !== null) return describe.isActive(projectId) ? NOT_STARTED : await installCreation(ctx, describeSource, req)
       const fromMade = await made.store.get(projectId)
       if (!fromMade.ok) return NOT_STARTED
       if (fromMade.stored !== null) return made.isActive(projectId) ? NOT_STARTED : await installCreation(ctx, made.installSource, req)
@@ -515,11 +513,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
       const described = await describeStore.get(projectId)
       if (!described.ok) return NOT_STARTED
-      if (described.stored !== null) {
-        // Never installed (see install above), so only Sims Helper's own copy goes.
-        if (describe.isActive(projectId) || described.stored.project.installedFolder !== null) return NOT_STARTED
-        return (await describeStore.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
-      }
+      if (described.stored !== null) return describe.isActive(projectId) ? NOT_STARTED : await deleteStudio3dProject(ctx, describeStore, projectId)
       const fromMade = await made.store.get(projectId)
       if (!fromMade.ok) return NOT_STARTED
       if (fromMade.stored !== null) return made.isActive(projectId) ? NOT_STARTED : await deleteStudio3dProject(ctx, made.store, projectId)

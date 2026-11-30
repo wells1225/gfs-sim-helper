@@ -34,6 +34,7 @@ import { oneAtATime } from '../../safety/lock.ts'
 import type { BlenderGuardModule, BlenderPipelineRequest, BlenderPipelineResult, ValidatedBlenderOutput } from '../blender/types.ts'
 import type { BpyVerdict } from '../bpy/verdict.ts'
 import { decodePng, encodePng } from '../package/png.ts'
+import type { DonorProfile } from '../package/types.ts'
 import { STUDIO3D_PROJECT_ID } from '../projects/store.ts'
 import { averageArgb } from '../projects/templates.ts'
 import { withPrelude } from './materials.ts'
@@ -51,7 +52,7 @@ import {
   type QaVerdict
 } from './prompts.ts'
 import { fileRecord, type DescribeStore, type StoredDescribeProject } from './store.ts'
-import { DESCRIBE_TEMPLATES, isDescribeArchetype, type DescribeArchetype, type DescribeTemplate } from './templates.ts'
+import { DESCRIBE_TEMPLATES, describeDonorProfile, isDescribeArchetype, type DescribeArchetype, type DescribeTemplate } from './templates.ts'
 
 /** The contact sheet the renderer draws: four views in a 2 x 2 grid, always this size. */
 export const QA_SHEET_WIDTH = 1024
@@ -80,6 +81,8 @@ export interface DescribeEngineDeps {
   cancelPipeline(): boolean
   /** Tests make the wait short or never fire it. */
   qaWaitMs?: number
+  /** The donor each kind compiles with; tests swap in a placeholder. */
+  donorFor?: (archetype: DescribeArchetype) => DonorProfile
 }
 
 export interface DescribeEngine {
@@ -162,6 +165,11 @@ function charsOf(system: string, texts: readonly string[]): number {
 const BLENDER_DETAIL_WITHHELD = 'Blender stopped with an error (details withheld).'
 
 export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
+  const donorFor = deps.donorFor ?? describeDonorProfile
+  const measuredDonor = (archetype: DescribeArchetype): DonorProfile | null => {
+    const donor = donorFor(archetype)
+    return donor.isPlaceholder === true ? null : donor
+  }
   const { ctx, store } = deps
   const budgetDeps: BudgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
   const held = new Map<string, Held>()
@@ -331,10 +339,13 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     // Checked again right before the start: nothing reaches the sandbox that the verdict did not allow.
     if (deps.judge(script).verdict !== 'allow') return { ok: false, retry: null, result: failed(projectId, 'safety-blocked', MESSAGES.blocked) }
     if (sandboxBroken) return { ok: false, retry: null, result: failed(projectId, 'sandbox-unavailable', MESSAGES.sandboxOff) }
+    // A measured donor's bounds are what the compiler checks at install, so Blender fits into that same envelope.
+    const donor = measuredDonor(archetype)
     let outcome: BlenderPipelineResult
     try {
       outcome = await deps.runPipeline({
         archetype,
+        ...(donor !== null ? { archetypeOverrides: { envelope: donor.envelope } } : {}),
         input: { kind: 'bpy-script', script: withPrelude(script), guardModule: deps.guardModule },
         textureSize: 512,
         bakeDiffuse: true
@@ -400,7 +411,9 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
       script,
       version: (previous?.version ?? 0) + 1,
       files: { lod0: fileRecord(lods[0]), lod1: fileRecord(lods[1]), lod2: fileRecord(lods[2]), diffuse: fileRecord(output.diffusePng) },
-      qa
+      qa,
+      installed: previous?.installed ?? null,
+      sizedForGame: measuredDonor(h.archetype) !== null
     }
     return (await store.save(stored, { lods, diffusePng: output.diffusePng })) ? stored.project : null
   }

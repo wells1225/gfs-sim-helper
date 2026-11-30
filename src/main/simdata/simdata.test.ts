@@ -169,15 +169,22 @@ describe('SimData hashing and resource keys', () => {
       holiday_tradition: 0x00cd24b9,
       situation_job: 0x000785c3,
       venue: 0x00bbd738,
-      club_seed: 0x0059b418
+      club_seed: 0x0059b418,
+      developmental_milestone: 0x00224f51,
+      action: 0x00772e2b
     }
     expect([...SIMDATA_TUNING_TYPES].sort()).toEqual(Object.keys(measured).sort())
     for (const type of SIMDATA_TUNING_TYPES) {
       expect(simDataGroup(type), type).toBe(measured[type])
       expect(fnv24(type.toUpperCase())).toBe(measured[type])
     }
-    // Types outside the v0.7.0 list still hash the same way.
-    expect(fnv24('action')).toBe(0x00772e2b)
+    // Types outside the list still hash the same way.
+    expect(fnv24('interaction')).toBe(0x0082d2c7)
+  })
+
+  it('gives the Theme Pack types added for v0.7.0 the groups src/shared/themepack.ts names', () => {
+    expect(simDataGroup('developmental_milestone')).toBe(0x00224f51)
+    expect(simDataGroup('action')).toBe(0x00772e2b)
   })
 
   it('keeps the tuning instance and refuses unknown types or bad instances', () => {

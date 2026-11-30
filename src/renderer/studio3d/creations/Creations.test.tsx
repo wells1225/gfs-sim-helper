@@ -47,4 +47,12 @@ describe('Creations', () => {
     show(project('describe'))
     expect(screen.queryByRole('radiogroup', { name: 'Choose a color to look at' })).toBeNull()
   })
+
+  it('offers to add a creation made from her words once it is ready, never while it is still being made', () => {
+    show(project('describe'))
+    expect(screen.getByRole('button', { name: 'Add to my game' })).toBeInTheDocument()
+    cleanup()
+    show({ ...project('describe'), status: 'building' })
+    expect(screen.queryByRole('button', { name: 'Add to my game' })).toBeNull()
+  })
 })
