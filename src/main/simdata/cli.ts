@@ -1,0 +1,111 @@
+// node src/main/simdata/cli.ts <file.package> [...more]
+// Read-only smoke check: decodes every SimData (0x545AC67A) resource in a DBPF 2.1 package, re-encodes it, and prints
+// counts and error categories only. It never prints resource bytes, names or values.
+import { readFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
+import { decodeSimData } from './decode.ts'
+import { encodeSimData } from './encode.ts'
+import { SIMDATA_RESOURCE_TYPE } from './types.ts'
+
+const COMPRESSION_NONE = 0x0000
+const COMPRESSION_ZLIB = 0x5a42
+const COMPRESSION_DELETED = 0xffe0
+
+interface Tally {
+  entries: number
+  deleted: number
+  unsupportedCompression: Record<string, number>
+  versions: Record<string, number>
+  decoded: number
+  reencodedIdentical: number
+  failures: Record<string, number>
+}
+
+function bump(map: Record<string, number>, key: string): void {
+  map[key] = (map[key] ?? 0) + 1
+}
+
+/** Drops names and numbers from a decoder message so only its category is printed. */
+function category(message: string): string {
+  return message.replace(/"[^"]*"/g, '<name>').replace(/0x[0-9a-f]+/gi, '<hex>').replace(/\d+/g, '<n>')
+}
+
+async function scan(file: string): Promise<Tally> {
+  const bytes = await readFile(file)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (bytes.toString('latin1', 0, 4) !== 'DBPF' || view.getUint32(4, true) !== 2 || view.getUint32(8, true) !== 1) {
+    throw new Error(`${file} is not a DBPF 2.1 package`)
+  }
+  const entryCount = view.getUint32(36, true)
+  const indexPos = Number(view.getBigUint64(64, true))
+  const flags = view.getUint32(indexPos, true)
+  let cursor = indexPos + 4
+  const constant = (bit: number): number | null => {
+    if ((flags & bit) === 0) return null
+    const value = view.getUint32(cursor, true)
+    cursor += 4
+    return value
+  }
+  const constType = constant(1)
+  const constGroup = constant(2)
+  const constInstHigh = constant(4)
+  const tally: Tally = { entries: 0, deleted: 0, unsupportedCompression: {}, versions: {}, decoded: 0, reencodedIdentical: 0, failures: {} }
+  for (let i = 0; i < entryCount; i += 1) {
+    const read = (): number => {
+      const value = view.getUint32(cursor, true)
+      cursor += 4
+      return value
+    }
+    const type = constType ?? read()
+    if (constGroup === null) read()
+    if (constInstHigh === null) read()
+    read() // instance low
+    const offset = read()
+    const fileSize = read() & 0x7fffffff
+    const memSize = read()
+    const compression = view.getUint16(cursor, true)
+    cursor += 4 // compression (2) + committed (2)
+    if (type !== SIMDATA_RESOURCE_TYPE) continue
+    tally.entries += 1
+    if (compression === COMPRESSION_DELETED) {
+      tally.deleted += 1
+      continue
+    }
+    let data: Uint8Array
+    try {
+      const stored = bytes.subarray(offset, offset + fileSize)
+      if (compression === COMPRESSION_NONE) data = stored
+      else if (compression === COMPRESSION_ZLIB) data = inflateSync(stored)
+      else {
+        bump(tally.unsupportedCompression, `0x${compression.toString(16)}`)
+        continue
+      }
+      if (data.length !== memSize) throw new Error('size mismatch after inflate')
+    } catch (err) {
+      bump(tally.failures, `read: ${category(err instanceof Error ? err.message : String(err))}`)
+      continue
+    }
+    if (data.length >= 8) bump(tally.versions, `0x${new DataView(data.buffer, data.byteOffset, 8).getUint32(4, true).toString(16)}`)
+    try {
+      const doc = decodeSimData(data)
+      tally.decoded += 1
+      const again = encodeSimData(doc)
+      if (again.length === data.length && Buffer.from(again).equals(Buffer.from(data))) tally.reencodedIdentical += 1
+      else bump(tally.failures, again.length === data.length ? 're-encode: same length, different bytes' : 're-encode: different length')
+    } catch (err) {
+      bump(tally.failures, `decode: ${category(err instanceof Error ? err.message : String(err))}`)
+    }
+  }
+  return tally
+}
+
+const files = process.argv.slice(2)
+if (files.length === 0) {
+  console.error('usage: node src/main/simdata/cli.ts <file.package> [...more]')
+  process.exit(2)
+}
+for (const file of files) {
+  const tally = await scan(file)
+  const top = Object.entries(tally.failures).sort((a, b) => b[1] - a[1]).slice(0, 25)
+  console.log(JSON.stringify({ file, ...tally, failures: Object.fromEntries(top) }, null, 2))
+}
