@@ -24,7 +24,7 @@ describe('Describe it donors', () => {
       rigKey: { instance: 0x6c9487841902a79fn },
       footprintKey: { instance: 0x8393f4f7827b522en },
       envelopeModl: { min: [-0.268, 0, -0.217], max: [0.268, 0.436, 0.217] },
-      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 2 }
+      cobj: { placementFlagsLow: 0, slotTypeSet: 0xe0e05e611f225c2bn, slotDecoSize: 2 }
     })
     expect(DESCRIBE_DONORS['table-plant']).toMatchObject({
       donor: 'plantPotTableSC_03_set1',
@@ -34,7 +34,7 @@ describe('Describe it donors', () => {
       rigKey: { instance: 0x0b23ee142879798cn },
       footprintKey: { instance: 0xf7207370e5a89cfbn },
       envelopeModl: { min: [-0.19, 0, -0.19], max: [0.19, 0.455, 0.19] },
-      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 1 }
+      cobj: { placementFlagsLow: 0x800, slotTypeSet: 0xe0e05e611f225c2bn, slotDecoSize: 1 }
     })
     expect(DESCRIBE_DONORS['floor-plant']).toMatchObject({
       donor: 'plantPotFloorSC_01_set1',
@@ -44,7 +44,7 @@ describe('Describe it donors', () => {
       rigKey: { instance: 0xf81ed3845ff2286fn },
       footprintKey: { instance: 0xf81ed3845ff2286fn },
       envelopeModl: { min: [-0.389, 0, -0.372], max: [0.372, 1.319, 0.372] },
-      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 0 }
+      cobj: { placementFlagsLow: 0x800, slotTypeSet: 0n, slotDecoSize: 0 }
     })
   })
 })

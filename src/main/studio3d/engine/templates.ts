@@ -1,11 +1,13 @@
 // Describe it (PR 3D-8): the three kinds of thing she can make from her words, as clean-room templates of our own.
 // The physical envelope and its checks come from blender/archetypes.ts (one home for sizes); this file adds the
 // anchor constants Claude builds on, the words she reads, and the prompt hints. DESCRIBE_DONORS below holds the
-// base-game object each kind will borrow from, measured on game 1.128.90.1030 (numbers only, no EA bytes). They do not
-// cover every field the compiler writes yet, so these kinds still cannot go into her game (the same rule as Picture
-// mode); install refuses them with DESCRIBE_NOT_INSTALLABLE_YET.
+// base-game object each kind will borrow from, read from the one table of live donors (package/templates/donors-1128.ts,
+// game 1.128.90.1030, ClientDeltaBuild0, numbers only). They stay placeholders until Tyler's live K1 check, so these
+// kinds still cannot go into her game (the same rule as Picture mode); install refuses them with
+// DESCRIBE_NOT_INSTALLABLE_YET.
 import type { Studio3dArchetype, Vec3 } from '../../../shared/model.ts'
 import type { DonorProfile } from '../package/index.ts'
+import { DONOR_GAME_VERSION, MEASURED_DONORS, shippedDonorProfile } from '../package/templates/donors-1128.ts'
 import { resolveArchetypeSpec } from '../blender/archetypes.ts'
 
 export type DescribeArchetype = Extract<Studio3dArchetype, 'tabletop-decor' | 'table-plant' | 'floor-plant'>
@@ -121,49 +123,30 @@ export interface DescribeDonor {
   isPlaceholder: true
 }
 
-const RIG_TYPE = 0x8eaf13de
-const SLOT_TYPE = 0xd3044521
-const FOOTPRINT_TYPE = 0xd382bf57
-const key = (type: number, instance: bigint) => ({ type, group: 0x00000000, instance })
-
-export const DESCRIBE_DONORS: Readonly<Record<DescribeArchetype, DescribeDonor>> = {
-  'tabletop-decor': {
-    donor: 'sculptTableFCHenBasket_01_set1',
-    gameVersion: '1.128.90.1030',
-    objdInstance: 0x61c3,
-    rigKey: key(RIG_TYPE, 0x6c9487841902a79fn),
-    slotKey: key(SLOT_TYPE, 0x6c9487841902a79fn),
-    footprintKey: key(FOOTPRINT_TYPE, 0x8393f4f7827b522en),
-    tuningName: 'object_sculpture',
-    tuningId: 0x3a71n,
-    envelopeModl: { min: [-0.268, 0, -0.217], max: [0.268, 0.436, 0.217] },
-    cobj: { placementFlagsLow: 0x00000000, slotTypeSet: 0x0n, slotDecoSize: 2 },
-    isPlaceholder: true
-  },
-  'table-plant': {
-    donor: 'plantPotTableSC_03_set1',
-    gameVersion: '1.128.90.1030',
-    objdInstance: 0x61af,
-    rigKey: key(RIG_TYPE, 0x0b23ee142879798cn),
-    slotKey: key(SLOT_TYPE, 0x0b23ee142879798cn),
-    footprintKey: key(FOOTPRINT_TYPE, 0xf7207370e5a89cfbn),
-    tuningName: 'object_plant_non_gardening_generic',
-    tuningId: 0x12ea3n,
-    envelopeModl: { min: [-0.19, 0, -0.19], max: [0.19, 0.455, 0.19] },
-    cobj: { placementFlagsLow: 0x00000000, slotTypeSet: 0x0n, slotDecoSize: 1 },
-    isPlaceholder: true
-  },
-  'floor-plant': {
-    donor: 'plantPotFloorSC_01_set1',
-    gameVersion: '1.128.90.1030',
-    objdInstance: 0x4fb8,
-    rigKey: key(RIG_TYPE, 0xf81ed3845ff2286fn),
-    slotKey: key(SLOT_TYPE, 0xf81ed3845ff2286fn),
-    footprintKey: key(FOOTPRINT_TYPE, 0xf81ed3845ff2286fn),
-    tuningName: 'object_plant_non_gardening_generic',
-    tuningId: 0x12ea3n,
-    envelopeModl: { min: [-0.389, 0, -0.372], max: [0.372, 1.319, 0.372] },
-    cobj: { placementFlagsLow: 0x00000000, slotTypeSet: 0x0n, slotDecoSize: 0 },
+function describeDonor(archetype: DescribeArchetype): DescribeDonor {
+  const measured = MEASURED_DONORS[archetype]
+  const profile = shippedDonorProfile(archetype)
+  return {
+    donor: measured.name,
+    gameVersion: DONOR_GAME_VERSION,
+    objdInstance: Number(measured.objdInstance),
+    rigKey: profile.rigKey,
+    slotKey: profile.slotKey,
+    footprintKey: profile.footprintKey,
+    tuningName: profile.tuningName,
+    tuningId: profile.tuningId,
+    envelopeModl: { min: [...measured.modlBounds.min], max: [...measured.modlBounds.max] },
+    cobj: {
+      placementFlagsLow: profile.cobj.placementFlagsLow,
+      slotTypeSet: profile.cobj.slotTypeSet,
+      slotDecoSize: profile.cobj.slotDecoSize
+    },
     isPlaceholder: true
   }
+}
+
+export const DESCRIBE_DONORS: Readonly<Record<DescribeArchetype, DescribeDonor>> = {
+  'tabletop-decor': describeDonor('tabletop-decor'),
+  'table-plant': describeDonor('table-plant'),
+  'floor-plant': describeDonor('floor-plant')
 }

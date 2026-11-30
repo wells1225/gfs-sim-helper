@@ -2,20 +2,13 @@
 // texture is her picture fitted to a power-of-two size, and the donor profile says which base-game object the
 // catalog entry borrows its rig, slots, footprint and tuning from.
 //
-// Donors: donor-archetypes-1.129.json (measured on game 1.129.39.1030 from ClientFullBuild0.package on 2026-11-30,
-// numbers only, no EA bytes) gives each archetype's resource keys, tuning, components, catalog fields, shader, MLOD
-// version and bounds: paintWallQA2x1x2_01_set1 for the wall painting, rugC2x2_01_set1 for the rug. It does not yet
-// cover every field the compiler writes (BORROWED_FROM_K1 below), so both profiles stay placeholders:
-// compileObjectPackage refuses a placeholder, and nothing built from one reaches Mods until those are measured too
-// and a painting and a rug have loaded in the game the way the K1 cube did.
+// Donors: the wall painting (paintWallQA2x1x2_01_set1) and the rug (rugC2x2_01_set1) come from the one table of live
+// donors in package/templates/donors-1128.ts, measured on game 1.128.90.1030 from ClientDeltaBuild0.package (numbers
+// only, no EA bytes). Both stay placeholders: compileObjectPackage refuses a placeholder, and nothing built from one
+// reaches Mods until a painting and a rug have loaded in the live game (docs/research/v070-spikes.md §1.5).
 import type { Studio3dArchetype, Vec3 } from '../../../shared/model.ts'
-import {
-  type CompileObjectInput,
-  type DonorProfile,
-  K1_DECOR_DONOR_PROFILE,
-  type MeshLodInput,
-  type RgbaImage
-} from '../package/index.ts'
+import { type CompileObjectInput, type DonorProfile, type MeshLodInput, type RgbaImage } from '../package/index.ts'
+import { shippedDonorProfile } from '../package/templates/donors-1128.ts'
 
 export type PictureArchetype = Extract<Studio3dArchetype, 'wall-painting' | 'rug'>
 
@@ -25,168 +18,8 @@ export function isPictureArchetype(value: unknown): value is PictureArchetype {
   return value === 'wall-painting' || value === 'rug'
 }
 
-/** DonorProfile fields the measured file does not cover yet; they still come from the K1 placeholder. */
-export const BORROWED_FROM_K1 = [
-  'objdUnknown1',
-  'objdUnknown2',
-  'objdUnknown3',
-  'objdUnknown4',
-  'thumbnailGeometryState',
-  'positiveEnvScore',
-  'negativeEnvScore',
-  'envScoreEmotionTags',
-  'cobj.ambienceFileInstanceId',
-  'cobj.isOverrideAmbience',
-  'cobj.auralUnknown01',
-  'cobj.unused',
-  'cobj.packId',
-  'cobj.packFlags',
-  'cobj.fallbackObjectKey',
-  'cobj.variantThumbImageHash',
-  'rcol.modlOpaque20',
-  'rcol.matdUnknown1-3',
-  'rcol.isVideoSurface',
-  'rcol.isPaintingSurface',
-  'rcol.mtstVersion',
-  'rcol.lodIds (the donors have 4 and 2 LOD ids, the compiler writes 3)',
-  'rcol.lodDistances',
-  'rcol.vrtfFormatCodes',
-  'rcol.groups',
-  'rcol.chunkKeyGroup'
-] as const
-
-const MEASURED_FORMAT_1129 = {
-  gameVersion: '1.129.39.1030',
-  rcol: {
-    rcolVersion: 3,
-    modlVersion: 0x300,
-    mlodVersion: 0x204,
-    vrtfVersion: 2,
-    vbufVersion: 0x101,
-    ibufVersion: 2,
-    ibufFlags: 1,
-    matdVersion: 0x103,
-    matdTag: 'MTRL' as const
-  }
-} as const
-
-const tgi = (type: number, instance: bigint) => ({ type, group: 0, instance })
-
-interface MeasuredDonor {
-  id: string
-  rigKey: DonorProfile['rigKey']
-  slotKey: DonorProfile['slotKey']
-  footprintKey: DonorProfile['footprintKey']
-  tuningName: string
-  tuningId: bigint
-  components: readonly number[]
-  cobj: Pick<
-    DonorProfile['cobj'],
-    | 'auralMaterials'
-    | 'auralQuality'
-    | 'auralAmbientObject'
-    | 'placementFlagsHigh'
-    | 'placementFlagsLow'
-    | 'slotTypeSet'
-    | 'slotDecoSize'
-    | 'stateUsage'
-    | 'fenceHeight'
-    | 'isStackable'
-    | 'canItemDepreciate'
-    | 'devCategoryFlags'
-    | 'tags'
-    | 'sellingPoints'
-    | 'productStyles'
-  >
-  shaderHash: number
-  meshFlags: number
-  envelope: { min: Vec3; max: Vec3 }
-}
-
-const COBJ_1129 = { version: 0x18, commonBlockVersion: 9, auralMaterialsVersion: 1, auralPropertiesVersion: 2 } as const
-
-const MEASURED_PAINTING: MeasuredDonor = {
-  id: 'paintWallQA2x1x2_01_set1@1.129.39.1030',
-  rigKey: tgi(0x8eaf13de, 0xde6f093068c5c614n),
-  slotKey: tgi(0, 0n),
-  footprintKey: tgi(0xd382bf57, 0xde6f093068c5c614n),
-  tuningName: 'object_painting',
-  tuningId: 0x3a69n,
-  components: [0x222e5f81, 0xee17c6ad, 0xc807312a, 0x5e19d274, 0x0555bf01, 0x73cb32c9, 0x3fc40859],
-  cobj: {
-    auralMaterials: [0x9375c65e, 0x9375c65e, 0x811c9dc5],
-    auralQuality: 0x811c9dc5,
-    auralAmbientObject: 0x811c9dc5,
-    placementFlagsHigh: 0,
-    placementFlagsLow: 6,
-    slotTypeSet: 0n,
-    slotDecoSize: 0,
-    stateUsage: 0,
-    fenceHeight: 1,
-    isStackable: 1,
-    canItemDepreciate: 1,
-    devCategoryFlags: 0xa0,
-    tags: [446, 201, 95, 107, 484, 894],
-    sellingPoints: [{ commodity: 739, amount: 2 }],
-    productStyles: [{ type: 0x9f5cff10, group: 0, instance: 0x9609n }]
-  },
-  shaderHash: 0xb9105a6d,
-  meshFlags: 0x850,
-  envelope: { min: [-0.7143, -0.1585, 0], max: [0.7143, 1.6556, 0.0681] }
-}
-
-const MEASURED_RUG: MeasuredDonor = {
-  id: 'rugC2x2_01_set1@1.129.39.1030',
-  rigKey: tgi(0x8eaf13de, 0x67980e6e0dc13db6n),
-  slotKey: tgi(0xd3044521, 0x67980e6e0dc13db6n),
-  footprintKey: tgi(0xd382bf57, 0x2a622e59047fdca8n),
-  tuningName: 'object_rug',
-  tuningId: 0x3a6en,
-  components: [0x222e5f81, 0xee17c6ad, 0xc807312a, 0x2ef1e401, 0x5e19d274, 0x0555bf01, 0x73cb32c9, 0x3fc40859],
-  cobj: {
-    auralMaterials: [0x8fcd7364, 0x8fcd7364, 0x811c9dc5],
-    auralQuality: 0x811c9dc5,
-    auralAmbientObject: 0x811c9dc5,
-    placementFlagsHigh: 0,
-    placementFlagsLow: 0,
-    slotTypeSet: 0n,
-    slotDecoSize: 0,
-    stateUsage: 0,
-    fenceHeight: 1,
-    isStackable: 1,
-    canItemDepreciate: 1,
-    devCategoryFlags: 0x80,
-    tags: [198, 293, 90],
-    sellingPoints: [],
-    productStyles: [{ type: 0x9f5cff10, group: 0, instance: 0x5c04n }]
-  },
-  shaderHash: 0x2a72b9a1,
-  meshFlags: 0x850,
-  // The donor rug is a single plane at y = 0.006; the envelope runs down to the floor so a thin box fits.
-  envelope: { min: [-0.925, 0, -0.925], max: [0.925, 0.006, 0.925] }
-}
-
-/** The measured donor laid over the K1 base. Stays a placeholder while BORROWED_FROM_K1 is not empty. */
-function measuredOverK1(measured: MeasuredDonor): DonorProfile {
-  const base = K1_DECOR_DONOR_PROFILE
-  return {
-    ...base,
-    id: measured.id,
-    gameVersion: MEASURED_FORMAT_1129.gameVersion,
-    isPlaceholder: true,
-    rigKey: measured.rigKey,
-    slotKey: measured.slotKey,
-    footprintKey: measured.footprintKey,
-    tuningName: measured.tuningName,
-    tuningId: measured.tuningId,
-    components: measured.components,
-    envScoreEmotionTags32: [],
-    envScores: [],
-    cobj: { ...base.cobj, ...COBJ_1129, ...measured.cobj },
-    rcol: { ...base.rcol, ...MEASURED_FORMAT_1129.rcol, shaderHash: measured.shaderHash, meshFlags: measured.meshFlags },
-    envelope: measured.envelope
-  }
-}
+// The donor rug is a single plane at y = 0.006; its envelope runs down to the floor so a thin box fits.
+const RUG_ENVELOPE = { min: [-0.925, 0, -0.925] as Vec3, max: [0.925, 0.006, 0.925] as Vec3 }
 
 export interface PictureTemplate {
   archetype: PictureArchetype
@@ -212,7 +45,7 @@ export const PICTURE_TEMPLATES: Readonly<Record<PictureArchetype, PictureTemplat
     centreHeightM: 0.75,
     price: 120,
     description: 'A wall painting made from your own picture with Sims Helper.',
-    donor: measuredOverK1(MEASURED_PAINTING)
+    donor: shippedDonorProfile('wall-painting')
   },
   rug: {
     archetype: 'rug',
@@ -221,7 +54,7 @@ export const PICTURE_TEMPLATES: Readonly<Record<PictureArchetype, PictureTemplat
     centreHeightM: 0,
     price: 150,
     description: 'A rug made from your own picture with Sims Helper.',
-    donor: measuredOverK1(MEASURED_RUG)
+    donor: shippedDonorProfile('rug', RUG_ENVELOPE)
   }
 }
 

@@ -599,6 +599,8 @@ export interface DecodedCobj {
   ambienceFileInstanceId: bigint | null
   isOverrideAmbience: number | null
   unknown01: number | null
+  /** auralPropertiesVersion 5 (live ClientDeltaBuild0): 2 bytes after auralAmbientObject, 0 on every donor measured. */
+  auralV5Extra: number | null
   unused: [number, number, number]
   placementFlagsHigh: number
   placementFlagsLow: number
@@ -611,6 +613,8 @@ export interface DecodedCobj {
   isStackable: number
   canItemDepreciate: number
   fallbackObjectKey: ResourceKey | null
+  /** version >= 0x1A (live ClientDeltaBuild0): 16 bytes after fallbackObjectKey, all 0 on every donor measured. */
+  v1aTrailer: Uint8Array | null
   bytesConsumed: number
   totalBytes: number
   trailingBytes: number
@@ -697,6 +701,7 @@ export function decodeCobj(bytes: Uint8Array): DecodedCobj {
     isOverrideAmbience = r.u8('isOverrideAmbience')
   }
   const unknown01 = auralPropertiesVersion === 4 ? r.u8('unknown01') : null
+  const auralV5Extra = auralPropertiesVersion === 5 ? r.u16('auralV5Extra') : null
   const unused: [number, number, number] = [r.u32('unused0'), r.u32('unused1'), r.u32('unused2')]
   const placementFlagsHigh = r.u32('placementFlagsHigh')
   const placementFlagsLow = r.u32('placementFlagsLow')
@@ -710,6 +715,7 @@ export function decodeCobj(bytes: Uint8Array): DecodedCobj {
   const isStackable = r.u8('isStackable')
   const canItemDepreciate = r.u8('canItemDepreciate')
   const fallbackObjectKey = version >= 0x19 ? readItgKey(r, 'fallbackObjectKey') : null
+  const v1aTrailer = version >= 0x1a ? r.take(16, 'version 0x1A trailer').slice() : null
   return {
     version,
     common,
@@ -721,6 +727,7 @@ export function decodeCobj(bytes: Uint8Array): DecodedCobj {
     ambienceFileInstanceId,
     isOverrideAmbience,
     unknown01,
+    auralV5Extra,
     unused,
     placementFlagsHigh,
     placementFlagsLow,
@@ -733,6 +740,7 @@ export function decodeCobj(bytes: Uint8Array): DecodedCobj {
     isStackable,
     canItemDepreciate,
     fallbackObjectKey,
+    v1aTrailer,
     bytesConsumed: r.pos,
     totalBytes: bytes.byteLength,
     trailingBytes: r.remaining
@@ -1704,6 +1712,8 @@ export interface DecodedMeshMaterial {
   specularMap: ResourceKey | null
   matd: DecodedMatd
   mtst: DecodedMtst | null
+  /** The MTST entry followed when the MTST's default ref is 0 (as on every EA object), else null. */
+  mtstEntry: number | null
 }
 
 export interface ResolvedMesh {
@@ -1735,6 +1745,24 @@ export interface ResolvedMlod {
   mlod: DecodedMlod
   meshes: ResolvedMesh[]
 }
+
+/**
+ * The MATD an MTST with a 0 default ref stands for. EA gives every color exactly one state-0 entry (swatch.ts measured
+ * this over every object MLOD), so the first state-0 entry wins, then the first "Default" state entry, then the first
+ * entry. Refs are read the s4pi way, as the game does.
+ */
+function mtstDefaultEntry(rcol: DecodedRcol, mtst: DecodedMtst, mtstChunkIndex: number): { index: number; chunk: RcolChunk } | null {
+  const rank = (state: number): number => (state === 0 ? 0 : state === MTST_DEFAULT_STATE ? 1 : 2)
+  const order = mtst.entries.map((_, i) => i).sort((a, b) => rank(mtst.entries[a]!.state) - rank(mtst.entries[b]!.state))
+  for (const index of order) {
+    const hit = findRefChunk(rcol, mtst.entries[index]!.material, mtstChunkIndex, ['MATD'])
+    if (hit !== null && hit.rule !== 'relative') return { index, chunk: hit.chunk }
+  }
+  return null
+}
+
+/** MTST "Default" state hash (§5.9). */
+const MTST_DEFAULT_STATE = 0x2ea8fb98
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -1798,9 +1826,21 @@ export function resolveMlod(rcol: DecodedRcol, mlodChunkIndex: number): Resolved
       material = attempt('material', () => {
         let mtst: DecodedMtst | null = null
         let matdChunk: RcolChunk | null = matChunk
+        let mtstEntry: number | null = null
         if (matChunk.tag === 'MTST') {
           mtst = decodeMtstChunk(matChunk.data)
-          matdChunk = follow('mtstDefault', mtst.defaultMaterial, matChunk.index, ['MATD'])
+          if (mtst.defaultMaterial !== 0) {
+            matdChunk = follow('mtstDefault', mtst.defaultMaterial, matChunk.index, ['MATD'])
+          } else {
+            const entry = mtstDefaultEntry(rcol, mtst, matChunk.index)
+            if (entry === null) {
+              problems.push(`material MTST has a 0 default and no entry lands on a MATD`)
+              matdChunk = null
+            } else {
+              mtstEntry = entry.index
+              matdChunk = entry.chunk
+            }
+          }
         }
         if (matdChunk === null) return null
         const matd = decodeMatdChunk(matdChunk.data)
@@ -1813,7 +1853,8 @@ export function resolveMlod(rcol: DecodedRcol, mlodChunkIndex: number): Resolved
           normalMap: matd.normalMap,
           specularMap: matd.specularMap,
           matd,
-          mtst
+          mtst,
+          mtstEntry
         }
       })
     }

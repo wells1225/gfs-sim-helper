@@ -169,6 +169,25 @@ describe('scripts/studio3d/measure-donor', () => {
     expect(report.mlods[0]!.meshes.map((m) => m.role)).toEqual(['shadow', 'primary'])
   })
 
+  // EA's shadow LODs in ClientDeltaBuild0 (v070-spikes.md §1.3 item 4): meshFlags 0x1810, no VRTF, and VBUF/IBUF
+  // refs onto shadow buffer chunks, so the decoder has no vertex format for them. Synthetic, from the measured numbers.
+  it('never labels a shadow-LOD mesh (meshFlags 0x1810, no VRTF) as primary, however big it is', () => {
+    const decoded = eaLayout({ shadowFlag: false })
+    const meshes = lod0Meshes(decoded)
+    const shadowLod: ResolvedMesh = { ...meshes[1]!, meshIndex: 0, meshFlags: 0x1810, primitiveCount: 5000, vertexCount: 4000, vrtf: null }
+    meshes.splice(0, 2, shadowLod)
+    const shadowOnly = measureDecodedPackage(decoded)
+    expect(shadowOnly.mlods[0]!.primaryMeshIndex).toBeNull()
+    expect(shadowOnly.mlods[0]!.meshes.map((m) => m.role)).toEqual(['shadow'])
+
+    const mixed = eaLayout({ shadowFlag: false })
+    const mixedMeshes = lod0Meshes(mixed)
+    mixedMeshes[0] = { ...mixedMeshes[1]!, meshIndex: 0, meshFlags: 0x1810, primitiveCount: 5000, vertexCount: 4000, vrtf: null }
+    const report = measureDecodedPackage(mixed)
+    expect(report.mlods[0]!.primaryMeshIndex).toBe(1)
+    expect(report.mlods[0]!.meshes.map((m) => m.role)).toEqual(['shadow', 'primary'])
+  })
+
   it('reports no primary mesh for a shadow-only MLOD and takes no mesh fields from it', () => {
     const decoded = eaLayout({ shadowFlag: true })
     const meshes = lod0Meshes(decoded)

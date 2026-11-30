@@ -13,7 +13,7 @@ import {
 import type { BlenderArchetypeSpec, FitRefusalReason } from '../../blender/types.ts'
 import type { CompileObjectInput, DonorProfile, MeshLodInput, SwatchCompileInput } from '../types.ts'
 import { validateMeshLod } from '../validate.ts'
-import { type FurnitureArchetype, MEASURED_DONORS, type MeasuredDonor, measuredDonorProfile } from './donors-1128.ts'
+import { type FurnitureArchetype, MEASURED_DONORS, type MeasuredDonor, shippedDonorProfile } from './donors-1128.ts'
 
 export interface FurnitureTemplate {
   archetype: FurnitureArchetype
@@ -27,7 +27,7 @@ export interface FurnitureTemplate {
 
 function template(archetype: FurnitureArchetype, price: number, description: string): FurnitureTemplate {
   const fit = BLENDER_ARCHETYPES[archetype]
-  return { archetype, measured: MEASURED_DONORS[archetype], price, description, fit, donor: measuredDonorProfile(archetype, fit.envelope) }
+  return { archetype, measured: MEASURED_DONORS[archetype], price, description, fit, donor: shippedDonorProfile(archetype, fit.envelope) }
 }
 
 export const FURNITURE_TEMPLATES: Readonly<Record<FurnitureArchetype, FurnitureTemplate>> = {

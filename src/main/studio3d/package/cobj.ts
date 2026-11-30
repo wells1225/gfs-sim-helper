@@ -172,6 +172,11 @@ export function encodeCobj(input: CobjInput): Uint8Array {
   if (cfg.auralPropertiesVersion === 4) {
     w.u8(cfg.auralUnknown01)
   }
+  // Aural properties 5 (live ClientDeltaBuild0, docs/research/v070-spikes.md §1.3 item 2): 2 more bytes, 0 on all 9
+  // measured donors. Their meaning is not known, so they are written as the donors have them.
+  if (cfg.auralPropertiesVersion === 5) {
+    w.u16(0)
+  }
 
   // 10. unused0..2
   w.u32(cfg.unused[0])
@@ -200,6 +205,11 @@ export function encodeCobj(input: CobjInput): Uint8Array {
   // 20. fallbackObjectKey if version >= 0x19
   if (cfg.version >= 0x19) {
     w.tgiItg(cfg.fallbackObjectKey)
+  }
+
+  // 21. version >= 0x1A (live ClientDeltaBuild0): 16 more bytes, all 0 on all 9 measured donors.
+  if (cfg.version >= 0x1a) {
+    w.bytes(new Array<number>(16).fill(0))
   }
 
   return w.finish()
