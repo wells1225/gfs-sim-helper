@@ -375,16 +375,18 @@ interface ParsedTuning {
 }
 
 const XML_TOKEN =
-  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/[A-Za-z_][\w.-]*\s*>|<([A-Za-z_][\w.-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<]+/g
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/([A-Za-z_][\w.-]*)\s*>|<([A-Za-z_][\w.-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<]+/g
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' }
 const XML_ATTR = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 
+/** Decodes the five named entities and numeric character references in one pass, so `&amp;#65;` stays `&#65;`. */
 function decodeEntities(value: string): string {
-  return value
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&amp;', '&')
+  return value.replace(/&(?:(quot|apos|lt|gt|amp)|#([0-9]+)|#[xX]([0-9a-fA-F]+));/g, (_, named?: string, dec?: string, hex?: string) => {
+    if (named !== undefined) return NAMED_ENTITIES[named]!
+    const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16)
+    // An invalid code point becomes U+FFFD, which the ASCII checks then refuse.
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\ufffd'
+  })
 }
 
 function readAttrs(raw: string): Map<string, string> {
@@ -395,12 +397,14 @@ function readAttrs(raw: string): Map<string, string> {
 
 /**
  * Reads the root's `c` and `n` and its direct children by `n`. The XML has already passed the safety validator
- * (no DTD, CDATA or namespaces), so a token scan is enough. Returns null when the tags do not balance.
+ * (no DTD, CDATA or namespaces), so a token scan is enough. Returns null when the tokens do not cover the whole text
+ * or the tags do not nest.
  */
 function parseTuning(xml: string): ParsedTuning | null {
-  let depth = 0
+  const open: string[] = []
   let root: ParsedTuning | null = null
   let child: { n: string | undefined; text: string; nested: boolean } | null = null
+  let cursor = 0
   const finishChild = (): void => {
     if (root === null || child === null || child.n === undefined) return
     const list = root.children.get(child.n) ?? []
@@ -408,10 +412,13 @@ function parseTuning(xml: string): ParsedTuning | null {
     root.children.set(child.n, list)
   }
   for (const match of xml.matchAll(XML_TOKEN)) {
+    if (match.index !== cursor) return null
     const token = match[0]
+    cursor += token.length
     if (token.startsWith('<!--') || token.startsWith('<?')) continue
-    const [, openTag, rawAttrs, selfClose] = match
+    const [, closeTag, openTag, rawAttrs, selfClose] = match
     if (openTag !== undefined) {
+      const depth = open.length
       const attrs = readAttrs(rawAttrs ?? '')
       if (depth === 0) {
         if (root !== null) return null
@@ -424,17 +431,18 @@ function parseTuning(xml: string): ParsedTuning | null {
       if (selfClose === '/') {
         if (depth === 1) finishChild()
       } else {
-        depth += 1
+        open.push(openTag)
       }
-    } else if (token.startsWith('</')) {
-      depth -= 1
-      if (depth < 0) return null
-      if (depth === 1) finishChild()
-    } else if (depth === 2 && child !== null) {
+    } else if (closeTag !== undefined) {
+      if (open.pop() !== closeTag) return null
+      if (open.length === 1) finishChild()
+    } else if (open.length === 2 && child !== null) {
       child.text += token
+    } else if (open.length === 0 && token.trim() !== '') {
+      return null
     }
   }
-  return depth === 0 ? root : null
+  return cursor === xml.length && open.length === 0 ? root : null
 }
 
 const INT_RANGES: Partial<Record<DataTypeCode, readonly [bigint, bigint]>> = {
@@ -492,6 +500,7 @@ function parseInteger(text: string): bigint | null {
 
 /** Converts one tunable's text to a cell value, or explains why it cannot. */
 function convert(type: DataTypeCode, text: string): { ok: true; value: SimDataValue } | { ok: false; reason: string } {
+  if (type === DataType.STRING8) return { ok: true, value: text }
   if (text === '') return { ok: false, reason: 'the value is empty' }
   const range = INT_RANGES[type]
   if (range !== undefined) {
@@ -523,8 +532,6 @@ function convert(type: DataTypeCode, text: string): { ok: true; value: SimDataVa
       if (!Number.isFinite(value) || Math.abs(value) > 3.4028234663852886e38) return { ok: false, reason: `${text} does not fit a float` }
       return { ok: true, value }
     }
-    case DataType.STRING8:
-      return { ok: true, value: text }
     case DataType.RESOURCEKEY: {
       const key = /^([0-9a-fA-F]{1,8}):([0-9a-fA-F]{1,8}):([0-9a-fA-F]{1,16})$/.exec(text)
       if (key === null) return { ok: false, reason: `"${text}" is not a type:group:instance resource key` }

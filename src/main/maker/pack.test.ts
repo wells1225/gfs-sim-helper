@@ -692,8 +692,9 @@ describe('32-bit tuning instance IDs (docs/research/v070-spikes.md §2.2)', () =
       tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" />`, instance: fnv64HighBit(name) }]
     })
     expect(wide.ok).toBe(false)
-    const lowBit = packTuningPackage({ tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" s="12345" />` }] })
+    const lowBit = packTuningPackage({ tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" />`, instance: 12345n }] })
     expect(lowBit.ok).toBe(false)
+    if (!lowBit.ok) expect(lowBit.detail).toMatch(/Invalid tuning instance ID/)
   })
 
   it('keeps 64-bit high-bit IDs for other types', () => {
@@ -717,6 +718,31 @@ describe('ASCII tuning names (audit §A #6)', () => {
       expect(packed.why).toBe('pack-error')
       expect(packed.detail).toMatch(/ASCII/)
     }
+  })
+
+  it.each(['SimsHelper_Caf&#233;', 'SimsHelper_Caf&#xE9;', 'SimsHelper_tab&#9;here', 'SimsHelper_Trail&#x09;', '\u00a0SimsHelper_Lead'])(
+    'refuses n="%s" after decoding character references, before trimming',
+    (name) => {
+      const packed = packTuningPackage({ tuningFiles: [{ path: 'u.xml', xml: `<I c="Buff" i="buff" n="${name}" />` }] })
+      expect(packed.ok).toBe(false)
+      if (!packed.ok) expect(packed.detail).toMatch(/ASCII/)
+    }
+  )
+
+  it('accepts an ASCII character reference in n and hashes the decoded name', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'u.xml', xml: '<I c="Buff" i="buff" n="sims_helper_&#97;b" />' }] })
+    expect(packed.ok).toBe(true)
+    if (packed.ok) expect(indexEntries(packed.bytes)[0]!.instance).toBe(fnv64HighBit('sims_helper_ab'))
+  })
+
+  it('refuses non-ASCII STBL key names, key texts and STBL names it would hash', () => {
+    const tuningFiles = [{ path: 'b.xml', xml: '<I c="Buff" i="buff" n="sims_helper_b" />' }]
+    expect(packTuningPackage({ tuningFiles, stblStrings: [{ keyName: 'sims_helper_café', text: 'x' }] }).ok).toBe(false)
+    expect(packTuningPackage({ tuningFiles, stblStrings: [{ text: 'Café' }] }).ok).toBe(false)
+    expect(packTuningPackage({ tuningFiles, stblStrings: [{ text: 'x' }], stblName: 'sims_helper_café' }).ok).toBe(false)
+    // Non-ASCII display text is fine when the key is not hashed from it.
+    expect(packTuningPackage({ tuningFiles, stblStrings: [{ keyName: 'sims_helper_cafe', text: 'Café' }] }).ok).toBe(true)
+    expect(packTuningPackage({ tuningFiles, stblStrings: [{ key: 0x1234, text: 'Café' }] }).ok).toBe(true)
   })
 
   it('refuses a non-ASCII n even when the instance is given explicitly', () => {

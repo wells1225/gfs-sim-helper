@@ -472,13 +472,16 @@ const XML_DECL = /^<\?xml[ \t\r\n]+[\s\S]*?\?>/
 const XML_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*/
 const XML_EQ = /^[ \t\r\n]*=[ \t\r\n]*/
 
-function decodeBasicEntities(value: string): string {
-  return value
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&amp;', '&')
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' }
+
+/** Decodes the five named entities and numeric character references in one pass, so `&amp;#65;` stays `&#65;`. */
+function decodeEntities(value: string): string {
+  return value.replace(/&(?:(quot|apos|lt|gt|amp)|#([0-9]+)|#[xX]([0-9a-fA-F]+));/g, (_, named?: string, dec?: string, hex?: string) => {
+    if (named !== undefined) return NAMED_ENTITIES[named]!
+    const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16)
+    // An invalid code point becomes U+FFFD, which the ASCII checks then refuse.
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\ufffd'
+  })
 }
 
 function parseTuningRoot(xml: string): ParsedTuningRoot | null {
@@ -531,7 +534,7 @@ function parseTuningRoot(xml: string): ParsedTuningRoot | null {
     const valStart = i + 1
     const valEnd = xml.indexOf(quote, valStart)
     if (valEnd === -1) return null
-    const value = decodeBasicEntities(xml.slice(valStart, valEnd))
+    const value = decodeEntities(xml.slice(valStart, valEnd))
     if (attr === 'i') parsed.i = value
     else if (attr === 'n') parsed.n = value
     else if (attr === 's') parsed.s = value
@@ -624,10 +627,10 @@ function resolveTuningInstance(
   if (root.c !== undefined && TUNING_CLASSES_31BIT.has(root.c.trim())) {
     return { ok: false, detail: `Tuning class "${root.c.trim()}" in ${spec.path} needs 31-bit instance IDs, which custom content cannot use` }
   }
-  const name = root.n?.trim() ?? ''
-  if (name !== '' && !isPrintableAscii(name)) {
-    return { ok: false, detail: `Tuning name n="${name}" in ${spec.path} must be printable ASCII` }
+  if (root.n !== undefined && root.n.trim() !== '' && !isPrintableAscii(root.n)) {
+    return { ok: false, detail: `Tuning name n="${root.n}" in ${spec.path} must be printable ASCII` }
   }
+  const name = root.n?.trim() ?? ''
   const is32Bit = needs32BitInstance(typeId, root)
 
   let xmlInstance: bigint | null = null
@@ -791,6 +794,16 @@ export function packTuningPackage(input: {
     }
 
     if (stblStrings.length > 0) {
+      const stblName = input.stblName ?? 'sims_helper_stbl'
+      if (!isPrintableAscii(stblName)) {
+        return { ok: false, why: 'pack-error', detail: `STBL name "${stblName}" must be printable ASCII` }
+      }
+      for (const item of stblStrings) {
+        const hashed = item.key === undefined ? (item.keyName ?? item.text) : null
+        if (hashed !== null && !isPrintableAscii(hashed)) {
+          return { ok: false, why: 'pack-error', detail: `STBL key source "${hashed}" must be printable ASCII; give a keyName or key` }
+        }
+      }
       const entries: StblEntry[] = stblStrings.map((item) => ({
         key: item.key ?? fnv32(item.keyName ?? item.text),
         text: item.text
@@ -799,7 +812,7 @@ export function packTuningPackage(input: {
       resources.push({
         type: STBL_TYPE,
         group: STBL_GROUP,
-        instance: stblInstanceId(input.stblName ?? 'sims_helper_stbl', 0x00),
+        instance: stblInstanceId(stblName, 0x00),
         data: stblBytes,
         compress: input.compress
       })

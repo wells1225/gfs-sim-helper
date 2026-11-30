@@ -172,6 +172,39 @@ describe('buildCompanionSimData', () => {
     expect(result.kind === 'companion' && result.dropped.map((d) => d.column)).toEqual(['buff_name'])
   })
 
+  it('decodes numeric character references in values', () => {
+    const xml = [
+      '<I c="Buff" i="buff" n="sims_helper_refs" s="1">',
+      '  <T n="cas_vfx">it&#39;s&#x21; &amp;#65;</T>',
+      '  <T n="mood_weight">&#50;</T>',
+      '</I>'
+    ].join('\n')
+    const result = buildCompanionSimData({ tuningType: 'buff', xml })
+    expect(result.kind).toBe('companion')
+    if (result.kind !== 'companion') return
+    expect(result.dropped).toEqual([])
+    const { row } = decodeRow(result.data)
+    expect(row['cas_vfx']).toBe("it's! &#65;")
+    expect(row['mood_weight']).toBe(2)
+  })
+
+  it('does not report an explicitly empty STRING8 as dropped', () => {
+    const result = buildCompanionSimData({
+      tuningType: 'buff',
+      xml: '<I c="Buff" i="buff" n="sims_helper_empty" s="1"><T n="cas_vfx" /><T n="plumbob_vfx"></T></I>'
+    })
+    expect(result.kind === 'companion' && result.dropped).toEqual([])
+  })
+
+  it.each([
+    '<I c="Buff" i="buff" n="sims_helper_x"><T n="cas_vfx">a<bad attr=1>b</T></I>',
+    '<I c="Buff" i="buff" n="sims_helper_x"><T n="mood_weight">2</U></I>',
+    '<I c="Buff" i="buff" n="sims_helper_x"><T n="mood_weight">2</T></I><I n="again" />',
+    '<I c="Buff" i="buff" n="sims_helper_x"><T n="mood_weight">2</T>'
+  ])('skips XML whose tags do not line up: %s', (xml) => {
+    expect(buildCompanionSimData({ tuningType: 'buff', xml }).kind).toBe('skipped')
+  })
+
   it('writes the measured empty-variant hash of each column', () => {
     expect(EMPTY_VARIANT_TYPE_HASH).toBe(0xc1a03855)
     const zone = buildCompanionSimData({
