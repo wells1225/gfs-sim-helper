@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Runs the bpy-free LOD bounds tests (test_lod_bounds.py) with the machine's Python 3, so the LOD1/LOD2
-// post-decimation fit fix is checked on every `npm test`, not only on a PC with Blender.
+// Runs the bpy-free Python tests (test_lod_bounds.py, test_fit_math.py) with the machine's Python 3, so the LOD1/LOD2
+// post-decimation fit fix and the photo scale step are checked on every `npm test`, not only on a PC with Blender.
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,8 +19,8 @@ function findPython(): string | null {
 const python = findPython()
 
 describe('LOD bounds correction (Python, no Blender)', () => {
-  it.skipIf(python === null)('test_lod_bounds.py passes', () => {
-    const run = spawnSync(python!, ['-B', join(PY_DIR, 'test_lod_bounds.py')], { cwd: PY_DIR, encoding: 'utf8' })
+  it.skipIf(python === null).each(['test_lod_bounds.py', 'test_fit_math.py'])('%s passes', (file) => {
+    const run = spawnSync(python!, ['-B', join(PY_DIR, file)], { cwd: PY_DIR, encoding: 'utf8' })
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0)
   })
 

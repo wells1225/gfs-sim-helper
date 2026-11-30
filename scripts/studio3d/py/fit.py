@@ -5,6 +5,8 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
+from fit_math import normalize_factor
+
 
 FLAT_UPWARD_NORMAL_MIN_Z = 0.95
 SLOT_UPWARD_NORMAL_MIN_Z = 0.85
@@ -430,7 +432,7 @@ def fit_mesh_to_archetype(obj, config):
 
     # Mode C / arbitrary-scale normalization into the archetype envelope before contact-plane alignment.
     if normalize_scale:
-        fit_factor = min(env_dx / size_x, env_dy / size_y, env_dz / size_z) * 0.90
+        fit_factor = normalize_factor((size_x, size_y, size_z), (env_dx, env_dy, env_dz), contact_rule is not None)
         if fit_factor > 0.0 and math.isfinite(fit_factor):
             bmin, bmax = compute_blender_bounds(obj)
             scale_mesh_about_base(obj, fit_factor, 0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]))

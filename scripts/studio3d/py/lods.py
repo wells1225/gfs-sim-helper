@@ -3,7 +3,7 @@
 import bmesh
 import bpy
 
-from lod_bounds import correct_lod_coords
+from lod_bounds import LOD0_MAX_CORRECTION, LOD_MAX_CORRECTION, coords_bounds, correct_lod_coords
 
 
 def _triangulate_and_clean(obj):
@@ -129,20 +129,23 @@ def _decimate_to_cap(obj, target_tris, hard_max_tris, max_verts):
         )
 
 
-def _stabilize_lod_bounds(obj, envelope_yup, label):
+def _stabilize_lod_bounds(obj, envelope_yup, label, max_correction, reference_bounds=None):
     """
-    Brings a decimated LOD back inside the archetype envelope and onto the floor (see lod_bounds.py).
+    Brings a decimated LOD back inside the archetype envelope and onto the floor (see lod_bounds.py), then drops any
+    triangle the clamp flattened so no vertex is left with a zero normal. Returns the LOD's bounds afterwards.
     Runs on every LOD: on Tylers_PC a real 1024-res trellis mesh passed fit at LOD0, then LOD2 sank 27 mm below the
-    floor and poked 5 mm out of the envelope, which the old 5 mm LOD0-only tolerance did not catch.
+    floor and poked 5 mm out of the envelope, which the old 5 mm tolerance did not absorb.
     """
-    if envelope_yup is None or len(obj.data.vertices) == 0:
-        return
     coords = [tuple(v.co) for v in obj.data.vertices]
-    fixed = correct_lod_coords(coords, envelope_yup, label)
+    if envelope_yup is None or len(coords) == 0:
+        return None
+    fixed = correct_lod_coords(coords, envelope_yup, label, max_correction, reference_bounds)
     if fixed != coords:
         for vert, co in zip(obj.data.vertices, fixed):
             vert.co = co
         obj.data.update()
+        _triangulate_and_clean(obj)
+    return coords_bounds([tuple(v.co) for v in obj.data.vertices])
 
 
 def generate_lods(source_obj, lod_caps, envelope_yup=None):
@@ -157,7 +160,7 @@ def generate_lods(source_obj, lod_caps, envelope_yup=None):
 
     lod0 = _duplicate_mesh_object(source_obj, "studio3d_lod0")
     _decimate_to_cap(lod0, cap0, cap0, max_verts)
-    _stabilize_lod_bounds(lod0, envelope_yup, "LOD0")
+    lod0_bounds = _stabilize_lod_bounds(lod0, envelope_yup, "LOD0", LOD0_MAX_CORRECTION)
     tris0 = count_triangles(lod0)
 
     # LOD1 hard cap is min(cap1, tris0); heuristically aim for ~55% when LOD0 is already under cap1.
@@ -165,13 +168,13 @@ def generate_lods(source_obj, lod_caps, envelope_yup=None):
     target1 = max(32, int(round(tris0 * 0.55))) if (tris0 > 64 and hard1 == tris0) else hard1
     lod1 = _duplicate_mesh_object(lod0, "studio3d_lod1")
     _decimate_to_cap(lod1, target1, hard1, max_verts)
-    _stabilize_lod_bounds(lod1, envelope_yup, "LOD1")
+    _stabilize_lod_bounds(lod1, envelope_yup, "LOD1", LOD_MAX_CORRECTION, lod0_bounds)
     tris1 = count_triangles(lod1)
 
     hard2 = min(cap2, tris1)
     target2 = max(12, int(round(tris1 * 0.50))) if (tris1 > 32 and hard2 == tris1) else hard2
     lod2 = _duplicate_mesh_object(lod1, "studio3d_lod2")
     _decimate_to_cap(lod2, target2, hard2, max_verts)
-    _stabilize_lod_bounds(lod2, envelope_yup, "LOD2")
+    _stabilize_lod_bounds(lod2, envelope_yup, "LOD2", LOD_MAX_CORRECTION, lod0_bounds)
 
     return [lod0, lod1, lod2]

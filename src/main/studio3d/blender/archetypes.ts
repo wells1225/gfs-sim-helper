@@ -3,7 +3,7 @@ import type { ArchetypeOverrides, BlenderArchetypeSpec } from './types.ts'
 
 /**
  * Default physical fit rules per Studio 3D archetype (Y-up metres, grounded on y = 0, +Z front).
- * PR 3D-10 may override envelope, contactPlane, keepOutBoxes and slots with donor-measured constants.
+ * The side table, lamp, dining chair and armchair use donor-measured constants (PR 3D-10).
  */
 export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArchetypeSpec>> = {
   'wall-painting': {

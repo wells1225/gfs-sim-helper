@@ -2,7 +2,7 @@
 
 import unittest
 
-from lod_bounds import LodFitError, correct_lod_coords
+from lod_bounds import LOD0_MAX_CORRECTION, LodFitError, coords_bounds, correct_lod_coords
 
 # The pass rules validate-output.ts applies to every LOD (Y-up metres).
 TS_ENVELOPE_EPS = 1e-4
@@ -85,6 +85,34 @@ class CorrectLodCoordsTests(unittest.TestCase):
         wide = [blender(p) for p in box_corners_yup(-0.33, 0.0, -0.24, 0.24, 0.5, 0.24)]
         with self.assertRaises(LodFitError):
             correct_lod_coords(wide, TABLETOP_DECOR_ENVELOPE)
+
+    def test_a_shift_that_would_drift_from_lod0_fails_loudly(self):
+        # Decimation dropped LOD2's foot (floats 3.5 cm) and shaved 2 cm off its top: lowering it by 3.5 cm would
+        # put its top 5.5 cm under LOD0's, which validate-output.ts refuses as LOD drift.
+        lod2 = [blender(p) for p in box_corners_yup(-0.24, 0.035, -0.24, 0.24, 0.50, 0.24)]
+        with self.assertRaises(LodFitError):
+            correct_lod_coords(lod2, TABLETOP_DECOR_ENVELOPE, reference_bounds=coords_bounds(LOD0))
+
+    def test_lod1_and_lod2_shifts_do_not_add_up_past_the_drift_limit(self):
+        lod1 = [blender(p) for p in box_corners_yup(-0.24, 0.03, -0.24, 0.24, 0.55, 0.24)]
+        ref = coords_bounds(LOD0)
+        fixed1 = correct_lod_coords(lod1, TABLETOP_DECOR_ENVELOPE, reference_bounds=ref)
+        self.assertEqual(ts_would_accept(fixed1, TABLETOP_DECOR_ENVELOPE, LOD0), [])
+        # LOD2 starts from the corrected LOD1 (Blender z is up), floats 2.5 cm and loses 2.5 cm off its top.
+        lod2 = [(c[0], c[1], c[2] + 0.025 if c[2] < 0.1 else c[2] - 0.025) for c in fixed1]
+        try:
+            fixed2 = correct_lod_coords(lod2, TABLETOP_DECOR_ENVELOPE, reference_bounds=ref)
+        except LodFitError:
+            return
+        self.assertEqual(ts_would_accept(fixed2, TABLETOP_DECOR_ENVELOPE, LOD0), [])
+
+    def test_lod0_gets_only_the_small_tolerance(self):
+        lod0 = [blender(p) for p in box_corners_yup(-0.24, -0.02, -0.24, 0.24, 0.5, 0.24)]
+        with self.assertRaises(LodFitError):
+            correct_lod_coords(lod0, TABLETOP_DECOR_ENVELOPE, max_correction=LOD0_MAX_CORRECTION)
+        tiny = [blender(p) for p in box_corners_yup(-0.24, -0.004, -0.24, 0.24, 0.5, 0.254)]
+        fixed = correct_lod_coords(tiny, TABLETOP_DECOR_ENVELOPE, max_correction=LOD0_MAX_CORRECTION)
+        self.assertEqual(ts_would_accept(fixed, TABLETOP_DECOR_ENVELOPE, fixed), [])
 
     def test_no_envelope_or_no_vertices_is_a_no_op(self):
         self.assertEqual(correct_lod_coords([], TABLETOP_DECOR_ENVELOPE), [])

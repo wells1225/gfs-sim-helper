@@ -225,6 +225,7 @@ describe('furniture templates compile into packages the decoder and admit accept
     const objd = decoded.resources.find((r) => r.decoded.kind === 'OBJD')!.decoded
     if (objd.kind !== 'OBJD') throw new Error('expected OBJD')
     expect(objd.value.byName.Tuning).toEqual({ kind: 'string', text: donor.tuningName })
+    expect(objd.value.byName.TuningID).toMatchObject({ kind: 'u64', value: donor.tuningId })
     expect(objd.value.byName.SimoleonPrice).toEqual({ kind: 'number', value: FURNITURE_TEMPLATES[archetype].price })
     for (const [prop, key] of [['Rig', donor.rigKey], ['Slot', donor.slotKey], ['Footprint', donor.footprintKey]] as const) {
       const value = objd.value.byName[prop]
@@ -311,6 +312,8 @@ describe('checkFurnitureFit: seat and top planes, keep-out boxes and slots', () 
       reason: 'exceeds-envelope',
       message: "This doesn't fit as a lamp. Try Tabletop Decor or Floor Plant instead."
     })
+    const wide = [...lamp(), makeBox([-0.25, 0.45, -0.18], [0.25, 0.6, 0.18])]
+    expect(checkFurnitureFit('lamp', allLods(wide))).toMatchObject({ ok: false, reason: 'exceeds-envelope' })
   })
 
   it('checks every LOD, not only LOD0: a sunken LOD2 is refused', () => {
@@ -321,5 +324,10 @@ describe('checkFurnitureFit: seat and top planes, keep-out boxes and slots', () 
     expect(checkFurnitureFit('dining-chair', lods)).toMatchObject({ ok: false, reason: 'exceeds-envelope' })
 
     expect(checkFurnitureFit('dining-chair', [merge(diningChair(), 1)])).toMatchObject({ ok: false, reason: 'empty-mesh' })
+
+    // A lower LOD that lost the top 10 cm of its backrest is still inside the envelope but far from LOD0.
+    const shortBack = diningChair().map((part, i) => (i === 1 ? makeBox([-0.22, 0.481, -0.22], [0.22, 0.9, -0.16]) : part))
+    const drifted = [merge(diningChair(), 0), merge(shortBack, 1), merge(diningChair(), 2)]
+    expect(checkFurnitureFit('dining-chair', drifted)).toMatchObject({ ok: false, reason: 'invalid-mesh' })
   })
 })

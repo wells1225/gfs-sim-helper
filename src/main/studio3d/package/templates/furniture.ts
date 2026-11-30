@@ -7,6 +7,7 @@ import {
   checkContactPlane,
   checkGroundingAndSize,
   checkKeepOutBoxes,
+  checkLodBoundsDrift,
   checkSurfaceSlots
 } from '../../blender/geometry-checks.ts'
 import type { BlenderArchetypeSpec, FitRefusalReason } from '../../blender/types.ts'
@@ -45,7 +46,8 @@ export type FurnitureFitResult =
   | { ok: false; reason: FitRefusalReason | 'invalid-mesh'; message: string; detail: string }
 
 /**
- * Checks finished LODs against the template before compiling: every LOD inside the envelope and on the floor; LOD0's
+ * Checks finished LODs against the template before compiling: every LOD inside the envelope, on the floor and close to
+ * LOD0's bounds; LOD0's
  * seat or top within 1 cm of the donor's height, nothing in the keep-out boxes, and the top under every slot.
  * A refusal carries the archetype's plain suggestion, e.g. "This doesn't fit as a dining chair, try Armchair or Decor."
  */
@@ -61,6 +63,7 @@ export function checkFurnitureFit(archetype: FurnitureArchetype, lods: readonly 
   const lod0 = lods.find((lod) => lod.lod === 0)
   if (lod0 === undefined) return refuse('empty-mesh', 'LOD0 is missing')
 
+  const bounds = new Map<number, NonNullable<ReturnType<typeof validateMeshLod>['bounds']>>()
   for (const lod of lods) {
     const checked = validateMeshLod(lod, donor.archetypeCategory, donor.envelope)
     const first = checked.issues[0]
@@ -69,6 +72,11 @@ export function checkFurnitureFit(archetype: FurnitureArchetype, lods: readonly 
     }
     const ground = checkGroundingAndSize(checked.bounds, fit.minDimensions, fit.groundTolerance, `LOD${lod.lod}`)
     if (ground !== null) return refuse(ground.reason ?? 'invalid-mesh', ground.detail)
+    bounds.set(lod.lod, checked.bounds)
+  }
+  for (const [lod, lower] of bounds) {
+    const drift = lod === 0 ? null : checkLodBoundsDrift(bounds.get(0)!, lower, lod)
+    if (drift !== null) return refuse('invalid-mesh', drift.detail)
   }
 
   const contact = fit.contactPlane === null ? null : checkContactPlane(lod0, fit.contactPlane)
