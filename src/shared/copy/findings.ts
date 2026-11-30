@@ -48,7 +48,7 @@ export function folderInOneDriveWords(): FindingWords {
   return {
     title: 'Your Sims folder is inside OneDrive',
     detail:
-      'OneDrive keeps syncing files while the game is using them, which can make mods go missing or the game crash. It is worth testing with OneDrive paused while you play.'
+      'OneDrive keeps syncing files while the game is using them, which can make mods go missing or keep the game from starting. Many players have this and never notice, but if something seems wrong it is worth testing with OneDrive paused while you play.'
   }
 }
 
@@ -112,7 +112,7 @@ export function brokenPackageWords(input: { count: number }): FindingWords {
   const one = input.count === 1
   return {
     title: one ? 'A mod file is broken' : `${input.count} mod files are broken`,
-    detail: `${one ? 'This file is' : 'These files are'} damaged or didn't finish downloading, so the game can't read ${itThem(input.count)}. Broken CC and mods like this can make the game crash. Setting ${itThem(input.count)} aside is safe, and you can download a fresh copy from where you got ${itThem(input.count)}.`
+    detail: `${one ? 'This file looks' : 'These files look'} damaged or incomplete, so the game may be unable to read ${itThem(input.count)}. Broken CC and mods like this can make the game crash. Setting ${itThem(input.count)} aside is safe, and you can download a fresh copy from where you got ${itThem(input.count)}.`
   }
 }
 
@@ -151,7 +151,7 @@ export function staleThumbnailCacheWords(): FindingWords {
   return {
     title: 'The thumbnail cache is older than your latest mod change',
     detail:
-      'Clearing the cache after changing mods helps the game show them properly. The game rebuilds these files on its own, so nothing is lost.'
+      'Clearing the cache after changing mods is a quick thing worth trying: it can help the game show them properly. The game rebuilds these files on its own, so nothing is lost.'
   }
 }
 

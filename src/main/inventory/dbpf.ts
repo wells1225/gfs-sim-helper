@@ -143,21 +143,88 @@ function validateIndexFlagsAndSize(
   return { ok: true, hasConstType, hasConstGroup, hasConstInstHigh }
 }
 
-export async function readDbpfIndex(file: string): Promise<DbpfIndex> {
+const DELETED_RECORD = 0xffe0
+const EXTENDED_SIZE_BIT = 0x80000000
+
+type IndexWalk = { ok: true; keys: ResourceKey[] } | { ok: false; detail: string }
+
+/**
+ * Reads every index entry and checks that each resource's bytes lie inside the file. A deleted record or a
+ * zero-length resource carries no bytes, so its offset is never checked. Keys are kept only when asked for.
+ */
+function walkIndex(indexBuf: Uint8Array, entryCount: number, fileSize: number, keepKeys: boolean): IndexWalk {
+  const view = new DataView(indexBuf.buffer, indexBuf.byteOffset, indexBuf.byteLength)
+  const validated = validateIndexFlagsAndSize(view.getUint32(0, true), entryCount, indexBuf.byteLength)
+  if (!validated.ok) return validated
+
+  let cursor = 4
+  const constant = (present: boolean): number => {
+    if (!present) return 0
+    const value = view.getUint32(cursor, true)
+    cursor += 4
+    return value
+  }
+  const constType = constant(validated.hasConstType)
+  const constGroup = constant(validated.hasConstGroup)
+  const constInstHigh = constant(validated.hasConstInstHigh)
+  const perEntry = (present: boolean, fallback: number): number => {
+    if (present) return fallback
+    const value = view.getUint32(cursor, true)
+    cursor += 4
+    return value
+  }
+
+  const keys: ResourceKey[] = keepKeys ? new Array(entryCount) : []
+  for (let i = 0; i < entryCount; i += 1) {
+    const typeVal = perEntry(validated.hasConstType, constType)
+    const groupVal = perEntry(validated.hasConstGroup, constGroup)
+    const instHighVal = perEntry(validated.hasConstInstHigh, constInstHigh)
+    const instLowVal = view.getUint32(cursor, true)
+    const offset = view.getUint32(cursor + 4, true)
+    const storedSize = (view.getUint32(cursor + 8, true) & ~EXTENDED_SIZE_BIT) >>> 0
+    const compression = view.getUint16(cursor + 16, true)
+    // instanceLow (4) + offset (4) + stored size (4) + memory size (4) + compression (2) + committed (2)
+    cursor += 20
+
+    if (compression !== DELETED_RECORD && storedSize > 0) {
+      if (offset < DBPF_HEADER_SIZE || offset + storedSize > fileSize) {
+        return {
+          ok: false,
+          detail: `Resource ${i} range [${offset}, ${offset + storedSize}) falls outside ${fileSize}-byte file`
+        }
+      }
+    }
+
+    if (keepKeys) {
+      keys[i] = {
+        type: `0x${hex8(typeVal)}`,
+        group: `0x${hex8(groupVal)}`,
+        instance: `0x${hex8(instHighVal)}${hex8(instLowVal)}`
+      }
+    }
+  }
+  return { ok: true, keys }
+}
+
+type IndexRead =
+  | { ok: true; keys: ResourceKey[]; entryCount: number }
+  | { ok: false; result: Exclude<DbpfIndex, { status: 'ok' }> }
+
+async function readIndex(file: string, keepKeys: boolean): Promise<IndexRead> {
   let fh: ReadOnlyFile
   try {
     fh = await openForRead(file)
   } catch (err) {
-    return { status: 'unreadable', detail: formatError(err) }
+    return { ok: false, result: { status: 'unreadable', detail: formatError(err) } }
   }
 
   try {
     const check = await readAndCheckHeader(fh)
     if (check.status === 'empty-ok') {
-      return { status: 'ok', keys: [] }
+      return { ok: true, keys: [], entryCount: 0 }
     }
     if (check.status !== 'needs-index') {
-      return check
+      return { ok: false, result: check }
     }
 
     const indexBuf = new Uint8Array(check.indexSize)
@@ -165,120 +232,33 @@ export async function readDbpfIndex(file: string): Promise<DbpfIndex> {
     try {
       bytesRead = await fh.read(indexBuf, Number(check.indexOffset), check.indexSize)
     } catch (err) {
-      return { status: 'unreadable', detail: formatError(err) }
+      return { ok: false, result: { status: 'unreadable', detail: formatError(err) } }
     }
 
     if (bytesRead < check.indexSize) {
       return {
-        status: 'broken',
-        problem: 'bad-index',
-        detail: `Read only ${bytesRead} of ${check.indexSize} index bytes`
+        ok: false,
+        result: { status: 'broken', problem: 'bad-index', detail: `Read only ${bytesRead} of ${check.indexSize} index bytes` }
       }
     }
 
-    const view = new DataView(indexBuf.buffer, indexBuf.byteOffset, indexBuf.byteLength)
-    const flags = view.getUint32(0, true)
-    const validated = validateIndexFlagsAndSize(flags, check.entryCount, check.indexSize)
-    if (!validated.ok) {
-      return { status: 'broken', problem: 'bad-index', detail: validated.detail }
+    const walk = walkIndex(indexBuf, check.entryCount, fh.size, keepKeys)
+    if (!walk.ok) {
+      return { ok: false, result: { status: 'broken', problem: 'bad-index', detail: walk.detail } }
     }
-
-    let cursor = 4
-    let constType = 0
-    let constGroup = 0
-    let constInstHigh = 0
-
-    if (validated.hasConstType) {
-      constType = view.getUint32(cursor, true)
-      cursor += 4
-    }
-    if (validated.hasConstGroup) {
-      constGroup = view.getUint32(cursor, true)
-      cursor += 4
-    }
-    if (validated.hasConstInstHigh) {
-      constInstHigh = view.getUint32(cursor, true)
-      cursor += 4
-    }
-
-    const keys: ResourceKey[] = new Array(check.entryCount)
-    for (let i = 0; i < check.entryCount; i += 1) {
-      let typeVal = constType
-      if (!validated.hasConstType) {
-        typeVal = view.getUint32(cursor, true)
-        cursor += 4
-      }
-
-      let groupVal = constGroup
-      if (!validated.hasConstGroup) {
-        groupVal = view.getUint32(cursor, true)
-        cursor += 4
-      }
-
-      let instHighVal = constInstHigh
-      if (!validated.hasConstInstHigh) {
-        instHighVal = view.getUint32(cursor, true)
-        cursor += 4
-      }
-
-      const instLowVal = view.getUint32(cursor, true)
-      // Skip instanceLow (4) + offset (4) + compressedSize (4) + uncompressedSize (4) + compression (2) + committed (2)
-      cursor += 20
-
-      keys[i] = {
-        type: `0x${hex8(typeVal)}`,
-        group: `0x${hex8(groupVal)}`,
-        instance: `0x${hex8(instHighVal)}${hex8(instLowVal)}`
-      }
-    }
-
-    return { status: 'ok', keys }
+    return { ok: true, keys: walk.keys, entryCount: check.entryCount }
   } finally {
     await fh.close()
   }
 }
 
+export async function readDbpfIndex(file: string): Promise<DbpfIndex> {
+  const read = await readIndex(file, true)
+  return read.ok ? { status: 'ok', keys: read.keys } : read.result
+}
+
+/** What the scan reads: the whole index is checked, as in readDbpfIndex, but only the count is kept. */
 export async function readDbpfSummary(file: string): Promise<DbpfSummary> {
-  let fh: ReadOnlyFile
-  try {
-    fh = await openForRead(file)
-  } catch (err) {
-    return { status: 'unreadable', detail: formatError(err) }
-  }
-
-  try {
-    const check = await readAndCheckHeader(fh)
-    if (check.status === 'empty-ok') {
-      return { status: 'ok', keyCount: 0 }
-    }
-    if (check.status !== 'needs-index') {
-      return check
-    }
-
-    const flagsBuf = new Uint8Array(4)
-    let bytesRead: number
-    try {
-      bytesRead = await fh.read(flagsBuf, Number(check.indexOffset), 4)
-    } catch (err) {
-      return { status: 'unreadable', detail: formatError(err) }
-    }
-
-    if (bytesRead < 4) {
-      return {
-        status: 'broken',
-        problem: 'bad-index',
-        detail: `Read only ${bytesRead} of 4 index flag bytes`
-      }
-    }
-
-    const flags = new DataView(flagsBuf.buffer, flagsBuf.byteOffset, 4).getUint32(0, true)
-    const validated = validateIndexFlagsAndSize(flags, check.entryCount, check.indexSize)
-    if (!validated.ok) {
-      return { status: 'broken', problem: 'bad-index', detail: validated.detail }
-    }
-
-    return { status: 'ok', keyCount: check.entryCount }
-  } finally {
-    await fh.close()
-  }
+  const read = await readIndex(file, false)
+  return read.ok ? { status: 'ok', keyCount: read.entryCount } : read.result
 }

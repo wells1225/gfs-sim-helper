@@ -11,11 +11,11 @@ exports[`finding words > match the reviewed snapshot 1`] = `
     "title": "2 zipped files are in your mods folder",
   },
   "broken-package: 1": {
-    "detail": "This file is damaged or didn't finish downloading, so the game can't read it. Broken CC and mods like this can make the game crash. Setting it aside is safe, and you can download a fresh copy from where you got it.",
+    "detail": "This file looks damaged or incomplete, so the game may be unable to read it. Broken CC and mods like this can make the game crash. Setting it aside is safe, and you can download a fresh copy from where you got it.",
     "title": "A mod file is broken",
   },
   "broken-package: 3": {
-    "detail": "These files are damaged or didn't finish downloading, so the game can't read them. Broken CC and mods like this can make the game crash. Setting them aside is safe, and you can download a fresh copy from where you got them.",
+    "detail": "These files look damaged or incomplete, so the game may be unable to read them. Broken CC and mods like this can make the game crash. Setting them aside is safe, and you can download a fresh copy from where you got them.",
     "title": "3 mod files are broken",
   },
   "crash-without-cause: 1": {
@@ -43,7 +43,7 @@ exports[`finding words > match the reviewed snapshot 1`] = `
     "title": "2 mod files are extra copies",
   },
   "folder-in-onedrive": {
-    "detail": "OneDrive keeps syncing files while the game is using them, which can make mods go missing or the game crash. It is worth testing with OneDrive paused while you play.",
+    "detail": "OneDrive keeps syncing files while the game is using them, which can make mods go missing or keep the game from starting. Many players have this and never notice, but if something seems wrong it is worth testing with OneDrive paused while you play.",
     "title": "Your Sims folder is inside OneDrive",
   },
   "log-names-mod: CurseForge mod, last exception": {
@@ -111,7 +111,7 @@ exports[`finding words > match the reviewed snapshot 1`] = `
     "title": "3 script mods are buried too deep in folders",
   },
   "stale-thumbnail-cache": {
-    "detail": "Clearing the cache after changing mods helps the game show them properly. The game rebuilds these files on its own, so nothing is lost.",
+    "detail": "Clearing the cache after changing mods is a quick thing worth trying: it can help the game show them properly. The game rebuilds these files on its own, so nothing is lost.",
     "title": "The thumbnail cache is older than your latest mod change",
   },
   "two-sims-folders: 2": {
