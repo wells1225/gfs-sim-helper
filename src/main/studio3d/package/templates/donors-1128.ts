@@ -430,8 +430,8 @@ const LIVE_RCOL = {
 
 /**
  * The measured donor laid over the K1 base. `envelope` is the space a creation may fill (kept as the same object, so a
- * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Stays a
- * placeholder until Tyler's live K1 check passes.
+ * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Measured and live
+ * checked: Tyler's live boot (Sims 4 1.129.39.1030, 2026-11-29) loaded them with no crash or exception.
  */
 export function shippedDonorProfile(archetype: DonorArchetype, envelope?: BoundingBox3D): DonorProfile {
   const m = MEASURED_DONORS[archetype]
@@ -440,7 +440,7 @@ export function shippedDonorProfile(archetype: DonorArchetype, envelope?: Boundi
     ...base,
     id: `${m.name}@${DONOR_GAME_VERSION}`,
     gameVersion: DONOR_GAME_VERSION,
-    isPlaceholder: true,
+    isPlaceholder: false,
     archetypeCategory: m.category,
     rigKey: { type: RESOURCE_TYPES.RIG, group: 0, instance: m.rigInstance },
     slotKey: m.slotInstance === 0n ? { type: 0, group: 0, instance: 0n } : { type: RESOURCE_TYPES.RSLT, group: 0, instance: m.slotInstance },

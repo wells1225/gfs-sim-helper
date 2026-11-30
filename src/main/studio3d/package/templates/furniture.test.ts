@@ -192,8 +192,8 @@ describe('furniture templates: the measured 1.128.90.1030 ClientDeltaBuild0 dono
     expect(FURNITURE_TEMPLATES.armchair.fit.keepOutBoxes.map((b) => b.id)).toEqual(['sitting-volume'])
   })
 
-  it('stays a placeholder and says which fields were not measured', () => {
-    for (const archetype of FURNITURE_ARCHETYPES) expect(FURNITURE_TEMPLATES[archetype].donor.isPlaceholder).toBe(true)
+  it('ships measured, live-checked donors and says which fields were not measured', () => {
+    for (const archetype of FURNITURE_ARCHETYPES) expect(FURNITURE_TEMPLATES[archetype].donor.isPlaceholder).toBe(false)
     expect(NOT_FROM_DONOR.length).toBeGreaterThan(0)
     expect(isFurnitureArchetype('armchair')).toBe(true)
     expect(isFurnitureArchetype('rug')).toBe(false)
@@ -202,7 +202,7 @@ describe('furniture templates: the measured 1.128.90.1030 ClientDeltaBuild0 dono
 })
 
 describe('furniture templates compile into packages the decoder and admit accept', () => {
-  it.each(FURNITURE_ARCHETYPES)('%s: refuses the placeholder donor unless allowed, then round-trips with zero errors', (archetype) => {
+  it.each(FURNITURE_ARCHETYPES)('%s: refuses a placeholder donor unless allowed, and its shipped donor round-trips with zero errors', (archetype) => {
     const input = furnitureCompileInput({
       projectId: `s3-20261129-120000-${archetype.slice(0, 4)}`,
       title: `My ${archetype}`,
@@ -211,11 +211,13 @@ describe('furniture templates compile into packages the decoder and admit accept
       swatches: [SWATCH]
     })
 
-    const refused = compileObjectPackage(input)
+    const placeholder = { ...input, donor: { ...input.donor, isPlaceholder: true } }
+    const refused = compileObjectPackage(placeholder)
     expect(refused.ok).toBe(false)
     if (!refused.ok) expect(refused.reasons.join(' ')).toMatch(/placeholder/i)
+    expect(compileObjectPackage({ ...placeholder, allowPlaceholderDonor: true }).ok).toBe(true)
 
-    const compiled = compileObjectPackage({ ...input, allowPlaceholderDonor: true })
+    const compiled = compileObjectPackage(input)
     if (!compiled.ok) throw new Error(`${archetype} did not compile: ${compiled.reasons.join('; ')}`)
 
     const decoded = decodePackage(compiled.bytes)

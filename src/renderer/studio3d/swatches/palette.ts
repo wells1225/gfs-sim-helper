@@ -5,10 +5,10 @@ export const SWATCHES_AT_MOST = 8
 /** Same as main's SWATCH_NAME_CODE_POINTS_AT_MOST. */
 export const SWATCH_NAME_AT_MOST = 30
 /**
- * Same as main's MULTI_SWATCH_LIVE_CHECKED: until Tyler has checked colors in the live game, Add to my game puts in
- * the original only, and the picker says so.
+ * Same as main's MULTI_SWATCH_LIVE_CHECKED (a test checks). Were it false, Add to my game would put in the original
+ * only, and the picker would say so.
  */
-export const COLORS_IN_GAME_YET = false
+export const COLORS_IN_GAME_YET = true
 
 /** Soft, homey colors that suit Sims rooms. */
 export const COZY_PALETTE: readonly Studio3dSwatchSpec[] = [

@@ -65,10 +65,10 @@ export const SWATCH_NAME_CODE_POINTS_AT_MOST = 30
 export const MTST_SWATCH_STATE = 0
 
 /**
- * False until Tyler has seen a creation with two or more colors in the live game (plan §3.2 live checklist,
- * "swatches"). While false, a package with more than one color is refused for her game; tests opt in.
+ * True since Tyler's live-game check of a creation with two or more colors (plan §3.2 live checklist, "swatches";
+ * Sims 4 1.129.39.1030, 2026-11-29). Were it false, a package with more than one color would be refused for her game.
  */
-export const MULTI_SWATCH_LIVE_CHECKED = false
+export const MULTI_SWATCH_LIVE_CHECKED = true
 
 const HEX = /^#[0-9a-f]{6}$/
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g

@@ -119,8 +119,8 @@ export interface DescribeDonor {
   /** The donor's model bounds, Y-up like archetypes.ts. */
   envelopeModl: { min: Vec3; max: Vec3 }
   cobj: Pick<DonorProfile['cobj'], 'placementFlagsLow' | 'slotTypeSet' | 'slotDecoSize'>
-  /** True until every field the compiler writes is measured and one has loaded in the game. */
-  isPlaceholder: true
+  /** False: every field the compiler writes is measured, and they loaded in Tyler's live game check. */
+  isPlaceholder: boolean
 }
 
 function describeDonor(archetype: DescribeArchetype): DescribeDonor {
@@ -141,7 +141,7 @@ function describeDonor(archetype: DescribeArchetype): DescribeDonor {
       slotTypeSet: profile.cobj.slotTypeSet,
       slotDecoSize: profile.cobj.slotDecoSize
     },
-    isPlaceholder: true
+    isPlaceholder: profile.isPlaceholder === true
   }
 }
 

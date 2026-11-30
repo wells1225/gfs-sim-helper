@@ -75,10 +75,10 @@ describe('modular kit', () => {
     expect(bad(() => 'not a list')).toBeNull()
   })
 
-  it('compiles every kind into a package once its donor is measured (placeholder allowed in this test only)', () => {
+  it('compiles every kind into a package with its measured donor, and refuses a placeholder donor', () => {
     const texture = modularTexture()
     for (const archetype of MODULAR_ARCHETYPES) {
-      expect(modularDonor(archetype).isPlaceholder).toBe(true) // nothing reaches Mods before Tyler's live check
+      expect(modularDonor(archetype).isPlaceholder).toBe(false) // measured and live checked
       const input = modularCompileInput({
         projectId: 's3-20261129-120000-abcd',
         title: 'My builder piece',
@@ -91,11 +91,8 @@ describe('modular kit', () => {
           sortPriority: 0
         }
       })
-      expect(compileObjectPackage(input).ok).toBe(false)
-      const compiled = compileObjectPackage({
-        ...input,
-        allowPlaceholderDonor: true
-      })
+      expect(compileObjectPackage({ ...input, donor: { ...input.donor, isPlaceholder: true } }).ok).toBe(false)
+      const compiled = compileObjectPackage(input)
       expect(compiled.ok, compiled.ok ? '' : compiled.reasons.join('; ')).toBe(true)
     }
   })

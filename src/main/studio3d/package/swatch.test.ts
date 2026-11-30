@@ -155,12 +155,10 @@ describe('compileSwatchPackage', () => {
     expect(viaSwatch.sha256).toBe(single.sha256)
   })
 
-  it('refuses more than one color until Tyler has checked colors in the live game', () => {
+  it('compiles more than one color with no opt-in, now that Tyler has checked colors in the live game', () => {
+    expect(MULTI_SWATCH_LIVE_CHECKED).toBe(true)
     const result = compileSwatchPackage(cubeWith(PALETTE.slice(0, 1)))
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.why).toBe('validation-failed')
-    expect(result.reasons.join('\n')).toMatch(/live-game check/)
+    expect(result.ok, result.ok ? '' : result.reasons.join('\n')).toBe(true)
   })
 
   for (const count of [2, 5, STUDIO3D_SWATCHES_AT_MOST]) {
@@ -382,16 +380,17 @@ describe('the picker and main agree', () => {
 describe('withSwatches', () => {
   const plan = planSwatches(ORIGINAL, [{ name: 'Sage', colorHex: '#a3b18a' }])!
 
-  it('keeps only the original until the live check, so the package is what it was before colors', () => {
+  it('keeps only the original when not live checked, so the package is what it was before colors', () => {
     const input = cubeWith([])
-    expect(withSwatches(input, plan).swatches).toEqual(input.swatches)
+    expect(withSwatches(input, plan, false).swatches).toEqual(input.swatches)
     const before = compileObjectPackage(input)
-    const now = compileSwatchPackage(withSwatches(input, plan))
+    const now = compileSwatchPackage(withSwatches(input, plan, false))
     expect(before.ok && now.ok && before.sha256 === now.sha256).toBe(true)
   })
 
-  it('puts every color in once checked', () => {
+  it('puts every color in once checked, which is the shipped default', () => {
     const input = cubeWith([])
+    expect(withSwatches(input, plan).swatches).toEqual(withSwatches(input, plan, true).swatches)
     const all = withSwatches(input, plan, true)
     expect(all.swatches.map((s) => s.name)).toEqual(['original', 'color-a3b18a'])
     expect(compileAll(all).ok).toBe(true)

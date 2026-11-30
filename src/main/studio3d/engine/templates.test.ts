@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { DESCRIBE_ARCHETYPES, DESCRIBE_DONORS } from './templates.ts'
 
 describe('Describe it donors', () => {
-  it('holds the measured base-game object for every kind, from game 1.128.90.1030, still a placeholder', () => {
+  it('holds the measured base-game object for every kind, from game 1.128.90.1030, measured and live checked', () => {
     for (const archetype of DESCRIBE_ARCHETYPES) {
       const donor = DESCRIBE_DONORS[archetype]
       expect(donor.gameVersion).toBe('1.128.90.1030')
-      expect(donor.isPlaceholder).toBe(true)
+      expect(donor.isPlaceholder).toBe(false)
       expect(donor.rigKey).toMatchObject({ type: 0x8eaf13de, group: 0 })
       expect(donor.slotKey).toMatchObject({ type: 0xd3044521, group: 0 })
       expect(donor.footprintKey).toMatchObject({ type: 0xd382bf57, group: 0 })
