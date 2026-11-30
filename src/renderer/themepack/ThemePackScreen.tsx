@@ -1,6 +1,6 @@
 import { AlertTriangle, Info, RefreshCw, Send, Wallet } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FixOutcome, ThemePackStatus, ThemePackView } from '../../shared/model.ts'
+import type { FixOutcome, ThemePackBuildOutcome, ThemePackStatus, ThemePackView } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card } from '../components/ui/card.tsx'
@@ -20,6 +20,7 @@ import {
 } from './active-call.ts'
 import { IdeaCard, type IdeaStep } from './IdeaCard.tsx'
 import { PackList } from './PackList.tsx'
+import { LEFT_OUT_NOTE } from './words.ts'
 
 interface Notice {
   tone: 'ok' | 'info' | 'warn'
@@ -41,6 +42,15 @@ const NOT_DELETED: Notice = {
   history: true
 }
 const UNEXPECTED: Notice = { tone: 'warn', title: 'Something went wrong', detail: 'Nothing was changed. Try again in a moment.' }
+
+function buildNotice(outcome: ThemePackBuildOutcome): Notice {
+  if (outcome.status === 'ready') {
+    const detail = 'Click Add to my game when you want to play with it.'
+    return { tone: 'ok', title: 'Your theme pack is ready', detail: outcome.leftOut > 0 ? `${detail} ${LEFT_OUT_NOTE}` : detail }
+  }
+  if (outcome.status === 'failed') return { tone: 'warn', title: 'Your theme pack isn’t finished yet', detail: outcome.message }
+  return { tone: 'warn', title: 'Your theme pack isn’t finished yet', detail: 'Sims Helper can’t finish it right now. Try again in a moment.' }
+}
 
 function installNotice(outcome: FixOutcome): Notice {
   if (outcome.status === 'done') return ADDED
@@ -65,6 +75,7 @@ export function ThemePackScreen() {
   const [checkError, setCheckError] = useState(false)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [buildingId, setBuildingId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
 
@@ -179,6 +190,24 @@ export function ThemePackScreen() {
     } finally {
       fileBusy.current = false
       if (mounted.current) setInstallingId(null)
+      await refresh()
+    }
+  }
+
+  // Makes a saved plan's furniture and builds the pack. Nothing is sent to Claude, so nothing is spent.
+  const onBuild = async (pack: ThemePackView) => {
+    if (!api || fileBusy.current) return
+    fileBusy.current = true
+    setBuildingId(pack.packId)
+    setNotice(null)
+    try {
+      const outcome = await api.invoke('themepack:build', { packId: pack.packId })
+      if (mounted.current) setNotice(buildNotice(outcome))
+    } catch {
+      if (mounted.current) setNotice(UNEXPECTED)
+    } finally {
+      fileBusy.current = false
+      if (mounted.current) setBuildingId(null)
       await refresh()
     }
   }
@@ -311,11 +340,13 @@ export function ThemePackScreen() {
 
       <PackList
         packs={packs}
-        busy={api === null || installingId !== null || deletingId !== null}
+        busy={api === null || installingId !== null || deletingId !== null || buildingId !== null}
         installingId={installingId}
         deletingId={deletingId}
+        buildingId={buildingId}
         confirmDeleteId={confirmDeleteId}
         onInstall={(pack) => void onInstall(pack)}
+        onBuild={(pack) => void onBuild(pack)}
         onAskDelete={(pack) => setConfirmDeleteId(pack.packId)}
         onConfirmDelete={(pack) => void onConfirmDelete(pack)}
         onKeep={() => setConfirmDeleteId(null)}

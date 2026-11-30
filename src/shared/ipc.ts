@@ -63,6 +63,7 @@ import type {
   Studio3dPreviewMesh,
   Studio3dProject,
   Symptom,
+  ThemePackBuildOutcome,
   ThemePackCancel,
   ThemePackPlanOutcome,
   ThemePackPreview,
@@ -181,6 +182,7 @@ export interface IpcInvoke {
   'themepack:cancel': { req: { packId: string }; res: ThemePackCancel }
   'themepack:install': { req: { packId: string }; res: FixOutcome } // backup first, Undo in History
   'themepack:delete': { req: { packId: string }; res: FixOutcome } // Sims Helper's own copy; refused while in her game
+  'themepack:build': { req: { packId: string }; res: ThemePackBuildOutcome } // Finish building a saved draft; no paid call
 }
 
 export interface IpcEvents {
@@ -280,7 +282,8 @@ export const INVOKE_CHANNELS = [
   'themepack:plan',
   'themepack:cancel',
   'themepack:install',
-  'themepack:delete'
+  'themepack:delete',
+  'themepack:build'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

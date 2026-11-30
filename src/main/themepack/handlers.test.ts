@@ -12,7 +12,8 @@ import type { Host } from '../locate/host.ts'
 import type { AppContext, MakerMessage, MakerReply, MakerUsage } from '../ports.ts'
 import { createContext } from '../services.ts'
 import type { ThemePackObjectSource } from './build.ts'
-import { completeDraftBuild, themePackHandlers, type ThemePackChannel } from './handlers.ts'
+import { completeDraftBuild, themePackHandlers, type ThemePackChannel, type ThemePackHandlerOptions } from './handlers.ts'
+import { generatePackObjectSources } from './objects/index.ts'
 import { chairInput, lampInput } from './objects/test-fixtures.ts'
 import { buildOutlineSystemPrompt, buildTuningSystemPrompt, scriptSlugOf } from './planner/prompts.ts'
 import { OBJECTS, TUNINGS, TUNING_XML, outlineJson } from './planner/test-fixtures.ts'
@@ -36,7 +37,12 @@ interface World {
   stateDir: string
   ctx: AppContext
   calls: MakerMessage[]
-  handlers(answer?: Answer, enabled?: boolean): ReturnType<typeof themePackHandlers>
+  handlers(answer?: Answer, enabled?: boolean, generateObjects?: ThemePackHandlerOptions['generateObjects']): ReturnType<typeof themePackHandlers>
+}
+
+/** A 3D maker that cannot make anything, so a pack with objects stays a saved draft. */
+const cannotMake: NonNullable<ThemePackHandlerOptions['generateObjects']> = () => {
+  throw new Error('the 3D maker is not available')
 }
 
 const text = (body: string): MakerReply => ({ status: 'text', text: body, usage: USAGE })
@@ -88,9 +94,10 @@ async function makeWorld(key: 'set' | 'not-set' = 'set'): Promise<World> {
     stateDir: paths.stateDir,
     ctx,
     calls,
-    handlers: (answer = gameplayOnly, enabled = true) =>
+    handlers: (answer = gameplayOnly, enabled = true, generateObjects) =>
       themePackHandlers(ctx, {
         enabled,
+        ...(generateObjects !== undefined ? { generateObjects } : {}),
         async callModel(message) {
           calls.push(message)
           const kind = message.system === outlineSystem ? 'outline' : message.system === tuningSystem ? 'tuning' : 'script'
@@ -139,6 +146,25 @@ function withObjects(script: { packId: string | null } | null = null): Answer {
   }
 }
 
+/** As withObjects, with the armchair linked to its own GameObject tuning. */
+function withChairTuning(script: { packId: string | null } | null = null): Answer {
+  const chair = { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair', summary: 'The plaid chair.', usesStrings: [], usesTunings: [] }
+  const base = withObjects(script)
+  return (kind, name) => {
+    if (kind === 'outline') {
+      return text(
+        outlineJson({
+          objects: [{ ...OBJECTS[0], tuningId: 'chair-tuning' }, OBJECTS[1]],
+          tunings: [...GAMEPLAY_ONLY, chair],
+          ...(script ? { needsScript: true, scriptSummary: 'Light the lanterns at dusk.' } : {})
+        })
+      )
+    }
+    if (kind === 'tuning' && name === chair.name) return text(`<I c="GameObject" i="object" m="objects.game_object" n="${chair.name}" s="0"/>`)
+    return base(kind, name)
+  }
+}
+
 /** What Studio 3D would hand over for the planned armchair and lamp: real measured donors, boxes inside them. */
 function madeObjects(): ThemePackObjectSource[] {
   const made = (id: string, input: ReturnType<typeof lampInput>): ThemePackObjectSource => {
@@ -170,7 +196,8 @@ describe('themePackHandlers while THEMEPACK_READY is off', () => {
       'themepack:plan': await h['themepack:plan']({ previewId: 'tpp-anything' }),
       'themepack:cancel': await h['themepack:cancel']({ packId: 'tp-20261130-120000-abcd' }),
       'themepack:install': await h['themepack:install']({ packId: 'tp-20261130-120000-abcd' }),
-      'themepack:delete': await h['themepack:delete']({ packId: 'tp-20261130-120000-abcd' })
+      'themepack:delete': await h['themepack:delete']({ packId: 'tp-20261130-120000-abcd' }),
+      'themepack:build': await h['themepack:build']({ packId: 'tp-20261130-120000-abcd' })
     }
     expect(answers['themepack:status']).toEqual({ ready: false, hasKey: false, budget: null })
     expect(answers['themepack:list']).toEqual([])
@@ -179,6 +206,7 @@ describe('themePackHandlers while THEMEPACK_READY is off', () => {
     expect(answers['themepack:cancel']).toEqual({ status: 'nothing-running' })
     expect(answers['themepack:install']).toEqual(NOT_STARTED)
     expect(answers['themepack:delete']).toEqual(NOT_STARTED)
+    expect(answers['themepack:build']).toEqual({ status: 'not-ready' })
     expect(w.calls).toEqual([])
     expect(await filesUnder(w.stateDir)).toEqual([])
   })
@@ -265,9 +293,9 @@ describe('themePackHandlers', () => {
     expect(await h['themepack:list']()).toEqual([])
   })
 
-  it('saves a pack with objects as a plan that cannot go into her game yet', async () => {
+  it('saves a pack with objects as a plan that cannot go into her game yet when its objects cannot be made', async () => {
     const w = await makeWorld()
-    const h = w.handlers(withObjects())
+    const h = w.handlers(withObjects(), true, cannotMake)
     const { outcome } = await previewAndPlan(h)
     if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
     expect(outcome.pack).toMatchObject({ status: 'draft', objectCount: 2, tuningCount: 2 })
@@ -316,7 +344,7 @@ describe('themePackHandlers', () => {
   it('builds a saved draft once its objects are made, from the paid plan alone, into a pack that goes into her game', async () => {
     const w = await makeWorld()
     const script = { packId: null as string | null }
-    const h = w.handlers(withObjects(script))
+    const h = w.handlers(withObjects(script), true, cannotMake)
     const preview = await h['themepack:preview']({ idea: IDEA })
     script.packId = preview.packId
     const outcome = await h['themepack:plan']({ previewId: preview.id })
@@ -354,7 +382,7 @@ describe('themePackHandlers', () => {
 
   it('refuses to build a draft whose saved plan is missing or was changed', async () => {
     const w = await makeWorld()
-    const h = w.handlers(withObjects())
+    const h = w.handlers(withObjects(), true, cannotMake)
     const { outcome } = await previewAndPlan(h)
     if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
     const packId = outcome.pack.packId
@@ -372,6 +400,86 @@ describe('themePackHandlers', () => {
     expect(await filesUnder(join(w.stateDir, 'themepack-artifacts'))).toEqual([])
   })
 
+  it('makes the objects of a planned pack and builds it at once: chair with its own tuning, lamp, trait and script, into her game and out', async () => {
+    const w = await makeWorld()
+    const script = { packId: null as string | null }
+    const h = w.handlers(withChairTuning(script))
+    const preview = await h['themepack:preview']({ idea: IDEA })
+    script.packId = preview.packId
+    const outcome = await h['themepack:plan']({ previewId: preview.id })
+    if (outcome.status !== 'ready') throw new Error(JSON.stringify(outcome))
+    const packId = outcome.pack.packId
+    expect(outcome.pack).toMatchObject({ status: 'ready', objectCount: 2, tuningCount: 2, hasScript: true, installedFolder: null })
+    expect(outcome.pack.items.slice(0, 2)).toEqual([
+      { kind: 'object', template: 'armchair', isLamp: false },
+      { kind: 'object', template: 'lamp', isLamp: true }
+    ])
+    const paidCalls = w.calls.length
+    expect(paidCalls).toBe(5) // the outline, one call per tuning (the chair's own included), and the script
+
+    // Built from the saved plan: the draft is gone and version 1 holds the package and the script.
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    const got = await store.get(packId)
+    if (!got.ok || got.stored === null) throw new Error('the pack was not saved')
+    expect(got.stored).toMatchObject({ version: 1, draft: null })
+    expect(got.stored.manifest.objects[0]).toMatchObject({ id: 'plaid-chair', tuningId: 'chair-tuning', swatches: 3 })
+    const scriptFile = got.stored.manifest.script!.file
+    expect(got.stored.versionFiles['1']!.map((f) => f.name).sort()).toEqual([`${packId}.package`, scriptFile].sort())
+
+    const installed = await h['themepack:install']({ packId })
+    if (installed.status !== 'done') throw new Error(JSON.stringify(installed))
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([`Sims Helper - Cozy Cabin/${packId}.package`, `Sims Helper - Cozy Cabin/${scriptFile}`].sort())
+    expect((await h['themepack:list']())[0]).toMatchObject({ status: 'installed', lastEntryId: installed.entry.id })
+    const undone = await w.ctx.safety.undo(installed.entry.id, () => {})
+    expect(undone.status).toBe('done')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+    expect(w.calls).toHaveLength(paidCalls)
+  })
+
+  it('keeps the paid plan when making the objects fails, and Finish building turns it ready with no paid call', async () => {
+    const w = await makeWorld()
+    let made = 0
+    let broken = true
+    const h = w.handlers(withChairTuning(), true, (specs) => {
+      made += 1
+      if (broken) throw new Error('the 3D maker stopped')
+      return generatePackObjectSources(specs)
+    })
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
+    const packId = outcome.pack.packId
+    expect(made).toBe(1)
+    const paidCalls = w.calls.length
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    expect((await store.readDraft(packId)).ok).toBe(true)
+    expect((await h['themepack:list']()).map((p) => p.status)).toEqual(['draft'])
+
+    // Still broken: she reads plain words, and the plan stays.
+    const failed = await h['themepack:build']({ packId })
+    expect(failed).toEqual({ status: 'failed', message: 'Sims Helper could not make the furniture in this pack. Your plan is still saved, so you can try again.' })
+    expect((await store.readDraft(packId)).ok).toBe(true)
+
+    broken = false
+    const built = await h['themepack:build']({ packId })
+    if (built.status !== 'ready') throw new Error(JSON.stringify(built))
+    expect(built.pack).toMatchObject({ packId, status: 'ready', objectCount: 2 })
+    expect(made).toBe(3)
+    expect(w.calls).toHaveLength(paidCalls)
+    expect((await h['themepack:list']()).map((p) => p.status)).toEqual(['ready'])
+
+    // Already made: plain words, nothing built again.
+    expect(await h['themepack:build']({ packId })).toEqual({ status: 'failed', message: 'This pack is already made. You can add it to your game from the list.' })
+    expect(made).toBe(3)
+    expect(await h['themepack:build']({ packId: 'Not An Id' })).toEqual({ status: 'not-ready' })
+    expect(await h['themepack:build']({ packId: 'tp-20261130-120000-none' })).toEqual({
+      status: 'failed',
+      message: 'Sims Helper could not find the saved plan for this pack. Start a new pack instead.'
+    })
+    const installed = await h['themepack:install']({ packId })
+    expect(installed.status).toBe('done')
+    expect(w.calls).toHaveLength(paidCalls)
+  })
+
   it('never plans again over a pack that is already made', async () => {
     const w = await makeWorld()
     const h = w.handlers()
@@ -382,7 +490,7 @@ describe('themePackHandlers', () => {
     expect(await h['themepack:preview']({ idea: IDEA, packId: 'Not An Id' })).toMatchObject({ id: '', eligibility: { kind: 'not-ready' } })
   })
 
-  it('cancels a running plan, and refuses a second plan, install or delete of that pack while it runs', async () => {
+  it('cancels a running plan, and refuses a second plan, install, delete or build of that pack while it runs', async () => {
     const w = await makeWorld()
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -404,6 +512,7 @@ describe('themePackHandlers', () => {
     expect(await h['themepack:plan']({ previewId: second.id })).toEqual({ status: 'busy' })
     expect(await h['themepack:install']({ packId })).toEqual(NOT_STARTED)
     expect(await h['themepack:delete']({ packId })).toEqual(NOT_STARTED)
+    expect(await h['themepack:build']({ packId })).toEqual({ status: 'not-ready' })
 
     expect(await h['themepack:cancel']({ packId })).toEqual({ status: 'cancelled' })
     release()

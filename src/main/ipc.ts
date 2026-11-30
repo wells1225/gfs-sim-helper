@@ -169,7 +169,8 @@ export const CHANGING_CHANNELS = {
   'themepack:plan': true,
   'themepack:cancel': true,
   'themepack:install': true,
-  'themepack:delete': true
+  'themepack:delete': true,
+  'themepack:build': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

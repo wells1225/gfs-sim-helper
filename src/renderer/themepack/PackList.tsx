@@ -1,4 +1,4 @@
-import { Clock, Download, History as HistoryIcon, Package, Trash2 } from 'lucide-react'
+import { Clock, Download, Hammer, History as HistoryIcon, Package, Trash2 } from 'lucide-react'
 import type { ThemePackView } from '../../shared/model.ts'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -11,8 +11,10 @@ export interface PackListProps {
   busy: boolean
   installingId: string | null
   deletingId: string | null
+  buildingId: string | null
   confirmDeleteId: string | null
   onInstall(pack: ThemePackView): void
+  onBuild(pack: ThemePackView): void
   onAskDelete(pack: ThemePackView): void
   onConfirmDelete(pack: ThemePackView): void
   onKeep(): void
@@ -24,8 +26,10 @@ export function PackList({
   busy,
   installingId,
   deletingId,
+  buildingId,
   confirmDeleteId,
   onInstall,
+  onBuild,
   onAskDelete,
   onConfirmDelete,
   onKeep,
@@ -85,6 +89,12 @@ export function PackList({
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
+                  {pack.status === 'draft' && (
+                    <Button size="sm" disabled={busy} onClick={() => onBuild(pack)}>
+                      <Hammer className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                      {buildingId === pack.packId ? 'Building…' : 'Finish building'}
+                    </Button>
+                  )}
                   {pack.status === 'ready' && (
                     <Button size="sm" disabled={busy} onClick={() => onInstall(pack)}>
                       <Download className="size-4" strokeWidth={1.75} aria-hidden="true" />

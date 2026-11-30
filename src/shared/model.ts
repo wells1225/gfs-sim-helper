@@ -1229,3 +1229,9 @@ export type ThemePackPlanOutcome =
   | { status: 'not-ready' } // the flag is off, or the preview is unknown or too old
 
 export type ThemePackCancel = { status: 'cancelled' } | { status: 'nothing-running' }
+
+/** Finish building: a saved draft's objects made and the pack built from its saved plan, with no paid call. */
+export type ThemePackBuildOutcome =
+  | { status: 'ready'; pack: ThemePackView; leftOut: number } // built, ready to add to her game
+  | { status: 'failed'; message: string } // plain English; the saved plan is kept when it can be tried again
+  | { status: 'not-ready' } // the flag is off, the pack id is bad, or the pack is being planned

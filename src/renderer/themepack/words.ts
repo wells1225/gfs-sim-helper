@@ -32,7 +32,7 @@ export const PACK_STATUS_META: Readonly<Record<ThemePackViewStatus, PackStatusMe
 }
 
 export const DRAFT_NOTE =
-  'Your plan is saved. The furniture in it still needs to be made, so this pack can’t go into your game yet.'
+  'Your plan is saved, but its furniture isn’t made yet. Click Finish building to make it, then you can add the pack to your game.'
 export const INSTALLED_NOTE = 'Find it in your game. To take it out, use Undo in History.'
 export const OLDER_IN_GAME_NOTE = 'An older version of this pack is in your game. Add this one to swap it for the newest.'
 export const LEFT_OUT_NOTE = 'A few small details were left out to keep the pack safe. Everything else is in.'

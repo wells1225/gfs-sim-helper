@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { FixOutcome, ThemePackPlanOutcome, ThemePackPreview, ThemePackView } from '../../shared/model.ts'
+import type { FixOutcome, ThemePackBuildOutcome, ThemePackPlanOutcome, ThemePackPreview, ThemePackView } from '../../shared/model.ts'
 import { THEMEPACK_READY } from '../../shared/model.ts'
 import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { THEMEPACK_IDEA_CHARS_AT_MOST } from '../../main/themepack/planner/classify.ts'
@@ -246,6 +246,53 @@ describe('ThemePackScreen', () => {
     expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
     expect(callsTo(api, 'themepack:delete')).toEqual([{ channel: 'themepack:delete', req: { packId: PACK_ID } }])
     await waitFor(() => expect(screen.queryByTestId(`themepack-${PACK_ID}`)).toBeNull())
+  })
+
+  it('finishes building a saved plan once however fast she clicks, and says so in plain words', async () => {
+    const draft = pack({ status: 'draft', objectCount: 2, items: [{ kind: 'object', template: 'armchair', isLamp: false }, { kind: 'object', template: 'lamp', isLamp: true }] })
+    let listed: ThemePackView[] = [draft]
+    let finish!: (outcome: ThemePackBuildOutcome) => void
+    const api = renderScreen({
+      'themepack:list': () => listed,
+      'themepack:build': () => new Promise<ThemePackBuildOutcome>((resolve) => (finish = resolve))
+    })
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    expect(within(card).getByText(/Click Finish building to make it/)).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Add to my game' })).toBeNull()
+    const button = within(card).getByRole('button', { name: 'Finish building' })
+    // Both clicks land before React re-renders: only the guard taken before the first await stops the second.
+    await act(() => {
+      button.click()
+      button.click()
+    })
+    expect(callsTo(api, 'themepack:build')).toEqual([{ channel: 'themepack:build', req: { packId: PACK_ID } }])
+    expect(within(card).getByRole('button', { name: 'Building…' })).toBeDisabled()
+    expect(within(card).getByRole('button', { name: 'Delete' })).toBeDisabled()
+
+    const ready = { ...draft, status: 'ready' as const }
+    listed = [ready]
+    await act(async () => finish({ status: 'ready', pack: ready, leftOut: 0 }))
+    expect(await screen.findByText('Your theme pack is ready')).toBeInTheDocument()
+    expect(screen.getByText('Click Add to my game when you want to play with it.')).toBeInTheDocument()
+    expect(await within(screen.getByTestId(`themepack-${PACK_ID}`)).findByRole('button', { name: 'Add to my game' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Finish building' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('tells her plainly when a saved plan could not be finished, and keeps the button', async () => {
+    const user = userEvent.setup()
+    const message = 'Sims Helper could not make the furniture in this pack. Your plan is still saved, so you can try again.'
+    const api = renderScreen({
+      'themepack:list': [pack({ status: 'draft', objectCount: 1, items: [{ kind: 'object', template: 'rug', isLamp: false }] })],
+      'themepack:build': { status: 'failed', message }
+    })
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    await user.click(within(card).getByRole('button', { name: 'Finish building' }))
+    expect(await screen.findByText('Your theme pack isn’t finished yet')).toBeInTheDocument()
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(within(screen.getByTestId(`themepack-${PACK_ID}`)).getByRole('button', { name: 'Finish building' })).toBeEnabled()
+    expect(callsTo(api, 'themepack:build')).toHaveLength(1)
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
   })
 
   it('sends one check, one plan and one install however fast she clicks', async () => {
