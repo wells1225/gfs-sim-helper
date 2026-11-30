@@ -50,22 +50,29 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     const rel = view.getInt32(field, true)
     return rel === RELOFFSET_NULL ? null : field + rel
   }
-  // One decoded string per address, so many cells pointing at one long string cannot multiply memory.
-  const strings = new Map<number, string>()
+  // One decoded string per address, so many cells pointing at one long string cannot multiply memory, and a cap on
+  // newly decoded string bytes, so many pointers into the suffixes of one long string cannot either.
+  const strings = new Map<number, { text: string; stop: number }>()
+  let decodedStringBytes = 0
   const cString = (at: number, end: number, what: string): string => {
     const known = strings.get(at)
-    if (known !== undefined) return known
+    if (known !== undefined) {
+      if (known.stop >= end) fail(`${what} is not NUL-terminated`)
+      return known.text
+    }
     need(at, 1, what)
     let stop = at
     while (stop < end && bytes[stop] !== 0) stop += 1
     if (stop >= end) fail(`${what} is not NUL-terminated`)
+    decodedStringBytes += stop - at
+    if (decodedStringBytes > len) fail('decoded string bytes exceed the resource size (overlapping strings)')
     let text: string
     try {
       text = utf8.decode(bytes.subarray(at, stop))
     } catch {
       return fail(`${what} is not valid UTF-8`)
     }
-    strings.set(at, text)
+    strings.set(at, { text, stop })
     return text
   }
 
@@ -89,9 +96,19 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     need(schemaPos!, numSchemas * SCHEMA_SIZE, 'schema array')
   }
 
-  // Schemas.
-  const schemaIndexByPos = new Map<number, number>()
+  // Schemas. First check every column array is in bounds and none overlap, before decoding any column.
   const columnRanges: [number, number][] = []
+  for (let s = 0; s < numSchemas; s += 1) {
+    const at = schemaPos! + s * SCHEMA_SIZE
+    const columnPos = target(at + 16, 'schema columns')
+    const numColumns = view.getUint32(at + 20, true)
+    if (numColumns === 0 || columnPos === null) fail(`schema ${s} has no columns`)
+    need(columnPos!, numColumns * SCHEMA_COLUMN_SIZE, `schema ${s} column array`)
+    columnRanges.push([columnPos!, columnPos! + numColumns * SCHEMA_COLUMN_SIZE])
+  }
+  assertDisjoint(columnRanges, 'schema column arrays', fail)
+
+  const schemaIndexByPos = new Map<number, number>()
   const layouts: SchemaLayout[] = []
   for (let s = 0; s < numSchemas; s += 1) {
     const at = schemaPos! + s * SCHEMA_SIZE
@@ -104,9 +121,6 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     const size = view.getUint32(at + 12, true)
     const columnPos = target(at + 16, 'schema columns')
     const numColumns = view.getUint32(at + 20, true)
-    if (numColumns === 0 || columnPos === null) fail(`schema "${name}" has no columns`)
-    need(columnPos!, numColumns * SCHEMA_COLUMN_SIZE, `schema "${name}" column array`)
-    columnRanges.push([columnPos!, columnPos! + numColumns * SCHEMA_COLUMN_SIZE])
     const columns: { name: string; type: DataTypeCode; flags: number; offset: number }[] = []
     let lastHash = -1
     for (let c = 0; c < numColumns; c += 1) {
@@ -133,8 +147,6 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     if (layout.hash !== storedHash) fail(`schema "${name}" schema hash mismatch`)
     layouts.push(layout)
   }
-
-  assertDisjoint(columnRanges, 'schema column arrays', fail)
 
   // Table infos.
   const raw: RawTable[] = []

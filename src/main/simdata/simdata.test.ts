@@ -560,6 +560,57 @@ describe('decodeSimData', () => {
       expect(() => decodeSimData(b2)).toThrow(/overlap/)
     })
 
+    it('refuses shared column arrays before decoding any columns', () => {
+      // A has two columns; B (one column) is pointed at A's array. B's first decoded column is not B's own,
+      // so a late overlap check would report a schema hash mismatch instead of the overlap.
+      const aColumns = [{ name: 'x', type: DataType.UINT32 }, { name: 'y', type: DataType.UINT32 }]
+      const other = layoutSchema('A', aColumns).sorted[1]!.name
+      const doc: SimDataDocument = {
+        pack: 0,
+        schemas: [
+          { name: 'A', columns: aColumns },
+          { name: 'B', columns: [{ name: other, type: DataType.UINT32 }] }
+        ],
+        tables: []
+      }
+      const bytes = encodeSimData(doc)
+      const v = view(bytes)
+      const schemaPos = 16 + v.getInt32(16, true)
+      const firstColumns = schemaPos + 16 + v.getInt32(schemaPos + 16, true)
+      v.setInt32(schemaPos + 24 + 16, firstColumns - (schemaPos + 24 + 16), true)
+      expect(() => decodeSimData(bytes)).toThrow(/schema column arrays overlap/)
+    })
+
+    it('refuses a CHAR8 value that is only terminated outside the CHAR8 table, even when cached as a name', () => {
+      const doc: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [{ kind: 'raw', name: 'x', type: DataType.STRING8, rows: ['ab'] }]
+      }
+      const bytes = encodeSimData(doc)
+      const v = view(bytes)
+      const char8Info = 32 + 28
+      const char8Start = char8Info + 20 + v.getInt32(char8Info + 20, true)
+      expect(v.getUint32(char8Info + 24, true)).toBe(3)
+      v.setUint32(char8Info + 24, 2, true) // "ab" no longer has its NUL inside the CHAR8 table
+      v.setInt32(32, char8Start - 32, true) // table 0's name now reads "ab" through the whole file first
+      v.setUint32(32 + 4, fnv32Utf8('ab'), true)
+      expect(() => decodeSimData(bytes)).toThrow(/NUL-terminated/)
+    })
+
+    it('refuses many suffix pointers into one long string (decoded string budget)', () => {
+      const long = 'a'.repeat(1000)
+      const rows: (string | null)[] = [long, ...Array.from({ length: 999 }, () => null)]
+      const doc: SimDataDocument = { pack: 0, schemas: [], tables: [{ kind: 'raw', name: null, type: DataType.STRING8, rows }] }
+      const bytes = encodeSimData(doc)
+      const v = view(bytes)
+      const rowPos = 32 + 20 + v.getInt32(32 + 20, true)
+      const char8Info = 32 + 28
+      const char8Start = char8Info + 20 + v.getInt32(char8Info + 20, true)
+      for (let r = 0; r < rows.length; r += 1) v.setInt32(rowPos + r * 4, char8Start + r - (rowPos + r * 4), true)
+      expect(() => decodeSimData(bytes)).toThrow(/string bytes/)
+    })
+
     it('refuses names and documents the encoder would refuse', () => {
       const dup: SimDataDocument = {
         pack: 0,
