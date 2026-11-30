@@ -585,7 +585,8 @@ describe('auto-update contract (PR 13)', () => {
         'themepack:plan',
         'themepack:cancel',
         'themepack:install',
-        'themepack:delete'
+        'themepack:delete',
+        'themepack:build'
       ])
     })
 

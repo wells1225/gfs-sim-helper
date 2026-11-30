@@ -5,6 +5,7 @@ import type { Handlers } from '../../shared/ipc.ts'
 import {
   THEMEPACK_READY,
   type FixOutcome,
+  type ThemePackBuildOutcome,
   type ThemePackItem,
   type ThemePackPlanOutcome,
   type ThemePackPreview,
@@ -18,7 +19,9 @@ import type { AppContext, MakerMessage, MakerReply } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { buildThemePack, type ThemePackObjectSource } from './build.ts'
 import { deleteThemePack, installThemePack, reconcileThemePackInstall, type ThemePackInstallOnDisk } from './install.ts'
+import { generatePackObjectSources } from './objects/index.ts'
 import { createThemePackPlanner, newThemePackId, type ThemePackPlan, type ThemePackPlanner } from './planner/index.ts'
+import type { ThemePackObjectSpec } from './planner/types.ts'
 import { createThemePackStore, themePackLock, type StoredThemePack, type ThemePackStore } from './store.ts'
 
 export type ThemePackChannel =
@@ -29,11 +32,14 @@ export type ThemePackChannel =
   | 'themepack:cancel'
   | 'themepack:install'
   | 'themepack:delete'
+  | 'themepack:build'
 
 export interface ThemePackHandlerOptions {
   enabled?: boolean // defaults to THEMEPACK_READY; tests turn it on
   /** The paid call: the app's key store by default, a fake in tests. */
   callModel?: (message: MakerMessage) => Promise<MakerReply>
+  /** Makes a pack's 3D objects from its plan: the app's own kit and picture maker by default, a fake in tests. */
+  generateObjects?: (specs: readonly ThemePackObjectSpec[]) => ThemePackObjectSource[]
 }
 
 const NOT_STARTED: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
@@ -45,6 +51,29 @@ const NOT_SAVED = 'Sims Helper could not save your pack. Try again in a moment.'
 const ALREADY_MADE = 'This pack is already made, so it was not planned again. Start a new pack instead.'
 const NOT_BUILT = 'Sims Helper could not put this pack together safely, so nothing was made. You can send the idea to Tyler instead.'
 const NOT_ALLOWED = 'Part of the pack did something Sims Helper does not allow, so the pack was not made.'
+const NO_PLAN = 'Sims Helper could not find the saved plan for this pack. Start a new pack instead.'
+const PLAN_CHANGED = 'The saved plan for this pack was changed or damaged, so Sims Helper did not build it. Start a new pack instead.'
+const NOT_FINISHED = 'Sims Helper could not make the furniture in this pack. Your plan is still saved, so you can try again.'
+const BUILD_ALREADY_MADE = 'This pack is already made. You can add it to your game from the list.'
+
+/** What she reads when a saved draft could not be finished. */
+function draftBuildMessage(why: Exclude<ThemePackDraftBuild, { ok: true }>['why']): string {
+  switch (why) {
+    case 'missing':
+      return NO_PLAN
+    case 'tampered':
+    case 'damaged':
+      return PLAN_CHANGED
+    case 'already-made':
+      return BUILD_ALREADY_MADE
+    case 'not-allowed':
+      return NOT_ALLOWED
+    case 'not-saved':
+      return NOT_SAVED
+    case 'not-built':
+      return NOT_FINISHED
+  }
+}
 
 interface Pending {
   at: number
@@ -156,6 +185,7 @@ export async function completeDraftBuild(
 export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOptions = {}): Handlers<ThemePackChannel> {
   const enabled = options.enabled ?? THEMEPACK_READY
   const callModel = options.callModel ?? ((message: MakerMessage) => ctx.keyStore.generate(message))
+  const generateObjects = options.generateObjects ?? generatePackObjectSources
   const budgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
   const store = createThemePackStore({ gate: ctx.gate, paths: ctx.paths, clock: ctx.clock })
   const pending = new Map<string, Pending>()
@@ -200,8 +230,35 @@ export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOpti
         spentCents
       })
       if (!saved.ok) return { status: 'failed', message: NOT_SAVED, spentCents }
-      return { status: 'draft', pack: viewOf(saved.stored, null), spentCents, leftOut: plan.warnings.length }
+      const draft: ThemePackPlanOutcome = { status: 'draft', pack: viewOf(saved.stored, null), spentCents, leftOut: plan.warnings.length }
+
+      // The paid plan is safe on disk; now make the objects and build it from that saved plan. Anything that goes
+      // wrong leaves the draft as it is, for Finish building.
+      try {
+        const built = await completeDraftBuild(store, packId, generateObjects(plan.objectSpecs))
+        if (!built.ok) return draft
+        return { status: 'ready', pack: viewOf(built.stored, null), spentCents, leftOut: built.leftOut }
+      } catch {
+        return draft
+      }
     })
+  }
+
+  /** Makes a saved draft's objects and builds it, with no paid call. Callers hold the pack's lock. */
+  async function finishDraft(packId: string): Promise<ThemePackBuildOutcome> {
+    const read = await store.readDraft(packId)
+    if (!read.ok) {
+      const got = await store.get(packId)
+      if (got.ok && got.stored !== null && got.stored.version > 0) return { status: 'failed', message: BUILD_ALREADY_MADE }
+      return { status: 'failed', message: draftBuildMessage(read.why) }
+    }
+    try {
+      const built = await completeDraftBuild(store, packId, generateObjects(read.draft.objectSpecs))
+      if (!built.ok) return { status: 'failed', message: draftBuildMessage(built.why) }
+      return { status: 'ready', pack: viewOf(built.stored, null), leftOut: built.leftOut }
+    } catch {
+      return { status: 'failed', message: NOT_FINISHED }
+    }
   }
 
   return {
@@ -325,6 +382,13 @@ export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOpti
       const packId = packIdOf(req)
       if (packId === null || active.has(packId)) return NOT_STARTED
       return await deleteThemePack(ctx, store, packId)
+    },
+
+    async 'themepack:build'(req) {
+      if (!enabled) return { status: 'not-ready' }
+      const packId = packIdOf(req)
+      if (packId === null || active.has(packId)) return { status: 'not-ready' }
+      return await oneAtATime(themePackLock(ctx.paths.stateDir, packId), () => finishDraft(packId))
     }
   }
 }
