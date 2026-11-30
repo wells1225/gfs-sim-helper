@@ -159,10 +159,11 @@ describe('furniture templates: the measured 1.128.90.1030 ClientDeltaBuild0 dono
       const { fit, donor, measured } = FURNITURE_TEMPLATES[archetype]
       expect(donor.envelope).toBe(fit.envelope)
       for (let axis = 0; axis < 3; axis += 1) {
-        // x and z are the donor's own bounds; y may add headroom over the donor's height, never less.
+        // x and z sit inside the donor's own bounds (the live dining chair is a little wider than its fit envelope);
+        // y may add headroom over the donor's height, never less.
         if (axis !== 1) {
-          expect(fit.envelope.min[axis]).toBe(measured.modlBounds.min[axis])
-          expect(fit.envelope.max[axis]).toBe(measured.modlBounds.max[axis])
+          expect(fit.envelope.min[axis]).toBeGreaterThanOrEqual(measured.modlBounds.min[axis]!)
+          expect(fit.envelope.max[axis]).toBeLessThanOrEqual(measured.modlBounds.max[axis]!)
         }
         expect(fit.envelope.min[1]).toBe(0)
         expect(fit.envelope.max[1]).toBeGreaterThanOrEqual(measured.modlBounds.max[1])

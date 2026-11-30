@@ -50,6 +50,13 @@ describe('scripts/studio3d/write-k1-pack', () => {
     for (const file of files) expect(readme).toContain(file.sha256)
   })
 
+  it('gives every resource in the four files its own key, since they load into the game together', () => {
+    const keys = buildK1Pack().flatMap((f) =>
+      decodePackage(f.bytes).resources.map((r) => `${r.entry.type}:${r.entry.group}:${r.entry.instance.toString(16)}`)
+    )
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
   it('builds the same bytes every time', () => {
     expect(buildK1Pack().map((f) => f.sha256)).toEqual(buildK1Pack().map((f) => f.sha256))
   })
@@ -69,7 +76,9 @@ describe('scripts/studio3d/write-k1-pack', () => {
     if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
     expect(checkPackageBytes(compiled.bytes, { input, compiled })).toEqual([])
     const missingOne = { ...compiled, resources: compiled.resources.slice(1) }
-    expect(checkPackageBytes(compiled.bytes, { input, compiled: missingOne }).join(' ')).toMatch(/not one the compiler made/)
+    const problems = checkPackageBytes(compiled.bytes, { input, compiled: missingOne })
+    expect(problems.join(' ')).toMatch(/not one the compiler made/)
+    expect(problems.some((p) => p.startsWith('admit: '))).toBe(true)
   })
 
   it.each([

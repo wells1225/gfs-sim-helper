@@ -79,6 +79,28 @@ describe('live ClientDeltaBuild0 donors (v070-spikes.md §1.4)', () => {
     expect([donor.envScoreEmotionTags, donor.envScoreEmotionTags32, donor.envScores, donor.objdUnknown4]).toEqual([[], [], [], []])
   })
 
+  it('carries each donor MODL\'s live bounds (§1.4 C)', () => {
+    const bounds: Record<DonorArchetype, [Vec3, Vec3]> = {
+      'wall-painting': [[-0.7143, -0.1585, 0], [0.7143, 1.6556, 0.0681]],
+      rug: [[-0.925, 0.006, -0.925], [0.925, 0.006, 0.925]],
+      'tabletop-decor': [[-0.2681, 0, -0.2172], [0.2681, 0.4362, 0.2172]],
+      'table-plant': [[-0.1898, 0, -0.1898], [0.1898, 0.4548, 0.1898]],
+      'floor-plant': [[-0.3887, 0, -0.3718], [0.3718, 1.3194, 0.3718]],
+      'side-table': [[-0.4233, 0, -0.3601], [0.4233, 0.7414, 0.3334]],
+      lamp: [[-0.2074, 0, -0.2074], [0.2074, 0.6755, 0.2074]],
+      'dining-chair': [[-0.4266, -0.0001, -0.4266], [0.4266, 1.0883, 0.4266]],
+      armchair: [[-0.4436, 0, -0.4521], [0.4433, 1.0828, 0.3473]]
+    }
+    for (const archetype of DONOR_ARCHETYPES) {
+      const { min, max } = MEASURED_DONORS[archetype].modlBounds
+      const [wantMin, wantMax] = bounds[archetype]
+      for (let axis = 0; axis < 3; axis += 1) {
+        expect(min[axis], `${archetype} min ${axis}`).toBeCloseTo(wantMin[axis]!, 2)
+        expect(max[axis], `${archetype} max ${axis}`).toBeCloseTo(wantMax[axis]!, 2)
+      }
+    }
+  })
+
   it('fixes the deleted lamp tuning and the outdated side-table tuning (§1.3 item 3)', () => {
     expect(shippedDonorProfile('lamp')).toMatchObject({ tuningName: 'object_light_table', tuningId: 0x3a59n })
     expect(shippedDonorProfile('side-table')).toMatchObject({ tuningName: 'object_TableEnd', tuningId: 0x25f6an })

@@ -42,6 +42,8 @@ export const DONOR_ARCHETYPES: readonly DonorArchetype[] = [
 export const NOT_FROM_DONOR = [
   'OBJD: the encoder writes Unknown1, Unknown3, IsBaby, ThumbnailGeometryState and NegativeEnvironmentScore (as 0), which the donors leave out',
   'OBJD: property 0x6ed6c8e9 (4 bytes, 0 on every donor) is not written',
+  'OBJD: PositiveEnvironmentScore and Unknown2 are written as 0 where a donor leaves them out',
+  'COBJ: swatchColorsSortPriority (65535 on every donor; the compiler writes each color’s own sort order)',
   'COBJ: fallbackObjectKey (only the instance was measured on rug, side table and chairs; ours is the zero key)',
   'RCOL: modlOpaque20 (only bytes 4, 10, 11 and 12 were measured)',
   'RCOL: matdUnknown2 (varies with EA’s own shader parameter set, which ours differs from)',
@@ -322,7 +324,7 @@ export const MEASURED_DONORS: Readonly<Record<DonorArchetype, MeasuredDonor>> = 
     components: EIGHT_COMPONENTS,
     positiveEnvScore: 0,
     objdUnknown2: 0,
-    modlBounds: { min: [-0.369, 0, -0.35], max: [0.374, 1.088, 0.386] },
+    modlBounds: { min: [-0.4266, -0.0001, -0.4266], max: [0.4266, 1.0883, 0.4266] },
     contactHeight: 0.481,
     cobj: {
       devCategoryFlags: 0x80,
