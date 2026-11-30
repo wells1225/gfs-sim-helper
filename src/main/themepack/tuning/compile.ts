@@ -227,8 +227,9 @@ export function compileThemePackTunings(input: {
     for (const c of checked) {
       const done = rewriteTuning(packId, c, errors)
       if (done === undefined) continue
-      // Two tunings of one type may not share an instance, whatever their groups (plan §4.3 #4).
-      const key = `${c.input.tuningType}:${done.instance}`
+      // No two tunings share an instance, even of different types: their SimData would share one type and one
+      // instance, which admission denies as a duplicate key whatever the groups (plan §4.3 #4, rule 10).
+      const key = done.instance.toString(10)
       const other = keys.get(key)
       if (other !== undefined) {
         errors.push({ code: 'instance-collision', at: c.at, detail: `its instance is the same as ${other}'s` })
