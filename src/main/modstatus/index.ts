@@ -201,6 +201,8 @@ function localEntry(
     note = 'Your installed copy is newer than your latest Sims 4 update.'
   }
 
+  if (sig?.hiatusNote) note = `${note} ${sig.hiatusNote}`
+
   return {
     groupId: group.id,
     label: unit.label,

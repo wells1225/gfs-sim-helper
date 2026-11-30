@@ -17,7 +17,9 @@ herself, so every screen is for a non-technical player.
 - Run one test file: `npx vitest run <path/to/file.test.ts>`
 - Build the fake Sims 4 folders: `npm run fixtures` (plain `node` runs the `.ts` file, so Node 22.18 or newer)
 - Full local check: `npm run typecheck && npm test && npm run build`
-- Build the Windows NSIS installer: `npm run dist:win` (runs `electron-vite build` then `electron-builder --win nsis --x64 --publish never`)
+- Build the Windows NSIS installer: `npm run dist:win` (runs `electron-vite build` then `electron-builder --win nsis --x64 --publish never`).
+  It packages `native/sandbox-run/bin/sandbox-run.exe`, so build that first on Windows with
+  `./native/sandbox-run/build.ps1`; electron-builder leaves it out without failing when it is missing.
 - Installed-app Playwright smoke test (Windows CI): `npm run test:e2e`
 - Stubbed screen screenshots (Playwright): `npm run test:screens`
 - Live fixture end-to-end tests (Windows CI): `npm run test:live`
@@ -30,7 +32,7 @@ herself, so every screen is for a non-technical player.
 - Her saves come first. Nothing in `Saves/` or `Tray/` is ever changed, moved or deleted. The one write is putting a
   save copy back as a new slot file, which never replaces one. Any change to `Mods/` or game settings makes a backup
   first and can be undone from the app.
-- The app only acts when she clicks. Scanning reads files and changes nothing. One exception (Tyler, 2026-11-24):
+- The app only acts when she clicks. Scanning reads files and changes nothing in her game folders. One exception (Tyler, 2026-11-24):
   when a change was cut off by a crash, the app puts things back as they were when it next opens, after checking
   the backup, and then tells her.
 - Tests run against fake game folders, never against a real one. The specs in `scripts/fixtures/specs/` are committed;
