@@ -2,15 +2,14 @@
 // TP-5 build: a whole pack (a lamp, a 3-color chair, a 32-bit trait, a 64-bit buff, a lot trait, an interaction and
 // manifest strings) compiled, packed into one .package, decoded again and admitted by the real admitThemePack.
 import { describe, expect, it, vi } from 'vitest'
-import { fnv32, stblInstanceId, type DbpfResourceInput } from '../maker/pack.ts'
-import type { ThemePackAdmitInput } from '../../shared/themepack.ts'
+import { fnv32, stblInstanceId } from '../maker/pack.ts'
 import {
+  type ThemePackAdmitInput,
   THEMEPACK_CAPS,
   THEMEPACK_OBJECT_TYPES as T,
   THEMEPACK_SIMDATA_TYPE,
   THEMEPACK_STBL_TYPE,
-  THEMEPACK_TUNING_TYPES,
-  type ThemePackResourceEntry
+  THEMEPACK_TUNING_TYPES
 } from '../../shared/themepack.ts'
 import { decodePackage, decodeStbl } from '../studio3d/package/decode.ts'
 import { buildThemePack, themePackStblSeed, type ThemePackBuildInput, type ThemePackBuildResult, type ThemePackObjectSource } from './build.ts'
@@ -19,18 +18,8 @@ import { chairInput, lampInput } from './objects/test-fixtures.ts'
 import { checkThemePackManifest, type ThemePackManifest } from './store.ts'
 import { makeThemePackTuningSeed, themePackTuningInstance } from './tuning/ids.ts'
 
-// The real tuning compiler, unless one test swaps in a wrapper (an object tuning's SimData cannot be encoded yet).
-const tuningOverride = vi.hoisted(() => ({ wrap: null as null | ((real: (...args: never[]) => unknown, input: unknown) => unknown) }))
-vi.mock('./tuning/compile.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./tuning/compile.ts')>()
-  return {
-    ...actual,
-    compileThemePackTunings: (input: Parameters<typeof actual.compileThemePackTunings>[0]) =>
-      tuningOverride.wrap === null ? actual.compileThemePackTunings(input) : tuningOverride.wrap(actual.compileThemePackTunings as never, input)
-  }
-})
-
-// The real admitThemePack, with every input it was given kept, so a test can see what was admitted.
+// The real admitThemePack, only recorded: every input it was given is kept, so a test can see what was admitted.
+// Nothing else is mocked; the tuning and SimData compilers are the real ones.
 const admitSeen = vi.hoisted(() => ({ inputs: [] as unknown[] }))
 vi.mock('./admit.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./admit.ts')>()
@@ -63,7 +52,8 @@ const TUNING_XML: Record<string, string> = {
   ].join('\n'),
   'cabin-lot': '<I c="ZoneModifier" i="zone_modifier" m="zone_modifier.zone_modifier" n="cozy_cabin:lot_cabin"/>',
   'sit-snug': '<I c="SuperInteraction" i="interaction" m="interactions.base.super_interaction" n="cozy_cabin:si_sit_snug"></I>',
-  'chair-tuning': '<I c="GameObject" i="object" m="objects.game_object" n="cozy_cabin:object_chair"/>'
+  'chair-tuning': '<I c="GameObject" i="object" m="objects.game_object" n="cozy_cabin:object_chair"/>',
+  'snug-mood': '<I c="Mood" i="mood" m="statistics.mood" n="cozy_cabin:mood_snug"/>'
 }
 
 function manifest(overrides: Partial<ThemePackManifest> = {}): ThemePackManifest {
@@ -246,61 +236,57 @@ describe('buildThemePack: a pack of tunings only', () => {
   })
 })
 
-describe("buildThemePack: an object's own object tuning", () => {
+describe("buildThemePack: an object's own object tuning (the whole Gate 3 pack, nothing mocked)", () => {
+  const NAME = 'cozy_cabin:object_chair'
   const withChairTuning = (): ThemePackManifest => {
     const m = manifest()
     return {
       ...m,
       objects: m.objects.map((o) => (o.id === 'chair' ? { ...o, tuningId: 'chair-tuning' } : o)),
-      tunings: [...m.tunings, { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair' }]
+      tunings: [...m.tunings, { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: NAME }]
     }
   }
 
-  it('fails closed while an object tuning cannot get its SimData (the real compiler on this base)', () => {
-    const result = refused(buildThemePack(request(withChairTuning())))
-    expect(result.why).toBe('tuning-error')
-    if (result.why === 'tuning-error') expect(result.issues).toEqual([expect.objectContaining({ code: `simdata-${'requ' + 'ired'}`, at: 'tunings[4]' })])
-  })
+  it("compiles the GameObject tuning, writes its name and instance into all 3 chair OBJDs, and the decoded pack is admitted", () => {
+    const before = admitSeen.inputs.length
+    const result = built(buildThemePack(request(withChairTuning())))
+    expect(admitSeen.inputs.length - before).toBe(1)
+    const admitted = admitSeen.inputs.at(-1) as ThemePackAdmitInput
+    const instance = themePackTuningInstance(makeThemePackTuningSeed(PACK, 'chair-tuning', NAME), 'object', 'GameObject')
 
-  it("writes the tuning's name and instance into the chair's OBJDs, and the pack is admitted", () => {
-    const NAME = 'cozy_cabin:object_chair'
-    const seed = makeThemePackTuningSeed(PACK, 'chair-tuning', NAME)
-    const instance = themePackTuningInstance(seed, 'object', 'GameObject')
-    // The real compiler takes every tuning but the object one; a stand-in object tuning and SimData are added with
-    // the real keys, as the parallel SimData PR will make them.
-    tuningOverride.wrap = (real, raw) => {
-      const input = raw as { packId: string; tunings: { id: string }[] }
-      const result = (real as (i: unknown) => { ok: boolean; resources: unknown[]; tuningEntries: unknown[]; resolvedIds: Map<string, unknown> })({
-        ...input,
-        tunings: input.tunings.filter((t) => t.id !== 'chair-tuning')
-      })
-      if (!result.ok) return result
-      const xml = new TextEncoder().encode(TUNING_XML['chair-tuning']!.replace('/>', ` s="${instance}"/>`))
-      const sim = new TextEncoder().encode('DATA (stand-in)')
-      const info = THEMEPACK_TUNING_TYPES.object
-      const entry = (type: number, group: number, data: Uint8Array): { resource: DbpfResourceInput; entry: ThemePackResourceEntry } => ({
-        resource: { type, group, instance, data },
-        entry: { type, group, instance, byteLength: data.length, nameSeed: seed, owner: 'chair-tuning' }
-      })
-      return {
-        ...result,
-        resources: [...result.resources, entry(info.typeId, 0, xml), entry(THEMEPACK_SIMDATA_TYPE, info.simDataGroup, sim)],
-        tuningEntries: [...result.tuningEntries, { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject' }],
-        resolvedIds: new Map([...result.resolvedIds, ['chair-tuning', { name: NAME, instance, tuningType: 'object', tuningClass: 'GameObject', nameSeed: seed }]])
-      }
+    const decoded = decodePackage(result.artifacts[0]!.bytes)
+    expect(decoded.resources.filter((r) => r.decoded.kind === 'error')).toEqual([])
+    expect(admitted.resources).toHaveLength(decoded.resources.length)
+    expect(admitted.tunings.map((t) => t.id)).toEqual(['cozy', 'warm-glow', 'cabin-lot', 'sit-snug', 'chair-tuning'])
+
+    // The object tuning and its SimData sit at the computed instance.
+    const info = THEMEPACK_TUNING_TYPES.object
+    const at = (type: number): number => decoded.resources.filter((r) => r.entry.type === type && r.entry.instance === instance).length
+    expect(at(info.typeId)).toBe(1)
+    expect(at(THEMEPACK_SIMDATA_TYPE)).toBe(1)
+    expect(result.stats).toMatchObject({ objects: 2, tunings: 5, simData: 4 })
+    expect(result.warnings.some((w) => w.tuningId === 'chair-tuning' && w.code === 'simdata-skipped')).toBe(false)
+
+    const objds = decoded.resources.filter((r) => r.decoded.kind === 'OBJD').map((r) => (r.decoded.kind === 'OBJD' ? r.decoded.value.byName : null))
+    const linked = objds.filter((byName) => byName?.Tuning?.kind === 'string' && byName.Tuning.text === NAME)
+    expect(linked).toHaveLength(3)
+    for (const byName of linked) expect(byName?.TuningID?.kind === 'u64' ? byName.TuningID.value : undefined).toBe(instance)
+    // The lamp keeps its donor's tuning.
+    expect(objds.filter((byName) => byName?.Tuning?.kind === 'string' && byName.Tuning.text === lampInput().donor.tuningName)).toHaveLength(1)
+  })
+})
+
+describe('buildThemePack: a tuning whose SimData cannot be encoded', () => {
+  it('fails closed on a Mood tuning, before anything is packed', () => {
+    const m = manifest()
+    const mood = manifest({ tunings: [...m.tunings, { id: 'snug-mood', tuningType: 'mood', tuningClass: 'Mood', name: 'cozy_cabin:mood_snug' }] })
+    const before = admitSeen.inputs.length
+    const result = refused(buildThemePack(request(mood)))
+    expect(result.why).toBe('tuning-error')
+    if (result.why === 'tuning-error') {
+      expect(result.issues).toEqual([expect.objectContaining({ code: `simdata-${'requ' + 'ired'}`, at: 'tunings[4]', detail: expect.stringMatching(/Mood\.base_color/) })])
     }
-    try {
-      const result = built(buildThemePack(request(withChairTuning())))
-      const decoded = decodePackage(result.artifacts[0]!.bytes)
-      const chairObjds = decoded.resources.filter((r) => r.decoded.kind === 'OBJD').map((r) => (r.decoded.kind === 'OBJD' ? r.decoded.value.byName : null))
-      const linked = chairObjds.filter((byName) => byName?.Tuning?.kind === 'string' && byName.Tuning.text === NAME)
-      expect(linked).toHaveLength(3)
-      for (const byName of linked) expect(byName?.TuningID?.kind === 'u64' ? byName.TuningID.value : undefined).toBe(instance)
-      // The lamp keeps its donor's tuning.
-      expect(chairObjds.filter((byName) => byName?.Tuning?.kind === 'string' && byName.Tuning.text === lampInput().donor.tuningName)).toHaveLength(1)
-    } finally {
-      tuningOverride.wrap = null
-    }
+    expect(admitSeen.inputs.length).toBe(before)
   })
 })
 
