@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.t
 import { Badge } from '../../components/ui/badge.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
+import { SwatchPicker } from '../swatches/SwatchPicker.tsx'
 import { Viewer } from '../viewer/Viewer.tsx'
 import { deleteOutcomeCopy, installOutcomeCopy, kindName, statusLabel, type OutcomeCopy } from '../words.ts'
 
@@ -25,6 +26,9 @@ function CreationCard({
   const [working, setWorking] = useState<'install' | 'delete' | null>(null)
   const [outcome, setOutcome] = useState<OutcomeCopy | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [picked, setSwatchIndex] = useState(0)
+  // Back to her original when the color in view is gone (taken away, or a remake that keeps only the original).
+  const swatchIndex = picked < project.swatches.length ? picked : 0
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
   const installed = project.status === 'installed'
@@ -38,13 +42,13 @@ function CreationCard({
     let live = true
     setMesh('loading')
     api
-      .invoke('studio3d:preview-mesh', { projectId: project.id })
+      .invoke('studio3d:preview-mesh', { projectId: project.id, swatchIndex })
       .then((answer) => live && setMesh(answer ?? 'missing'))
       .catch(() => live && setMesh('missing'))
     return () => {
       live = false
     }
-  }, [api, open, project.id, project.updatedAt])
+  }, [api, open, project.id, project.updatedAt, swatchIndex])
 
   async function install() {
     if (busy.current) return
@@ -97,6 +101,7 @@ function CreationCard({
         {open && mesh === 'loading' && <p className="text-sm text-muted-foreground">Getting the 3D view ready…</p>}
         {open && mesh === 'missing' && <p className="text-sm text-muted-foreground">Sims Helper couldn’t show this one in 3D right now.</p>}
         {open && mesh !== null && typeof mesh === 'object' && <Viewer mesh={mesh} label={project.title} />}
+        {open && <SwatchPicker project={project} selected={swatchIndex} onSelect={setSwatchIndex} onSaved={onChanged} />}
 
         {outcome !== null && (
           <Alert variant={outcome.tone}>

@@ -306,3 +306,74 @@ describe('Picture mode, end to end', () => {
     expect(await filesUnder(w.dataDir)).toEqual([])
   })
 })
+
+describe('Colors (PR 3D-9), through the real handlers', () => {
+  async function saveColors(w: World, projectId: string, swatches: unknown) {
+    const preview = await w.handlers['studio3d:create-preview']({ mode: 'picture', archetype: 'rug', projectId, swatches } as never)
+    expect(preview.sendsToClaude).toBe(false)
+    if (preview.eligibility.kind !== 'ok') return { status: 'refused' as const }
+    return await w.handlers['studio3d:create']({ previewId: preview.id })
+  }
+
+  it('saves her colors in app data only, previews each one, and installs the original until the live check', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug', { title: 'Sunny Rug', png: picture(64, 64, [200, 120, 60]) })
+    const saved = await saveColors(w, project.id, [{ name: 'Sage', colorHex: '#A3B18A' }, { name: 'Sky', colorHex: '#9cc3e0' }])
+    if (saved.status !== 'ready') throw new Error(JSON.stringify(saved))
+    expect(saved.project.swatches).toEqual([project.swatches[0], { index: 1, name: 'Sage', colorHex: '#a3b18a' }, { index: 2, name: 'Sky', colorHex: '#9cc3e0' }])
+    expect(saved.project.swatchCount).toBe(3)
+    expect((await onlyProject(w)).swatches).toHaveLength(3)
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+
+    const original = await w.handlers['studio3d:preview-mesh']({ projectId: project.id, swatchIndex: 0 })
+    const sage = await w.handlers['studio3d:preview-mesh']({ projectId: project.id, swatchIndex: 1 })
+    const base = await w.handlers['studio3d:preview-mesh']({ projectId: project.id })
+    expect(original!.texture!.rgba.slice(0, 4)).toEqual(new Uint8Array([200, 120, 60, 255]))
+    expect(base!.texture!.rgba).toEqual(original!.texture!.rgba)
+    expect(sage!.texture!.rgba.slice(0, 4)).toEqual(new Uint8Array([0xa3, 0xb1, 0x8a, 255])) // a flat picture tints to the chip
+    expect(sage!.positions).toEqual(original!.positions)
+    expect(await w.handlers['studio3d:preview-mesh']({ projectId: project.id, swatchIndex: 3 })).toBeNull()
+
+    const outcome = await w.handlers['studio3d:install']({ projectId: project.id })
+    if (outcome.status !== 'done') throw new Error(JSON.stringify(outcome))
+    const [file] = await filesUnder(join(w.simsFolder, 'Mods'))
+    const decoded = decodePackage(new Uint8Array(await readFile(join(w.simsFolder, 'Mods', file!))))
+    expect(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.OBJD)).toHaveLength(1)
+    expect(await savesAndTray(w)).toEqual(['precious save data', 'precious tray data'])
+  })
+
+  it('refuses a color list that could never be saved before holding on to it, and echoes no bad id', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug')
+    const tooMany = Array.from({ length: 8 }, (_, i) => ({ name: `c${i}`, colorHex: `#0000${(i + 16).toString(16)}` }))
+    for (const swatches of [
+      'red',
+      tooMany,
+      [{ name: 'x', colorHex: 'red' }],
+      [null],
+      [{ name: 'Again', colorHex: '#9cc3e0' }, { name: 'Again', colorHex: '#9CC3E0' }]
+    ]) {
+      expect(await saveColors(w, project.id, swatches)).toEqual({ status: 'refused' })
+    }
+    const bad = await w.handlers['studio3d:create-preview']({ mode: 'picture', archetype: 'rug', projectId: '../escape', swatches: [] } as never)
+    expect(bad).toMatchObject({ projectId: '', eligibility: { kind: 'not-ready' } })
+    expect((await onlyProject(w)).swatches).toEqual(project.swatches)
+  })
+
+  it('takes a color away, and refuses a repeated color or an unknown creation without changing anything', async () => {
+    const w = await makeWorld()
+    const project = await create(w, 'rug')
+    const two = await saveColors(w, project.id, [{ name: 'Sage', colorHex: '#a3b18a' }, { name: 'Sky', colorHex: '#9cc3e0' }])
+    if (two.status !== 'ready') throw new Error(JSON.stringify(two))
+    const one = await saveColors(w, project.id, [{ name: 'Sky', colorHex: '#9cc3e0' }])
+    if (one.status !== 'ready') throw new Error(JSON.stringify(one))
+    expect(one.project.swatches.map((s) => s.colorHex)).toEqual([project.swatches[0]!.colorHex, '#9cc3e0'])
+
+    // Her original's own chip again only shows up against the saved project, so it is refused on save.
+    const sameAsOriginal = await saveColors(w, project.id, [{ name: 'Again', colorHex: project.swatches[0]!.colorHex }])
+    expect(sameAsOriginal).toMatchObject({ status: 'failed', why: 'error' })
+    expect((await onlyProject(w)).swatches).toEqual(one.project.swatches)
+    expect(await saveColors(w, 's3-20261129-120000-zzzz', [])).toMatchObject({ status: 'failed' })
+    expect(await saveColors(w, '../escape', [])).toEqual({ status: 'refused' })
+  })
+})
