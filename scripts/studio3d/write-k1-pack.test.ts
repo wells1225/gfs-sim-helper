@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -85,10 +85,25 @@ describe('scripts/studio3d/write-k1-pack', () => {
     'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4\\Mods',
     'C:/Users/Lila/OneDrive/Documents/electronic arts/the sims 4',
     'C:\\Program Files\\EA Games\\The Sims 4\\Data',
-    '/Users/x/Documents/Electronic Arts/The Sims 4/Mods/k1'
+    '/Users/x/Documents/Electronic Arts/The Sims 4/Mods/k1',
+    'C:\\Program Files (x86)\\Steam\\steamapps\\common\\The Sims 4\\Mods',
+    'C:\\Program Files (x86)\\Origin Games\\The Sims 4\\Data',
+    '/Applications/The Sims 4.app/Contents',
+    'D:\\Games\\The Sims 4'
   ])('refuses a Sims 4 folder: %s', async (path) => {
     expect(refuseOutDir(path)).toMatch(/Sims 4 folder/)
     await expect(writeK1Pack(path)).rejects.toThrow(/Sims 4 folder/)
+  })
+
+  it('refuses a folder that reaches a Sims 4 folder through a symlink', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'k1-pack-link-'))
+    const sims = join(dir, 'Electronic Arts', 'The Sims 4', 'Mods')
+    await mkdir(sims, { recursive: true })
+    const link = join(dir, 'innocent')
+    await symlink(sims, link, 'dir')
+    expect(refuseOutDir(link)).toBeNull()
+    await expect(writeK1Pack(join(link, 'k1'))).rejects.toThrow(/Sims 4 folder/)
+    expect(await readdir(sims)).toEqual([])
   })
 
   it('allows an ordinary folder', () => {

@@ -7,8 +7,8 @@
 // this script compile them anyway. It never writes into a Sims 4 game folder: Tyler copies the files himself into a
 // test Mods folder on a disposable save.
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { defaultDesign, modularTexture, type ModularDesign } from '../../src/renderer/studio3d/builder/kit.ts'
 import { checkModularFit, modularCompileInput, modularLods } from '../../src/main/studio3d/modular/templates.ts'
@@ -178,13 +178,33 @@ export function checkPackageBytes(bytes: Uint8Array, built: { input: CompileObje
   return problems
 }
 
-/** A reason to refuse `outDir`, or null. Refuses any folder inside a Sims 4 user or game folder, in any case. */
+/**
+ * A reason to refuse `outDir`, or null. Refuses any folder at or inside a folder named "The Sims 4" (or
+ * "The Sims 4.app"), in any case: her Documents user folder and every game install (EA app, Origin, Steam, Mac).
+ * Lexical only; writeK1Pack also checks the real path, so a symlink into one is refused too.
+ */
 export function refuseOutDir(outDir: string): string | null {
-  const path = resolve(outDir).replaceAll('\\', '/').toLowerCase()
-  if (/(^|\/)electronic arts\/the sims 4(\/|$)/.test(path) || /(^|\/)ea games\/the sims 4(\/|$)/.test(path)) {
+  const segments = resolve(outDir).replaceAll('\\', '/').toLowerCase().split('/')
+  if (segments.some((s) => s === 'the sims 4' || s === 'the sims 4.app')) {
     return `Refusing ${outDir}: it is inside a Sims 4 folder. Write the pack somewhere else and copy it into a test Mods folder yourself.`
   }
   return null
+}
+
+/** `outDir` with symlinks resolved, through its deepest folder that already exists. */
+async function realOutDir(outDir: string): Promise<string> {
+  let existing = resolve(outDir)
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return join(await realpath(existing), ...rest)
+    } catch {
+      const parent = dirname(existing)
+      if (parent === existing) return resolve(outDir)
+      rest.unshift(basename(existing))
+      existing = parent
+    }
+  }
 }
 
 function readme(files: readonly K1PackFile[]): string {
@@ -251,7 +271,7 @@ export function buildK1Pack(): K1PackFile[] {
 
 /** Writes the pack and README into `outDir`, then reads each file back and checks it again. */
 export async function writeK1Pack(outDir: string): Promise<{ files: K1PackFile[]; readmePath: string }> {
-  const refused = refuseOutDir(outDir)
+  const refused = refuseOutDir(outDir) ?? refuseOutDir(await realOutDir(outDir))
   if (refused !== null) throw new Error(refused)
   const dir = resolve(outDir)
   const checked = buildChecked()
