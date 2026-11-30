@@ -8,13 +8,60 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { decodePackage, type DecodedPackage } from '../../src/main/studio3d/package/decode.ts'
+import { decodePackage, type DecodedPackage, type ResolvedMesh } from '../../src/main/studio3d/package/decode.ts'
+import { MESH_FLAGS, VRTF_FORMAT } from '../../src/main/studio3d/package/types.ts'
 
 const hex32 = (v: number): string => `0x${(v >>> 0).toString(16).padStart(8, '0')}`
 const hex64 = (v: bigint): string => `0x${v.toString(16).padStart(16, '0')}`
 
 function formatKey(key: { type: number; group: number; instance: bigint }) {
   return { type: hex32(key.type), group: hex32(key.group), instance: hex64(key.instance) }
+}
+
+const VRTF_USAGE_POSITION = 0
+const VRTF_USAGE_NORMAL = 1
+const VRTF_USAGE_UV = 2
+
+/**
+ * Real EA objects put shadow geometry beside the main mesh: on ClientFullBuild `object_sculpture` meshes[0] is a
+ * 2-triangle drop-shadow quad and the object itself is meshes[1]. A mesh counts as shadow when it carries the
+ * DropShadow flag, uses the Short4_DropShadow position format, or is a quad (<= 2 triangles, <= 4 vertices) beside
+ * a larger mesh.
+ */
+function isShadowMesh(mesh: ResolvedMesh, all: readonly ResolvedMesh[]): boolean {
+  if ((mesh.meshFlags & MESH_FLAGS.DropShadow) !== 0) return true
+  const pos = streamElement(mesh, VRTF_USAGE_POSITION)
+  if (pos?.format === VRTF_FORMAT.Short4_DropShadow) return true
+  return mesh.primitiveCount <= 2 && mesh.vertexCount <= 4 && all.some((other) => other.primitiveCount > 2)
+}
+
+/**
+ * Index of the object's own mesh: the non-shadow mesh with the most primitives (the first on a tie), or null when
+ * every mesh is shadow geometry (EA's shadow LODs) or there are none.
+ */
+function primaryMeshIndex(meshes: readonly ResolvedMesh[]): number | null {
+  let best: number | null = null
+  meshes.forEach((m, i) => {
+    if (isShadowMesh(m, meshes)) return
+    if (best === null || m.primitiveCount > meshes[best]!.primitiveCount) best = i
+  })
+  return best
+}
+
+/** The element for one stream; UV is channel 0 only, as decode.ts reads it. */
+function streamElement<E extends { usage: number; usageIndex: number }>(mesh: { vrtf: { elements: E[] } | null }, usage: number) {
+  return mesh.vrtf?.elements.find((e) => e.usage === usage && (usage !== VRTF_USAGE_UV || e.usageIndex === 0))
+}
+
+/** How each vertex stream is stored, from the measured element widths (the same widths decode.ts reads). */
+function vertexEncoding(mesh: ResolvedMesh) {
+  const width = (usage: number) => streamElement(mesh, usage)?.measuredWidth ?? null
+  const name = (w: number | null, names: Record<number, string>) => (w === null ? null : (names[w] ?? `width-${w}`))
+  const position = name(width(VRTF_USAGE_POSITION), { 12: 'float3', 8: 'short4' })
+  const normal = name(width(VRTF_USAGE_NORMAL), { 12: 'float3', 4: 'ubyte4' })
+  const uv = name(width(VRTF_USAGE_UV), { 8: 'float2', 4: 'short2' })
+  const packed = [position, normal, uv].some((e) => e !== null && !e.startsWith('float'))
+  return { position, normal, uv, packed }
 }
 
 /** Extracts ONLY numeric measurements and a `donorProfile` ready for `--donor` — zero raw bytes. */
@@ -149,13 +196,17 @@ export function measureDecodedPackage(decoded: DecodedPackage) {
     .map((r) => {
       if (r.decoded.kind !== 'MLOD') return null
       const { rcol, lod } = r.decoded.value
+      const primary = primaryMeshIndex(lod.meshes)
       return {
         key: formatKey(r.entry),
         rcolVersion: rcol.version,
         publicChunks: rcol.publicChunks,
         chunkTags: rcol.chunks.map((c) => c.tag),
         mlodVersion: hex32(lod.mlod.version),
-        meshes: lod.meshes.map((m) => ({
+        primaryMeshIndex: primary,
+        meshes: lod.meshes.map((m, i) => ({
+          role: i === primary ? ('primary' as const) : isShadowMesh(m, lod.meshes) ? ('shadow' as const) : ('other' as const),
+          vertexEncoding: vertexEncoding(m),
           vertexCount: m.vertexCount,
           primitiveCount: m.primitiveCount,
           primitiveType: m.primitiveType,
@@ -229,11 +280,20 @@ export function measureDecodedPackage(decoded: DecodedPackage) {
   const firstCobj = cobjs[0]
   const firstModl = modls[0]
   const firstMlod = mlods[0]
-  const firstMesh = firstMlod?.meshes[0]
+  // The object's own mesh, never a drop-shadow quad. Note: this still assumes mlods[0] is the OBJD's LOD0, which holds
+  // for a single-object donor package but not for a whole ClientFullBuild file.
+  const firstMesh =
+    firstMlod !== undefined && firstMlod.primaryMeshIndex !== null ? firstMlod.meshes[firstMlod.primaryMeshIndex] : undefined
   const firstVrtf = firstMesh?.vrtf
-  const posEl = firstVrtf?.elements.find((e) => e.usage === 0 && e.measuredWidth === 12)
-  const normEl = firstVrtf?.elements.find((e) => e.usage === 1 && e.measuredWidth === 12)
-  const uvEl = firstVrtf?.elements.find((e) => e.usage === 2 && e.measuredWidth === 8)
+  // vrtfFormatCodes label the float streams the compiler writes, so they are taken only from a float donor mesh.
+  // A packed (VRTF v2 Short4/UByte4N/Short2) donor leaves them out and the compiler keeps its float defaults.
+  const floatEl = (usage: number, w: number) => {
+    const e = firstMesh ? streamElement(firstMesh, usage) : undefined
+    return e?.measuredWidth === w ? e : undefined
+  }
+  const posEl = floatEl(VRTF_USAGE_POSITION, 12)
+  const normEl = floatEl(VRTF_USAGE_NORMAL, 12)
+  const uvEl = floatEl(VRTF_USAGE_UV, 8)
 
   const donorProfile =
     firstObjd && firstObjd.rig[0] && firstObjd.slot[0] && firstObjd.footprint[0] && firstObjd.tuning && firstObjd.tuningId

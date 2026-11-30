@@ -12,7 +12,7 @@ import { isFiftyFiftyRunning, resolveSimsFolder } from '../../maker/sims.ts'
 import type { ActionPlan, AppContext } from '../../ports.ts'
 import { oneAtATime } from '../../safety/lock.ts'
 import { isSafeId } from '../../safety/where.ts'
-import { compileObjectPackage } from '../package/index.ts'
+import { compileSwatchPackage, withSwatches } from '../package/swatch.ts'
 import { STUDIO3D_PROJECT_ID, type InstalledCopy, type StoredStudio3dProject, type Studio3dStore } from '../projects/store.ts'
 import { isInstallable, pictureCompileInput, type DonorFor } from '../projects/templates.ts'
 
@@ -248,8 +248,11 @@ async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: stri
 
   const texture = await deps.store.readTexture(stored)
   if (texture === null) return FILE_CHANGED
-  const compiled = compileObjectPackage(
-    pictureCompileInput({ projectId, title: stored.project.title, archetype: stored.archetype, aspect: stored.aspect, texture, donor })
+  const compiled = compileSwatchPackage(
+    withSwatches(
+      pictureCompileInput({ projectId, title: stored.project.title, archetype: stored.archetype, aspect: stored.aspect, texture, donor }),
+      stored.project.swatches
+    )
   )
   if (!compiled.ok) return NOT_STARTED
 
