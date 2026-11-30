@@ -7,6 +7,8 @@ const U32_MAX = 0xffffffff
 const U64_MAX = 0xffffffffffffffffn
 const BIT_63 = 0x8000000000000000n
 const REQUIRED = ['OBJD', 'COBJ', 'MODL', 'MLOD', 'DST', 'STBL'] as const
+/** A lamp's LITE: RCOL wrapper (44 bytes) + LITE chunk header (16) + 128 per emitter, and no occluder records. */
+const liteByteLength = (lightCount: number): number => 44 + 16 + 128 * lightCount
 
 const isObject = (v: unknown): v is Loose => typeof v === 'object' && v !== null
 const isInt = (v: unknown, min: number, max: number): v is number =>
@@ -22,8 +24,35 @@ function triangleCap(category: unknown, lod: unknown): number {
   return category === 'seating' ? COMPILER_CAPS.maxLod0TrianglesSeating : 0
 }
 
-function checkResources(resources: unknown, donorKeys: unknown, deny: (reason: string) => void): void {
+/**
+ * A LITE belongs only to a lamp (emitsLight strictly true). Returns the lamp's emitter count when it is valid, else
+ * undefined; `lamp` in checkResources is decided by emitsLight alone, never by this count.
+ */
+function checkLight(emitsLight: unknown, light: unknown, category: unknown, deny: (reason: string) => void): number | undefined {
+  if (emitsLight !== true) {
+    if (light !== undefined) deny('light must be absent on an object that does not emit light')
+    return undefined
+  }
+  if (category !== 'decor') deny('a light-emitting object must be decor')
+  if (!isObject(light)) { deny('a lamp must give the light counts decoded from its LITE'); return undefined }
+  const { lightCount, recordCount } = light
+  if (!isInt(recordCount, 0, 0)) deny('light recordCount must be 0: a lamp LITE carries no occluder records')
+  if (!isInt(lightCount, 1, COMPILER_CAPS.maxLights)) {
+    deny(`light lightCount must be 1..${COMPILER_CAPS.maxLights}`)
+    return undefined
+  }
+  return lightCount
+}
+
+function checkResources(
+  resources: unknown,
+  donorKeys: unknown,
+  lamp: boolean,
+  lightCount: number | undefined,
+  deny: (reason: string) => void
+): void {
   if (!Array.isArray(resources) || resources.length === 0 || resources.length > COMPILER_CAPS.maxResources) {
+    if (lamp) deny('a lamp must carry exactly one LITE resource')
     return deny(`resources must be a list of 1..${COMPILER_CAPS.maxResources} entries`)
   }
   const donors: { type: unknown; group: unknown; instance: unknown }[] = []
@@ -40,6 +69,8 @@ function checkResources(resources: unknown, donorKeys: unknown, deny: (reason: s
   }
   const seen = new Set<string>()
   const counts = new Map<number, number>()
+  const modlInstances: unknown[] = []
+  const lites: { at: string; group: unknown; instance: unknown; byteLength: unknown }[] = []
   for (let i = 0; i < resources.length; i += 1) {
     const at = `resources[${i}]`
     const resource: unknown = resources[i]
@@ -47,8 +78,13 @@ function checkResources(resources: unknown, donorKeys: unknown, deny: (reason: s
     const { type, group, instance, byteLength, nameSeed, stblLocale } = resource
     const typeOk = isInt(type, 0, U32_MAX) && STUDIO3D_ALLOWED_PACKAGE_TYPES.has(type)
     const isStbl = type === RESOURCE_TYPES.STBL
+    // LITE is outside the allowlist and never counted: it passes by type only on a lamp, then meets every check below.
+    const isLite = type === RESOURCE_TYPES.LITE
     if (typeOk) counts.set(type, (counts.get(type) ?? 0) + 1)
-    else deny(`${at} type is not an allowed Studio 3D resource type`)
+    else if (!isLite) deny(`${at} type is not an allowed Studio 3D resource type`)
+    else if (!lamp) deny(`${at} type LITE is allowed only on a lamp`)
+    if (isLite) lites.push({ at, group, instance, byteLength })
+    if (type === RESOURCE_TYPES.MODL) modlInstances.push(instance)
     if (!isInt(group, 0, U32_MAX)) deny(`${at} group is not a uint32`)
     if (!isInt(byteLength, 0, COMPILER_CAPS.maxPackageBytes)) deny(`${at} byteLength is out of range`)
     const instanceOk = isU64(instance)
@@ -76,6 +112,18 @@ function checkResources(resources: unknown, donorKeys: unknown, deny: (reason: s
   const swatches = counts.get(RESOURCE_TYPES.OBJD) ?? 0
   if (swatches < 1 || swatches > COMPILER_CAPS.maxSwatches || swatches !== (counts.get(RESOURCE_TYPES.COBJ) ?? 0)) {
     deny(`swatch count must be 1..${COMPILER_CAPS.maxSwatches} with one COBJ per OBJD`)
+  }
+  if (!lamp) return
+  if (lites.length !== 1) deny('a lamp must carry exactly one LITE resource')
+  if (modlInstances.length !== 1) deny('a lamp must carry exactly one MODL for its LITE')
+  for (const lite of lites) {
+    if (lite.group !== 0) deny(`${lite.at} LITE group is not 0`)
+    if (modlInstances.length !== 1 || !isU64(lite.instance) || lite.instance !== modlInstances[0]) {
+      deny(`${lite.at} LITE instance is not the MODL instance`)
+    }
+    if (lightCount === undefined || lite.byteLength !== liteByteLength(lightCount)) {
+      deny(`${lite.at} LITE byteLength is not exactly 60 + 128 per light`)
+    }
   }
 }
 
@@ -117,10 +165,11 @@ export function admitPackage(input: AdmitPackageInput): AdmitVerdict {
   try {
     const candidate: unknown = input
     if (!isObject(candidate)) return { allowed: false, reasons: ['input is not a package description'] }
-    const { archetypeCategory, packageBytes, resources, meshes, textures, donorKeys } = candidate
+    const { archetypeCategory, packageBytes, resources, meshes, textures, donorKeys, emitsLight, light } = candidate
     if (archetypeCategory !== 'decor' && archetypeCategory !== 'seating') deny('archetypeCategory must be decor or seating')
     if (!isInt(packageBytes, 1, COMPILER_CAPS.maxPackageBytes)) deny('packageBytes is out of range')
-    checkResources(resources, donorKeys, deny)
+    const lightCount = checkLight(emitsLight, light, archetypeCategory, deny)
+    checkResources(resources, donorKeys, emitsLight === true, lightCount, deny)
     checkMeshes(meshes, archetypeCategory, deny)
     checkTextures(textures, deny)
   } catch {
