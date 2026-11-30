@@ -189,7 +189,7 @@ export function swatchCompileInputs(original: SwatchCompileInput, swatches: read
 }
 
 /**
- * Her creation's compile input with all her colors, for Add to my game. Until MULTI_SWATCH_LIVE_CHECKED, only the
+ * Her creation's compile input with all her colors, for Add to my game. When MULTI_SWATCH_LIVE_CHECKED is off, only the
  * original goes in, so the package is byte for byte what it was before colors existed.
  */
 export function withSwatches(input: CompileObjectInput, swatches: readonly Studio3dSwatch[], liveChecked = MULTI_SWATCH_LIVE_CHECKED): CompileObjectInput {

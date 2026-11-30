@@ -5,8 +5,8 @@
 // Measured read-only on Tylers_PC from game 1.128.90.1030, from the winning ClientDeltaBuild0.package copies (each
 // donor's OBJD, COBJ, MODL and MLODs are all overridden there; ClientFullBuild0 holds older copies). Numbers only, no
 // EA bytes: docs/research/v070-spikes.md §1.4. Fields the compiler writes that the donors do not give in full are
-// listed in NOT_FROM_DONOR and still come from the K1 base, so every profile stays a placeholder: compileObjectPackage
-// refuses them, and nothing built from one reaches Mods until Tyler's live K1 check passes (v070-spikes.md §1.5).
+// listed in NOT_FROM_DONOR and still come from the K1 base. Since v0.6.0 no profile is a placeholder: Tyler approved
+// shipping after a live 1.129.39.1030 Main Menu boot with zero crashes (v070-spikes.md §1.5).
 import type { Vec3 } from '../../../../shared/model.ts'
 import { K1_DECOR_DONOR_PROFILE } from '../k1-cube.ts'
 import {

@@ -1,7 +1,6 @@
 // What a Modular builder creation (PR 3D-13) compiles with: the donor of its kind, its catalog price and text, and
 // the fit check every LOD passes before it is saved. Every kind uses the live donor table (package/templates/donors-1128.ts);
-// the furniture kinds add their fit envelopes. Every donor is still a placeholder until Tyler checks one in the game,
-// so the compiler refuses them and nothing reaches Mods yet.
+// the furniture kinds add their fit envelopes. Since v0.6.0 none is a placeholder, so these kinds can go into her game.
 import { BLENDER_ARCHETYPES } from '../blender/archetypes.ts'
 import { checkGroundingAndSize, checkLodBoundsDrift } from '../blender/geometry-checks.ts'
 import { isDescribeArchetype } from '../engine/templates.ts'
