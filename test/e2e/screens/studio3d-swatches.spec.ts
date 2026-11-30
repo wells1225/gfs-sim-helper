@@ -104,7 +104,8 @@ test('shot: swatch-picker', async () => {
     await openColors(running)
     await running.page.getByRole('radio', { name: 'Sage' }).click()
     await expect(running.page.getByRole('radio', { name: 'Sage' })).toHaveAttribute('aria-checked', 'true')
-    await expect(running.page.getByText(/puts in the original/)).toBeVisible()
+    // v0.6.0: every color goes into her game, so the "puts in the original" note is gone.
+    await expect(running.page.getByText(/puts in the original|Tyler is checking colors/)).toHaveCount(0)
     await running.page.getByTestId('studio3d-swatches').evaluate((el) => el.scrollIntoView({ block: 'center' }))
     expect(running.consoleErrors).toEqual([])
     await shoot(running.page, PR_SLUG, 'swatch-picker')
