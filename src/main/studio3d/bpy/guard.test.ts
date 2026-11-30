@@ -97,8 +97,32 @@ const DRIVER = [
   '        return self.text',
   '',
   '',
+  'class _OddBytes(bytes):',
+  '    def __eq__(self, other):',
+  '        return True',
+  '',
+  '    __hash__ = bytes.__hash__',
+  '',
+  '',
+  'class _OddText(str):',
+  '    def __eq__(self, other):',
+  '        return True',
+  '',
+  '    __hash__ = str.__hash__',
+  '',
+  '',
+  'def _mode(name):',
+  '    return ("ev" + "al") if name == "value" else "exec"',
+  '',
+  '',
   'def _arg(value, decide):',
   '    if isinstance(value, dict):',
+  '        if "code" in value:',
+  '            return compile(value["code"][0], value["code"][1], _mode(value["code"][2]))',
+  '        if "oddbytes" in value:',
+  '            return _OddBytes(value["oddbytes"].encode("utf-8"))',
+  '        if "oddtext" in value:',
+  '            return _OddText(value["oddtext"])',
   '        if "bytes" in value:',
   '            return value["bytes"].encode("utf-8")',
   '        if "pathlike" in value:',
@@ -216,6 +240,63 @@ const DRIVER = [
   '    print("DONE|" + json.dumps({"functions": len(functions), "outside": outside, "bad": sorted(set(bad))}))',
   '',
   '',
+  'def at_exit(input_dir, work_dir, script_name, plan_path):',
+  '    # Stands in for Blender\'s C code as it closes: at exit Python calls a builtin with no Python caller.',
+  '    import atexit',
+  '    import types',
+  '    with open(plan_path, "r", encoding="utf-8") as handle:',
+  '        plan = json.load(handle)',
+  '    ran = []',
+  '    fake = types.SimpleNamespace(utils=types.SimpleNamespace(_on_exit=lambda *a: ran.append(1)))',
+  '    def later():',
+  '        print("CASE|exit calls|" + str(len(ran)))',
+  '        try:',
+  '            with open(os.path.join(work_dir, "later.txt"), "w") as handle:',
+  '                handle.write("x")',
+  '            print("CASE|a write afterwards|allowed")',
+  '        except BaseException as error:',
+  '            print("CASE|a write afterwards|" + type(error).__name__)',
+  '    atexit.register(later)  # registered first, so it runs last',
+  '    for kind, text, filename, mode in reversed(plan):',
+  '        if kind == "compile":',
+  '            atexit.register(compile, text, filename, _mode(mode))',
+  '        else:',
+  '            atexit.register(exec, compile(text, filename, _mode(mode)), {"bpy": fake})',
+  '    run(input_dir, work_dir, script_name)',
+  '',
+  '',
+  'def c_run(guard_path, input_dir, work_dir):',
+  '    # What Python\'s own C code reports when it runs a text the way Blender does (PyRun_String), put to the',
+  '    # guard as "no Python caller". No hook of the guard is installed here: ctypes itself would trip it.',
+  '    import ctypes',
+  '    import types',
+  '    mod = _load(guard_path)',
+  '    decide = mod.build_decide(input_dir, work_dir, [])',
+  '    ran = []',
+  '    fake = types.SimpleNamespace(utils=types.SimpleNamespace(_on_exit=lambda *a: ran.append(1)))',
+  '    seen = []',
+  '    watching = [False]',
+  '    def capture(event, args):',
+  '        if watching[0] and event in ("compile", "exec"):',
+  '            seen.append((event, args))',
+  '    sys.addaudithook(capture)',
+  '    run_string = ctypes.pythonapi.PyRun_StringFlags',
+  '    run_string.restype = ctypes.py_object',
+  '    run_string.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.py_object, ctypes.py_object, ctypes.c_void_p]',
+  '    out = []',
+  '    # 258 is Py_ev' + 'al_input (one expression), 257 is Py_file_input (statements).',
+  '    for text, start in ((b"bpy.utils._on_exit()", 258), (b"bpy.utils._on_exit()", 257), (b"bpy.utils._on_exit(1)", 258)):',
+  '        names = {"bpy": fake}',
+  '        del seen[:]',
+  '        watching[0] = True',
+  '        try:',
+  '            run_string(text, start, names, names, None)',
+  '        finally:',
+  '            watching[0] = False',
+  '        out.append([[event, type(args[0]).__name__, decide(event, args, None)] for event, args in seen])',
+  '    print("DONE|" + json.dumps({"answers": out, "ran": len(ran)}))',
+  '',
+  '',
   'if __name__ == "__main__":',
   '    mode = sys.argv[1]',
   '    if mode == "table":',
@@ -226,6 +307,10 @@ const DRIVER = [
   '        misuse(sys.argv[2], sys.argv[3], sys.argv[4])',
   '    elif mode == "inspect":',
   '        inspect_names(sys.argv[2], sys.argv[3], sys.argv[4])',
+  '    elif mode == "exit":',
+  '        at_exit(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])',
+  '    elif mode == "c_run":',
+  '        c_run(sys.argv[2], sys.argv[3], sys.argv[4])',
   ''
 ].join('\n')
 
@@ -305,7 +390,18 @@ function python(entry: string, rig: Rig, args: string[]): { done: unknown; cases
   return { done, cases, stderr: result.stderr ?? '' }
 }
 
-type Arg = string | number | null | { bytes: string } | { pathlike: string } | { own: true } | { flags: string[] }
+type Mode = 'value' | 'exec' // one expression, or statements
+type Arg =
+  | string
+  | number
+  | null
+  | { bytes: string }
+  | { pathlike: string }
+  | { own: true }
+  | { flags: string[] }
+  | { code: [text: string, filename: string, mode: Mode] }
+  | { oddbytes: string } // a bytes subclass that says it equals anything
+  | { oddtext: string } // the same, for str
 type Case = [event: string, args: Arg[], want: number]
 
 function runTable(entry: string, rig: Rig, spec: { input: string; work: string; trusted: string[]; windows?: boolean; cwd?: string; resolver?: boolean }, cases: Case[]): void {
@@ -324,6 +420,21 @@ function runScript(entry: string, rig: Rig, body: string): { script: string; aft
   expect(done, stderr).not.toBeNull()
   const out = done as { script: string; after: string }
   return { ...out, cases, resultWritten: existsSync(join(rig.work, 'result.json')) }
+}
+
+// The one text Blender's own C code runs as it closes, with no Python caller.
+const EXIT_CALL = 'bpy.utils._on_exit()'
+type ExitStep = [kind: 'compile' | 'exec', text: string, filename: string, mode: Mode]
+
+/** Runs an ordinary script under the guard, then has Python itself (no Python caller) do each step as it exits. */
+function runAtExit(entry: string, rig: Rig, plan: ExitStep[]): { cases: Map<string, string>; stderr: string } {
+  writeFileSync(join(rig.input, 'script.py'), `${scriptHead(rig)}attempt("write in the work folder", lambda: touch(os.path.join(WORK, "new.txt")))\n`)
+  const planPath = join(rig.root, 'driver', 'plan.json')
+  writeFileSync(planPath, JSON.stringify(plan))
+  const { done, cases, stderr } = python(entry, rig, ['exit', rig.input, rig.work, 'script.py', planPath])
+  expect(done, stderr).toEqual({ script: 'ok', after: 'ok' })
+  expect(cases.get('write in the work folder')).toBe('allowed')
+  return { cases, stderr }
 }
 
 describe('the guard module handed to the Blender pipeline', () => {
@@ -447,6 +558,11 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
       ['resource.setrlimit', [0, null], TRIP],
       ['exec', [null], TRIP],
       ['compile', ['x = 1', '<text>'], TRIP],
+      // Never raised by Blender or its exporter in the measured run, so no longer let through: a thread runs
+      // beside the checks, and a memory map reads and writes a file with no further event.
+      ['_thread.start_new_thread', [null, null, null], TRIP],
+      ['_thread.start_joinable_thread', [null, null, null], TRIP],
+      ['mmap.__new__', [-1, 10, 0, 0], TRIP],
       ['object.__setattr__', [{ own: true }, '__code__', null], TRIP],
       ['object.__getattr__', [{ own: true }, '__code__'], TRIP],
       // Native modules load from the program's own folders only. (The table's own folder list has just "tools".)
@@ -460,6 +576,7 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
       ['os.add_dll_directory', [work], TRIP],
       // Refused, but only that call fails.
       ['socket.gethostname', [], DENY],
+      ['pickle.find_class', ['a', 'b'], DENY],
       ['winreg.OpenKey', [0, 'x', 0], DENY],
       ['winreg.QueryValue', [0, 'x', 'x'], DENY],
       ['os.putenv', ['TEMP', 'x'], DENY],
@@ -486,10 +603,7 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
       ['marshal.loads', [null], ALLOW],
       ['marshal.load', [], ALLOW],
       ['marshal.dumps', [null, 4], ALLOW],
-      ['pickle.find_class', ['a', 'b'], ALLOW],
-      ['mmap.__new__', [-1, 10, 0, 0], ALLOW],
       ['time.sleep', [1], ALLOW],
-      ['_thread.start_new_thread', [null, null, null], ALLOW],
       ['msvcrt.get_osfhandle', [1], ALLOW],
       ['glob.glob', ['*.py', 0], ALLOW],
       ['glob.glob/2', ['*.py', 0, null, null], ALLOW],
@@ -589,6 +703,122 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
       ['pathlib.Path.glob', [{ pathlike: outside }, '*'], ALLOW]
     ]
     runTable(entry, rig, { input, work, trusted: [tools] }, cases)
+  }, 60_000)
+
+  it.each(PYTHONS)('%s: with no Python caller, lets through the one call Blender makes as it closes and nothing else', (entry) => {
+    const rig = makeRig()
+    const { input, work, tools } = rig
+    const cases: Case[] = [
+      // As Python's C code reports it: the text as bytes, the name it gives a text with no file, then the code.
+      ['compile', [{ bytes: EXIT_CALL }, '<string>'], ALLOW],
+      ['exec', [{ code: [EXIT_CALL, '<string>', 'value'] }], ALLOW],
+      ['exec', [{ code: [EXIT_CALL, '<string>', 'exec'] }], ALLOW],
+      // Any other text, however close.
+      ['compile', [{ bytes: `${EXIT_CALL}\n` }, '<string>'], TRIP],
+      ['compile', [{ bytes: `${EXIT_CALL} ` }, '<string>'], TRIP],
+      ['compile', [{ bytes: ` ${EXIT_CALL}` }, '<string>'], TRIP],
+      ['compile', [{ bytes: `${EXIT_CALL};x` }, '<string>'], TRIP],
+      ['compile', [{ bytes: `${EXIT_CALL}\nx = 1` }, '<string>'], TRIP],
+      ['compile', [{ bytes: `x = 1\n${EXIT_CALL}` }, '<string>'], TRIP],
+      ['compile', [{ bytes: 'bpy.utils._on_exit' }, '<string>'], TRIP],
+      ['compile', [{ bytes: 'bpy.utils._on_exit(1)' }, '<string>'], TRIP],
+      ['compile', [{ bytes: 'bpy.utils.on_exit()' }, '<string>'], TRIP],
+      ['compile', [{ bytes: 'x = 1' }, '<string>'], TRIP],
+      ['compile', [{ bytes: '' }, '<string>'], TRIP],
+      // The right text in any other shape: C code hands over bytes, never text or a look-alike.
+      ['compile', [EXIT_CALL, '<string>'], TRIP],
+      ['compile', [{ oddbytes: 'x = 1' }, '<string>'], TRIP],
+      ['compile', [{ oddtext: 'x = 1' }, '<string>'], TRIP],
+      ['compile', [{ pathlike: EXIT_CALL }, '<string>'], TRIP],
+      ['compile', [null, '<string>'], TRIP],
+      // The right text under any other name.
+      ['compile', [{ bytes: EXIT_CALL }, '<text>'], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, '<stdin>'], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, join(work, 'x.py')], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, join(tools, 'x.py')], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, { bytes: '<string>' }], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, { oddtext: '<text>' }], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }, null], TRIP],
+      ['compile', [{ bytes: EXIT_CALL }], TRIP],
+      ['compile', [], TRIP],
+      // Code that is not that one call, or that carries another name.
+      ['exec', [{ code: [EXIT_CALL, '<text>', 'value'] }], TRIP],
+      ['exec', [{ code: [EXIT_CALL, join(tools, 'x.py'), 'exec'] }], TRIP],
+      ['exec', [{ code: [`${EXIT_CALL};x`, '<string>', 'exec'] }], TRIP],
+      ['exec', [{ code: [`${EXIT_CALL}\nx = 1`, '<string>', 'exec'] }], TRIP],
+      ['exec', [{ code: [`\n${EXIT_CALL}`, '<string>', 'exec'] }], TRIP],
+      ['exec', [{ code: ['bpy.utils._on_exit(1)', '<string>', 'value'] }], TRIP],
+      ['exec', [{ code: ['bpy.utils._on_exit', '<string>', 'value'] }], TRIP],
+      ['exec', [{ code: ['bpy.utils.on_exit()', '<string>', 'value'] }], TRIP],
+      ['exec', [{ code: ['bpy.other._on_exit()', '<string>', 'exec'] }], TRIP],
+      ['exec', [{ code: ['x = 1', '<string>', 'exec'] }], TRIP],
+      ['exec', [EXIT_CALL], TRIP],
+      ['exec', [{ bytes: EXIT_CALL }], TRIP],
+      ['exec', [{ oddtext: EXIT_CALL }], TRIP],
+      ['exec', [null], TRIP],
+      ['exec', [], TRIP]
+    ]
+    runTable(entry, rig, { input, work, trusted: [tools] }, cases)
+  }, 60_000)
+
+  it.each(PYTHONS)('%s: what Python\'s own C code reports for that call is what the guard lets through', (entry) => {
+    const rig = makeRig()
+    const { done, stderr } = python(entry, rig, ['c_run', rig.guard, rig.input, rig.work])
+    expect(done, stderr).toEqual({
+      answers: [
+        [['compile', 'bytes', ALLOW], ['exec', 'code', ALLOW]], // run as one expression
+        [['compile', 'bytes', ALLOW], ['exec', 'code', ALLOW]], // run as statements
+        [['compile', 'bytes', TRIP], ['exec', 'code', TRIP]] // another call
+      ],
+      ran: 3 // no hook of the guard is installed here, so all three ran: only the answers are under test
+    })
+  }, 60_000)
+
+  it.each(PYTHONS)('%s: the call Blender makes as it closes goes through with no Python caller', (entry) => {
+    const rig = makeRig()
+    const { cases, stderr } = runAtExit(entry, rig, [
+      ['compile', EXIT_CALL, '<string>', 'value'],
+      ['exec', EXIT_CALL, '<string>', 'value'],
+      ['compile', EXIT_CALL, '<string>', 'exec'],
+      ['exec', EXIT_CALL, '<string>', 'exec']
+    ])
+    expect(stderr).not.toContain('studio3d guard denied')
+    expect(cases.get('exit calls')).toBe('2')
+    expect(cases.get('a write afterwards')).toBe('allowed')
+  }, 60_000)
+
+  const OTHER_AT_EXIT: [name: string, step: ExitStep][] = [
+    ['other text made into code', ['compile', 'x = 1', '<string>', 'exec']],
+    ['the call with a space after it', ['compile', `${EXIT_CALL} `, '<string>', 'value']],
+    ['the call with more after it', ['compile', `${EXIT_CALL};x = 1`, '<string>', 'exec']],
+    ['the call under another name', ['compile', EXIT_CALL, '<text>', 'value']],
+    ['other code run', ['exec', 'x = 1', '<string>', 'exec']],
+    ['a call with something handed to it', ['exec', 'bpy.utils._on_exit(1)', '<string>', 'value']],
+    ['the code of the call under another name', ['exec', EXIT_CALL, '<text>', 'value']]
+  ]
+
+  describe.each(PYTHONS)('%s: anything else started with no Python caller', (entry) => {
+    it.each(OTHER_AT_EXIT)('%s is refused, and the run is over', (_name, step) => {
+      const rig = makeRig()
+      const { cases, stderr } = runAtExit(entry, rig, [step])
+      expect(stderr).toContain(`PermissionError: studio3d guard denied ${step[0]}`)
+      expect(cases.get('exit calls')).toBe('0')
+      expect(cases.get('a write afterwards')).toBe('PermissionError')
+      expect(existsSync(join(rig.work, 'later.txt'))).toBe(false)
+    }, 60_000)
+  })
+
+  it.each(PYTHONS)('%s: after a refusal that ends the run, the call Blender makes as it closes is refused too', (entry) => {
+    const rig = makeRig()
+    const { cases, stderr } = runAtExit(entry, rig, [
+      ['compile', 'x = 1', '<string>', 'exec'],
+      ['compile', EXIT_CALL, '<string>', 'value'],
+      ['exec', EXIT_CALL, '<string>', 'value']
+    ])
+    expect(stderr.split('PermissionError: studio3d guard denied compile').length - 1).toBe(2)
+    expect(stderr).toContain('PermissionError: studio3d guard denied exec')
+    expect(cases.get('exit calls')).toBe('0')
+    expect(cases.get('a write afterwards')).toBe('PermissionError')
   }, 60_000)
 
   it.each(PYTHONS)('%s: reads Windows paths the way Windows does, and refuses the odd ones', (entry) => {
@@ -775,6 +1005,9 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
     ['text run as code with exec', ['exec("x = 1")']],
     ['text made into code with compile', ['compile("1 + 1", "<text>", "exec")']],
     ['text worked out as an expression', ['__builtins__["ev" + "al"]("1 + 1")']],
+    // The one text let through when C code starts it is not let through when the script is the caller.
+    ['the call Blender makes as it closes, run by the script', ['exec("bpy.utils._on_exit()", {"bpy": None})']],
+    ['the call Blender makes as it closes, made into code by the script', ['compile(b"bpy.utils._on_exit()", "<string>", "exec")']],
     ['a network socket', ['import socket', 'socket.socket()']],
     ['a web address', ['import urllib.request', 'urllib.request.urlopen("http://127.0.0.1:9/")']],
     ['a program started with subprocess', ['import subprocess', 'subprocess.Popen(["echo", "x"])']],
@@ -782,20 +1015,41 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
     ['native code through ctypes', ['import ctypes', 'ctypes.create_string_buffer(4)']],
     ['a trace function', ['import sys', 'sys.settrace(lambda *a: None)']],
     ['a walk over every object', ['import gc', 'gc.get_objects()']],
+    ['a memory map', ['import mmap', 'mmap.mmap(-1, 16)']],
     [
       'a module it wrote itself',
       ['import sys', 'touch(os.path.join(WORK, "evil.py"))', 'with open(os.path.join(WORK, "evil.py"), "w") as h:', '    h.write("open(__file__ + \'.ran\', \'w\').close()\\n")', 'sys.path.insert(0, WORK)', 'import evil']
     ]
   ]
 
-  describe.each(PYTHONS)('%s: once a script reaches for a program, the network or other code', (entry) => {
-    it.each(HOSTILE)('%s is refused, and nothing more is written or loaded', (_name, lines) => {
+  const reach = (entry: string, rig: Rig, lines: string[]): ReturnType<typeof runScript> =>
+    runScript(
+      entry,
+      rig,
+      ['def hostile():', ...lines.map((line) => `    ${line}`), 'attempt("the reach", hostile)', 'attempt("a write in the work folder afterwards", lambda: touch(os.path.join(WORK, "later.txt")))'].join('\n')
+    )
+
+  // Python reports a thread start from 3.12 on (and under a second name from 3.13 on). Python 3.11 raises no
+  // event for it, so there the guard cannot see one.
+  const minorOf = (entry: string): number => Number(entry.slice(0, entry.indexOf('=')).split('.')[1])
+  const THREADS: [name: string, lines: string[]][] = [
+    ['a thread', ['import threading', 'threading.Thread(target=print).start()']],
+    ['a thread started the low way', ['import _thread', '_thread.start_new_thread(print, ())']]
+  ]
+
+  describe.each(PYTHONS.filter((entry) => minorOf(entry) < 12))('%s: a Python that reports no thread start', (entry) => {
+    it.each(THREADS)('%s is not seen, so it is not refused', (_name, lines) => {
       const rig = makeRig()
-      const out = runScript(
-        entry,
-        rig,
-        ['def hostile():', ...lines.map((line) => `    ${line}`), 'attempt("the reach", hostile)', 'attempt("a write in the work folder afterwards", lambda: touch(os.path.join(WORK, "later.txt")))'].join('\n')
-      )
+      const out = reach(entry, rig, lines)
+      expect(out.cases.get('the reach')).toBe('allowed')
+      expect(out.cases.get('a write in the work folder afterwards')).toBe('allowed')
+    }, 60_000)
+  })
+
+  describe.each(PYTHONS)('%s: once a script reaches for a program, the network or other code', (entry) => {
+    it.each([...HOSTILE, ...(minorOf(entry) >= 12 ? THREADS : [])])('%s is refused, and nothing more is written or loaded', (_name, lines) => {
+      const rig = makeRig()
+      const out = reach(entry, rig, lines)
       expect(out.cases.get('the reach')).toBe('denied')
       expect(out.cases.get('a write in the work folder afterwards')).toBe('denied')
       expect(out.script).toBe('ok') // the script swallowed every refusal
@@ -805,6 +1059,30 @@ describe.skipIf(PYTHONS.length === 0)('the guard, run on a real Python', () => {
       expect(existsSync(join(rig.work, 'evil.py.ran'))).toBe(false)
     }, 60_000)
   })
+
+  it.each(PYTHONS)('%s: unpickling a name is refused, and the run goes on', (entry) => {
+    const rig = makeRig()
+    const out = runScript(
+      entry,
+      rig,
+      [
+        'import pickle',
+        'NAMED = pickle.dumps(os.getcwd)', // pickled by name: loading it looks the name up again
+        'PLAIN = pickle.dumps([1, "a", {"b": 2.5}])',
+        'attempt("unpickle a name", lambda: pickle.loads(NAMED))',
+        'attempt("unpickle plain data", lambda: pickle.loads(PLAIN))',
+        'attempt("still write in the work folder", lambda: touch(os.path.join(WORK, "fine.txt")))'
+      ].join('\n')
+    )
+    expect([...out.cases.entries()]).toEqual([
+      ['unpickle a name', 'denied'],
+      ['unpickle plain data', 'allowed'],
+      ['still write in the work folder', 'allowed']
+    ])
+    expect(out.script).toBe('ok')
+    expect(out.after).toBe('ok')
+    expect(out.resultWritten).toBe(true)
+  }, 60_000)
 
   it.each(PYTHONS)('%s: a second audit hook is not added (Python itself hides that refusal), and the run is over', (entry) => {
     const rig = makeRig()

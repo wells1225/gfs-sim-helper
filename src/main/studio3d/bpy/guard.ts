@@ -25,14 +25,21 @@ script and just before it runs it.
 Three answers to an event:
   ALLOW  the call goes on.
   DENY   the call fails with PermissionError and the run goes on. Files and folders outside the
-         job, and every event this file does not know.
+         job, a name looked up while unpickling, and every event this file does not know.
   TRIP   the call fails, and from then on every event that is not plain memory fails too, so the
          harness cannot write a result. Programs, the network, native code, text run as code,
-         tracing, and a touch on the guard itself.
+         tracing, threads, memory maps, and a touch on the guard itself.
 
 Files: writing only below work_dir. Reading below work_dir, input_dir and the folders of Blender
 and its Python. Code (modules, native modules) loads only from the folders of Blender and its
 Python, never from work_dir or input_dir.
+
+Text is made into code, and code is run, only on behalf of a file in the folders of Blender and
+its Python. Code that starts with no Python function calling it comes from C code: Blender itself,
+or a builtin a script handed to a timer, a thread or an exit list. One such start is let through,
+the call Blender makes as it closes (_EXIT_CALL below), matched byte for byte. It names what is
+run and nothing else, so a script gains nothing by asking for it. After a TRIP it is refused like
+everything else.
 
 Every name the checks use while a script runs is held in a closure, so a script that swaps out a
 builtin or a function of the os module does not change an answer.
@@ -49,14 +56,22 @@ _INSTALLED = []
 
 _LOAD_EVENT = "imp" + "ort"
 
+# What Blender's C code runs as it closes (PyRun_String, so no Python function is the caller), as
+# Python reports it: the text as bytes, and the name Python gives a text that has no file.
+_EXIT_CALL = b"bpy.utils._on_exit()"
+_EXIT_FILE = "<string>"
+_VALUE_MODE = "ev" + "al"
+
 # Events that stay inside the interpreter's own memory, or only start a listing that is checked
-# folder by folder through os.scandir and os.listdir.
+# folder by folder through os.scandir and os.listdir. After a TRIP only these, and a look at an
+# object that is not the guard's own, are still let through. A run in Blender 5.2.5 raised two of
+# them once the guard was in place (sys._getframe and builtins.id); marshal.loads is raised where
+# Python keeps .pyc files.
 _MEMORY = (
     "sys._getframe", "sys._getframemodulename", "sys.excepthook", "sys.unraisablehook",
     "sys.set_asyncgen_hooks_finalizer", "sys.set_asyncgen_hooks_firstiter",
     "builtins.id", "array.__new__", "function.__new__",
-    "marshal.loads", "marshal.load", "marshal.dumps", "pickle.find_class",
-    "mmap.__new__", "time.sleep", "_thread.start_new_thread", "_thread.start_joinable_thread",
+    "marshal.loads", "marshal.load", "marshal.dumps", "time.sleep",
     "msvcrt.get_osfhandle", "cpython._PySys_ClearAuditHooks", "cpython.PyInterpreterState_Clear",
     "glob.glob", "glob.glob/2", "pathlib.Path.glob", "pathlib.Path.rglob", "os.walk",
 )
@@ -74,6 +89,10 @@ _TRIP_EVENTS = (
     "winreg.SaveKey", "winreg.LoadKey", "winreg.ConnectRegistry",
     "winreg.DisableReflectionKey", "winreg.EnableReflectionKey",
     "msvcrt.open_osfhandle", "msvcrt.locking",
+    # Not raised by Blender or its exporter in that run. A thread runs beside these checks and can
+    # start a builtin with no Python caller; a memory map reads and writes a file with no event.
+    # (Python 3.11 raises no event when a thread starts: these two names are 3.12 and 3.13.)
+    "_thread.start_new_thread", "_thread.start_joinable_thread", "mmap.__new__",
 )
 
 # The part of an event's name before its first dot.
@@ -84,7 +103,9 @@ _TRIP_FAMILIES = (
     "_interpreters", "_xxsubinterpreters", "_overlapped", "_multiprocessing",
 )
 
-_DENY_EVENTS = ("socket.gethostname",)
+# pickle.find_class: unpickling looks up a name to call. Not raised in that run either. Refusing
+# the lookup leaves the unpickling with nothing to call, so the call fails and the run goes on.
+_DENY_EVENTS = ("socket.gethostname", "pickle.find_class")
 
 _READ = 1
 _WRITE = 2
@@ -140,6 +161,7 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
     _len = len
     _getframe = sys._getframe
     _BaseException = BaseException
+    _ValueError = ValueError
     _PermissionError = PermissionError
     allow = ALLOW
     deny = DENY
@@ -157,6 +179,15 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
         devices.add("LPT" + chr(digit))
     devices = frozenset(devices)
     boot_files = ("<frozen importlib._bootstrap>", "<frozen importlib._bootstrap_external>")
+    exit_call = _EXIT_CALL
+    exit_file = _EXIT_FILE
+    # The code that text becomes, run as one expression or as statements. Built here, before any
+    # script runs, so the code C hands over later can be held against it.
+    exit_codes = (
+        compile(_EXIT_CALL, _EXIT_FILE, _VALUE_MODE, 0, True),
+        compile(_EXIT_CALL, _EXIT_FILE, "exec", 0, True),
+    )
+    code_type = type(exit_codes[0])
     codes = tuple(harness_codes)
     started = [False]
     tripped = [False]
@@ -341,9 +372,27 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
             return allow if placed(target, code_role) else trip
         return allow if placed(caller, code_role) else trip
 
+    def exit_text(source, filename):
+        # Exactly bytes and exactly str: a subclass could answer == as it likes.
+        if _type(source) is not _bytes or _type(filename) is not _str:
+            return False
+        return source == exit_call and filename == exit_file
+
+    def exit_code(code):
+        # A code object carries no text. Equal code has the same steps, names and constants, so it
+        # makes that one call and does nothing else. Equality leaves the file name out: checked here.
+        if _type(code) is not code_type:
+            return False
+        name = code.co_filename
+        if _type(name) is not _str or name != exit_file:
+            return False
+        return code == exit_codes[0] or code == exit_codes[1]
+
     def on_exec(args, frame):
-        if frame is None or _len(args) < 1:
+        if _len(args) < 1:
             return trip
+        if frame is None:
+            return allow if exit_code(args[0]) else trip  # started by C code, no Python caller
         if not started[0]:
             caller = frame.f_code
             for known in codes:
@@ -353,8 +402,10 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
         return origin(frame, args[0].co_filename)
 
     def on_compile(args, frame):
-        if frame is None or _len(args) < 2:
+        if _len(args) < 2:
             return trip
+        if frame is None:
+            return allow if exit_text(args[0], args[1]) else trip  # started by C code, no Python caller
         return origin(frame, args[1])
 
     def on_load(args, frame):
@@ -399,7 +450,11 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
         try:
             if _type(event) is _str:
                 if event == "exec" or event == "compile":
-                    answer = decide(event, args, _getframe(1))
+                    try:
+                        frame = _getframe(1)
+                    except _ValueError:
+                        frame = None  # no Python function is calling: C code started this
+                    answer = decide(event, args, frame)
                 else:
                     answer = decide(event, args, None)
                 if tripped[0] and event not in memory:
@@ -483,7 +538,7 @@ def build(input_dir, work_dir, trusted_roots, windows=None, resolve=os.path.real
     families_get = families.get
     own.extend((
         decide, hook, text_of, odd_part, canon, under, fits, placed, on_open, check_paths, path_check,
-        origin, on_exec, on_compile, on_load, on_dll_folder, on_object,
+        origin, exit_text, exit_code, on_exec, on_compile, on_load, on_dll_folder, on_object,
     ))
     return decide, hook
 
