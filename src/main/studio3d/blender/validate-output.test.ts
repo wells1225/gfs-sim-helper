@@ -137,6 +137,23 @@ describe('untrusted Blender output validator', () => {
     }
   })
 
+  it('still refuses a LOD2 that sank below the floor and out of the envelope (the Tylers_PC trellis case)', async () => {
+    // Pin for the lods.py fix: LOD0 fits, LOD2 sank to y = -0.027 and poked out to z = 0.255 after decimation.
+    await writeValidDecorWorkDir(root)
+    const sunk = buildCubeGeometry(0.4)
+    for (let i = 0; i < sunk.positions.length; i += 3) {
+      if (sunk.positions[i + 1]! <= 0) sunk.positions[i + 1] = -0.027
+      if (sunk.positions[i + 2]! > 0) sunk.positions[i + 2] = 0.255
+    }
+    await writeFile(join(root, OUTPUT_FILES.lod2), encodeGlb(sunk))
+    const res = await validateBlenderOutput(root, BLENDER_ARCHETYPES['tabletop-decor'])
+    expect(res.status).toBe('does-not-fit')
+    if (res.status === 'does-not-fit') {
+      expect(res.reason).toBe('exceeds-envelope')
+      expect(res.detail).toContain('LOD2')
+    }
+  })
+
   it('rejects a LOD over compiler triangle cap (LOD2 > 800 triangles)', async () => {
     await writeValidDecorWorkDir(root)
     // Build a tiny mesh inside envelope with 900 triangles (> 800 LOD2 cap).
