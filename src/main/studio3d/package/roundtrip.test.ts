@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { compileObjectPackage } from './compile.ts'
+import { compileSwatchPackage } from './swatch.ts'
 import { decodePackage, sameKey } from './decode.ts'
 import { parseDonorProfileJson } from './donor-json.ts'
 import { encodeGlb, parseGlb } from './glb.ts'
@@ -10,7 +11,7 @@ import {
   createGoldenCubeInput,
   K1_DECOR_DONOR_PROFILE
 } from './k1-cube.ts'
-import { type DonorProfile, type MeshLodInput, RESOURCE_TYPES, type RgbaImage } from './types.ts'
+import { type CompileObjectInput, type DonorProfile, type LiteLight, type MeshLodInput, RESOURCE_TYPES, type RgbaImage } from './types.ts'
 
 const MEASURED_TEST_DONOR: DonorProfile = {
   ...K1_DECOR_DONOR_PROFILE,
@@ -425,5 +426,70 @@ describe('Neon encoder + Fable admitPackage + Opus independent decoder cross-val
       projectId: 'café-cube'
     })
     expect(nonAscii.ok).toBe(false)
+  })
+})
+
+describe('a lamp carries its own light (LITE)', () => {
+  const LIGHT: LiteLight = {
+    type: 5,
+    position: [0, 0.25, 0],
+    color: [1, 0.75, 0.5],
+    intensity: 100,
+    falloff: [0.125, 4, 0.25],
+    mode: 0,
+    tint: [1, 1, 1, 1],
+    shape: [0, 1, 0, 40, 1, 55, 0.375, 0.375, 0.25, 0],
+    flags: 0
+  }
+  const lampInput = () => {
+    const base = createGoldenCubeInput()
+    return { ...base, allowPlaceholderDonor: true, donor: { ...base.donor, light: { version: 8, referenceTop: 0.5, lights: [LIGHT] } } }
+  }
+
+  it('emits one LITE at group 0 and the MODL instance, with the light scaled to the object’s top', () => {
+    const input = lampInput()
+    const compiled = compileObjectPackage(input)
+    if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
+    const decoded = decodePackage(compiled.bytes)
+    expect(decoded.resources.filter((r) => r.decoded.kind === 'error')).toEqual([])
+    const lites = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.LITE)
+    const modl = decoded.resources.find((r) => r.entry.type === RESOURCE_TYPES.MODL)!
+    expect(lites).toHaveLength(1)
+    expect(lites[0]!.entry.group).toBe(0)
+    expect(lites[0]!.entry.instance).toBe(modl.entry.instance)
+    const lite = lites[0]!.decoded
+    if (lite.kind !== 'LITE') throw new Error('expected a decoded LITE')
+    expect(lite.value.recordCount).toBe(0)
+    expect(lite.value.lights).toHaveLength(1)
+    const top = compiled.stats.bounds.max[1]
+    expect(lite.value.lights[0]!.position[1]).toBeCloseTo((0.25 * top) / 0.5, 5)
+    expect(lite.value.lights[0]!.color).toEqual([...LIGHT.color])
+    const plain = compileObjectPackage({ ...createGoldenCubeInput(), allowPlaceholderDonor: true })
+    if (!plain.ok) throw new Error(plain.reasons.join('; '))
+    expect(compiled.stats.resourceCount).toBe(plain.stats.resourceCount + 1)
+  })
+
+  it('emits no LITE for an object whose donor has no light', () => {
+    const compiled = compileObjectPackage({ ...createGoldenCubeInput(), allowPlaceholderDonor: true })
+    if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
+    expect(compiled.resources.some((r) => r.type === RESOURCE_TYPES.LITE)).toBe(false)
+  })
+
+  it('refuses a lamp whose light cannot be written', () => {
+    const input = lampInput()
+    const refused = compileObjectPackage({ ...input, donor: { ...input.donor, light: { ...input.donor.light, lights: [] } } })
+    expect(refused.ok).toBe(false)
+  })
+
+  it('refuses a multi-color lamp until the swatch compiler writes its light', () => {
+    const twoColors = <T extends { swatches: readonly CompileObjectInput['swatches'][number][] }>(i: T): T => ({
+      ...i,
+      swatches: [i.swatches[0]!, { ...i.swatches[0]!, name: 'Teal', colorArgb: 0xff2a9d8f }]
+    })
+    const plain = compileSwatchPackage(twoColors({ ...createGoldenCubeInput(), allowPlaceholderDonor: true }), { allowUncheckedSwatches: true })
+    if (!plain.ok) throw new Error(plain.reasons.join('; '))
+    const lamp = compileSwatchPackage(twoColors(lampInput()), { allowUncheckedSwatches: true })
+    expect(lamp.ok).toBe(false)
+    if (!lamp.ok) expect(lamp.reasons.join(' ')).toMatch(/LITE/)
   })
 })

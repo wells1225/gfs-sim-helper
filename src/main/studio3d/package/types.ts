@@ -33,8 +33,10 @@ export const RESOURCE_TYPES = {
 } as const
 
 /**
- * Only these resource types may be emitted into a compiled Studio 3D .package.
- * Donor resources (FTPT, RSLT, RIG, LITE, OBJECT_TUNING) are referenced by key only and never embedded.
+ * The resource types every compiled Studio 3D .package may carry. Donor resources (FTPT, RSLT, RIG, OBJECT_TUNING) are
+ * referenced by key only and never embedded. LITE is not in this set: a lamp carries its own LITE at its own MODL
+ * instance (the game keys a lamp's light by MODL instance, docs/research/v070-spikes.md §1.3 #6), and admit.ts allows
+ * it only for a light-emitting object.
  */
 export const STUDIO3D_ALLOWED_PACKAGE_TYPES: ReadonlySet<number> = new Set([
   RESOURCE_TYPES.OBJD,
@@ -61,7 +63,9 @@ export const COMPILER_CAPS = {
   maxSwatches: 32,
   maxResources: 256,
   maxPackageBytes: 32 * 1024 * 1024,
-  maxGlbBytes: 25 * 1024 * 1024
+  maxGlbBytes: 25 * 1024 * 1024,
+  /** Most light emitters one lamp's LITE may carry (the live game's most is 5; every lamp donor has 1). */
+  maxLights: 4
 } as const
 
 export type ArchetypeCapCategory = 'decor' | 'seating'
@@ -243,6 +247,40 @@ export interface DonorCobjConfig {
   variantThumbImageHash: bigint
 }
 
+/**
+ * One 128-byte light emitter in a LITE chunk (version 8), measured from the structure of the live game's LITE
+ * resources (docs/research/v070-spikes.md §1.4 D). Field names past `intensity` are inferred and unverified until K1.
+ */
+export interface LiteLight {
+  /** u32 at 0: light kind (5 on every table-lamp donor). */
+  type: number
+  /** f32 x3 at 4: metres from the object origin, Y up. */
+  position: Vec3
+  /** f32 x3 at 16: linear RGB, 0..1. */
+  color: Vec3
+  /** f32 at 28. */
+  intensity: number
+  /** f32 x3 at 32 (inferred: falloff / radius values). The u32 at 44 is always 0 and is written as 0. */
+  falloff: readonly [number, number, number]
+  /** u32 at 48 (0 on every lamp donor). */
+  mode: number
+  /** f32 x4 at 52 (1 on almost every live light). */
+  tint: readonly [number, number, number, number]
+  /** f32 x10 at 68 (shape values that change with `type`). */
+  shape: readonly [number, number, number, number, number, number, number, number, number, number]
+  /** u32 at 108. Bytes 112..127 are always 0 and are written as 0. */
+  flags: number
+}
+
+/** The lamp light a light-emitting donor gives its custom objects. */
+export interface DonorLightConfig {
+  /** LITE chunk version (8 on the live 1.128 game). */
+  version: number
+  /** The donor MODL's top (max Y, metres): each light's Y is scaled by the custom object's top over this. */
+  referenceTop: number
+  lights: readonly LiteLight[]
+}
+
 export interface DonorRcolConfig {
   rcolVersion: number
   modlVersion: number
@@ -317,6 +355,8 @@ export interface DonorProfile {
   rcol: DonorRcolConfig
   /** Physical bounding envelope in metres that meshes must fit inside. */
   envelope: BoundingBox3D
+  /** Present only on a lamp donor: the object then carries its own LITE at its own MODL instance. */
+  light?: DonorLightConfig
 }
 
 export interface CompileObjectInput {
@@ -363,6 +403,12 @@ export interface AdmitTextureStats {
   fourCC: 'DST1' | 'DST5'
 }
 
+/** What the independent decoder read from the one LITE in the packed bytes. */
+export interface AdmitLightStats {
+  lightCount: number
+  recordCount: number
+}
+
 export interface AdmitPackageInput {
   archetypeCategory: ArchetypeCapCategory
   packageBytes: number
@@ -370,6 +416,10 @@ export interface AdmitPackageInput {
   meshes: readonly AdmitMeshStats[]
   textures: readonly AdmitTextureStats[]
   donorKeys?: readonly TGIKey[]
+  /** True only when the donor is a lamp (its profile carries a light). Anything but true means no LITE is allowed. */
+  emitsLight?: boolean
+  /** The decoded LITE's counts; given exactly when the package carries a LITE. */
+  light?: AdmitLightStats
 }
 
 export type AdmitVerdict =

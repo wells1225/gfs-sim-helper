@@ -13,6 +13,7 @@ import {
   type ArchetypeCapCategory,
   type BoundingBox3D,
   type DonorCobjConfig,
+  type DonorLightConfig,
   type DonorProfile,
   RESOURCE_TYPES,
   SHADER_HASHES
@@ -49,7 +50,7 @@ export const NOT_FROM_DONOR = [
   'RCOL: matdUnknown2 (varies with EA’s own shader parameter set, which ours differs from)',
   'RCOL: LOD ids, LOD distances and MLOD groups (donors have 2 to 6 LODs; the compiler writes 3)',
   'RCOL: VRTF format codes (donors use packed vertices; the compiler writes float3/float3/float2)',
-  'the lamp light (LITE) resource: the donor keys it by its own MODL instance, so a custom lamp needs its own'
+  'LITE: the lamp writes its own light at its own MODL instance with the donor’s measured values; only its height is scaled to the custom lamp, and the field names past intensity are inferred'
 ] as const
 
 export interface MeasuredDonor {
@@ -90,6 +91,8 @@ export interface MeasuredDonor {
   >
   shaderHash: number
   meshFlags: number
+  /** The donor's own lamp light, measured from its LITE (lamp only). */
+  light?: DonorLightConfig
 }
 
 const SEVEN_COMPONENTS = [0x222e5f81, 0xee17c6ad, 0xc807312a, 0x5e19d274, 0x0555bf01, 0x73cb32c9, 0x3fc40859] as const
@@ -309,6 +312,24 @@ export const MEASURED_DONORS: Readonly<Record<DonorArchetype, MeasuredDonor>> = 
       tags: [0x665, 0x4ed, 0x1e801, 0xcb, 0x5f, 0xc82, 0xc48, 0xc3d, 0xc65, 0x789, 0x81c, 0x3060, 0x304a, 0xc3e, 0xc00f, 0x85b],
       sellingPoints: points([2398, 10], [3166, 0])
     },
+    // LITE v8 at the donor's MODL instance, group 0: one light, no occluder records (v070-spikes.md §1.4 D).
+    light: {
+      version: 8,
+      referenceTop: 0.675,
+      lights: [
+        {
+          type: 5,
+          position: [0, 0.548058, 0],
+          color: [1, 0.98, 0.78],
+          intensity: 100,
+          falloff: [0.15, 4, 0.2],
+          mode: 0,
+          tint: [1, 1, 1, 1],
+          shape: [0, 1, 0, 40, 1, 55, 0.4, 0.4, 0.3, 0],
+          flags: 0
+        }
+      ]
+    },
     ...PHONG_MESH
   },
   'dining-chair': {
@@ -439,6 +460,7 @@ export function shippedDonorProfile(archetype: DonorArchetype, envelope?: Boundi
     envScores: [],
     cobj: { ...base.cobj, ...LIVE_COBJ, ...m.cobj },
     rcol: { ...base.rcol, ...LIVE_RCOL, shaderHash: m.shaderHash, meshFlags: m.meshFlags },
-    envelope: envelope ?? { min: [...m.modlBounds.min], max: [...m.modlBounds.max] }
+    envelope: envelope ?? { min: [...m.modlBounds.min], max: [...m.modlBounds.max] },
+    ...(m.light !== undefined ? { light: m.light } : {})
   }
 }

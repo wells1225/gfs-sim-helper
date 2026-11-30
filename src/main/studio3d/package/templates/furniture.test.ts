@@ -220,7 +220,7 @@ describe('furniture templates compile into packages the decoder and admit accept
 
     const decoded = decodePackage(compiled.bytes)
     expect(decoded.resources.filter((r) => r.decoded.kind === 'error')).toEqual([])
-    expect(decoded.resources.length).toBe(8)
+    expect(decoded.resources.length).toBe(archetype === 'lamp' ? 9 : 8)
 
     const donor = FURNITURE_TEMPLATES[archetype].donor
     const objd = decoded.resources.find((r) => r.decoded.kind === 'OBJD')!.decoded
@@ -243,8 +243,12 @@ describe('furniture templates compile into packages the decoder and admit accept
 
     // Only our own resource types go in; the donor's rig, slots and footprint are referenced, never embedded.
     for (const r of decoded.resources) {
-      expect([RESOURCE_TYPES.RIG, RESOURCE_TYPES.RSLT, RESOURCE_TYPES.FTPT, RESOURCE_TYPES.LITE]).not.toContain(r.entry.type)
+      expect([RESOURCE_TYPES.RIG, RESOURCE_TYPES.RSLT, RESOURCE_TYPES.FTPT]).not.toContain(r.entry.type)
     }
+    // The lamp alone carries its own light, at its own MODL instance and group 0.
+    const lites = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.LITE)
+    const modl = decoded.resources.find((r) => r.entry.type === RESOURCE_TYPES.MODL)!
+    expect(lites.map((r) => [r.entry.group, r.entry.instance])).toEqual(archetype === 'lamp' ? [[0, modl.entry.instance]] : [])
   })
 
   it('lets seating use the higher 10k LOD0 cap and keeps decor at 6k', () => {

@@ -5,9 +5,11 @@ import { encodeDstImage, packNormalMapRgba } from './bc.ts'
 import { encodeCobj } from './cobj.ts'
 import { decodePackage } from './decode.ts'
 import { makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
+import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import { computeMeshBounds, encodeMlodResource, encodeModlResource } from './rcol.ts'
 import {
+  type AdmitLightStats,
   type AdmitMeshStats,
   type AdmitResourceEntry,
   type AdmitTextureStats,
@@ -201,6 +203,21 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
       nameSeed: modlSeed
     })
 
+    // 2b. A lamp carries its own light: the game keys a lamp's LITE by its MODL instance at group 0.
+    if (donor.light !== undefined) {
+      const liteKey: TGIKey = { type: RESOURCE_TYPES.LITE, group: 0, instance: modlInstance }
+      pushResource({
+        ...liteKey,
+        data: encodeLiteResource({
+          key: liteKey,
+          rcolVersion: donor.rcol.rcolVersion,
+          version: donor.light.version,
+          lights: lampLights(donor.light, modelBounds)
+        }),
+        nameSeed: modlSeed
+      })
+    }
+
     // 3. Encode STBL (catalog name & description)
     const nameHash = studio3dHash32(`${projectId}:title`)
     const descriptionHash = studio3dHash32(`${projectId}:description`)
@@ -284,6 +301,7 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
     const decodedAdmitResources: AdmitResourceEntry[] = []
     const decodedMeshes: AdmitMeshStats[] = []
     const decodedTextures: AdmitTextureStats[] = []
+    let decodedLight: AdmitLightStats | undefined
 
     for (const res of decoded.resources) {
       const seedInfo = seedByKey.get(tgiMapKey(res.entry))
@@ -298,6 +316,9 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
 
       if (res.decoded.kind === 'error') {
         decodeProblems.push(`${res.decoded.type}: ${res.decoded.message}`)
+      } else if (res.decoded.kind === 'LITE') {
+        if (decodedLight !== undefined) decodeProblems.push('more than one LITE in packed DBPF')
+        decodedLight = { lightCount: res.decoded.value.lights.length, recordCount: res.decoded.value.recordCount }
       } else if (res.decoded.kind === 'COBJ' && res.decoded.value.trailingBytes !== 0) {
         decodeProblems.push(`COBJ has ${res.decoded.value.trailingBytes} trailing bytes`)
       } else if (res.decoded.kind === 'DST') {
@@ -349,7 +370,9 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
       resources: decodedAdmitResources,
       meshes: decodedMeshes,
       textures: decodedTextures,
-      donorKeys: collectDonorKeys(donor)
+      donorKeys: collectDonorKeys(donor),
+      emitsLight: donor.light !== undefined,
+      ...(decodedLight !== undefined ? { light: decodedLight } : {})
     })
 
     if (!verdict.allowed) {

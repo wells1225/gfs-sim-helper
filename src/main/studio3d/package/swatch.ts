@@ -615,7 +615,9 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       resources,
       meshes,
       textures,
-      donorKeys: collectDonorKeys(donor)
+      donorKeys: collectDonorKeys(donor),
+      // This path writes no LITE yet, so a multi-color lamp is refused rather than admitted without its light.
+      emitsLight: donor.light !== undefined
     })
     if (!verdict.allowed) return { ok: false, why: 'admit-refused', reasons: verdict.reasons }
 
