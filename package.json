@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:electron-node": "node scripts/electron-node/run.ts",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --project=smoke",
     "test:screens": "playwright test --project=screens",
     "test:live": "playwright test --project=live",
     "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ModFile, ModGroup, Scan } from '../../shared/model.ts'
 import { sampleFinding, sampleScan } from '../../shared/testing/sample.ts'
-import { isAllowedStatusUrl, matchKnownMod, SCARLETS_REALM_URL } from './catalog.ts'
+import { isAllowedStatusUrl, KNOWN_MODS, matchKnownMod, SCARLETS_REALM_URL } from './catalog.ts'
 import type { AppContext } from '../ports.ts'
 import { modStatusHandlers } from './handlers.ts'
 import { buildLocalModStatusReport, checkModStatus } from './index.ts'
@@ -101,6 +101,89 @@ describe('modstatus catalog & URL allowlist', () => {
     expect(isAllowedStatusUrl('https://scarletsrealm.com:8443/the-mod-list/')).toBeNull()
     expect(isAllowedStatusUrl('https://scarletsrealm.com:443/the-mod-list/')).toBeNull()
     expect(isAllowedStatusUrl('javascript:alert(1)')).toBeNull()
+  })
+})
+
+describe('patch-day catalog (EA 1.129.39.1030, checked 2026-11-29)', () => {
+  const byId = (id: string) => KNOWN_MODS.find((m) => m.id === id)!
+
+  it('every creator page in the catalog passes the status URL allow-list', () => {
+    for (const mod of KNOWN_MODS) {
+      expect(isAllowedStatusUrl(mod.checkUrl), mod.id).toBe(mod.checkUrl)
+    }
+  })
+
+  it('opens the TurboDriver itch.io pages, which list the supported game versions', () => {
+    expect(byId('wickedwhims').checkUrl).toBe('https://turbodriver.itch.io/wickedwhims')
+    expect(byId('wonderfulwhims').checkUrl).toBe('https://turbodriver.itch.io/wonderfulwhims')
+  })
+
+  it('allows only the exact turbodriver.itch.io host, never other itch.io pages', () => {
+    expect(isAllowedStatusUrl('https://turbodriver.itch.io/wickedwhims')).toBe('https://turbodriver.itch.io/wickedwhims')
+    expect(isAllowedStatusUrl('https://itch.io/profile/turbodriver')).toBeNull()
+    expect(isAllowedStatusUrl('https://www.itch.io/turbodriver')).toBeNull()
+    expect(isAllowedStatusUrl('https://other.itch.io/wickedwhims')).toBeNull()
+    expect(isAllowedStatusUrl('https://turbodriver.itch.io.evil.com/wickedwhims')).toBeNull()
+    expect(isAllowedStatusUrl('http://turbodriver.itch.io/wickedwhims')).toBeNull()
+  })
+
+  it('opens the Sacrificial downloads page, where the patch status is posted', () => {
+    expect(byId('sacrificial').checkUrl).toBe('https://www.sacrificialmods.com/downloads.html')
+  })
+
+  it('never says SimRealist mods all update together', () => {
+    expect(byId('simrealist').patchNote).not.toMatch(/update together/i)
+  })
+
+  describe('thepancake1 mods are marked as paused', () => {
+    const pancake = (id: string, label: string, file: string): { group: ModGroup; files: ModFile[] } => {
+      const group: ModGroup = {
+        id: `dir:${id}`,
+        label,
+        source: 'folder',
+        files: [`${label}/${file}`],
+        bytes: 2048,
+        hasScript: false,
+        curseForge: null
+      }
+      return { group, files: [makePkgFile(group.files[0]!, group.id, '2026-11-25T00:00:00.000Z')] }
+    }
+
+    it('both catalog entries carry the hiatus note', () => {
+      for (const id of ['color-sliders', 'more-traits-cas']) {
+        expect(byId(id).hiatusNote, id).toMatch(/paused .*November 2, 2026/)
+      }
+      expect(KNOWN_MODS.filter((m) => m.hiatusNote).map((m) => m.id).sort()).toEqual(['color-sliders', 'more-traits-cas'])
+    })
+
+    it('the report line says so, whatever the status', () => {
+      const colors = pancake('colors', 'ColorSliders', 'ColorSliders.package')
+      const traits = pancake('traits', 'MoreTraitsInCAS', 'more_traits_in_cas.package')
+      const scan = makeScan([colors.group, traits.group], [...colors.files, ...traits.files])
+      const report = buildLocalModStatusReport(scan, '2026-11-28T12:00:00.000Z')
+      for (const id of ['color-sliders', 'more-traits-cas']) {
+        const entry = report.entries.find((e) => e.knownModId === id)
+        expect(entry?.note, id).toMatch(/paused .*November 2, 2026/)
+      }
+    })
+
+    it('an error log naming the mod still says the creator paused updates', () => {
+      const colors = pancake('colors', 'ColorSliders', 'ColorSliders.package')
+      const base = makeScan([colors.group], colors.files)
+      const scan: Scan = { ...base, findings: [
+          sampleFinding({
+            id: 'log-names-mod:dir:colors',
+            rule: 'log-names-mod',
+            groupIds: [colors.group.id],
+            files: [colors.group.files[0]!],
+            fixes: [{ fix: 'disable-group', groupId: colors.group.id }]
+          })
+        ]
+      }
+      const entry = buildLocalModStatusReport(scan, '2026-11-28T12:00:00.000Z').entries.find((e) => e.knownModId === 'color-sliders')
+      expect(entry?.status).toBe('broken')
+      expect(entry?.note).toMatch(/paused .*November 2, 2026/)
+    })
   })
 })
 

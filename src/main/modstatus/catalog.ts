@@ -20,7 +20,12 @@ export interface KnownModSignature {
   libraryTopModules?: readonly string[]
   checkUrl: string
   patchNote: string
+  /** The creator has paused updates: added to every report line for this mod, whatever its status. */
+  hiatusNote?: string
 }
+
+const PANCAKE_HIATUS_NOTE =
+  'Its creator paused updates on November 2, 2026, so a fix for a new Sims 4 patch may not come.'
 
 export const SCARLETS_REALM_URL = 'https://scarletsrealm.com/the-mod-list/'
 
@@ -66,7 +71,8 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     category: 'ui',
     patterns: ['colorsliders', 'color sliders', 'color_sliders', 'thepancake1-colorsliders', 'pancake1_colorsliders'],
     checkUrl: 'https://www.patreon.com/thepancake1',
-    patchNote: 'Color Sliders alters CAS UI files and regularly breaks after CAS or UI patches.'
+    patchNote: 'Color Sliders alters CAS UI files and regularly breaks after CAS or UI patches.',
+    hiatusNote: PANCAKE_HIATUS_NOTE
   },
   {
     id: 'expandable-catalog',
@@ -82,7 +88,8 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     category: 'ui',
     patterns: ['more_traits_in_cas', 'more traits in cas', 'moretraitsincas'],
     checkUrl: 'https://www.patreon.com/thepancake1',
-    patchNote: 'More Traits in CAS modifies Create-a-Sim UI panels and often needs a fresh version after updates.'
+    patchNote: 'More Traits in CAS modifies Create-a-Sim UI panels and often needs a fresh version after updates.',
+    hiatusNote: PANCAKE_HIATUS_NOTE
   },
   {
     id: 'xml-injector',
@@ -141,7 +148,7 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     category: 'script',
     patterns: ['wickedwhims', 'wicked whims', 'turbodriver_wickedwhims'],
     scriptEntryPatterns: ['wickedwhims'],
-    checkUrl: 'https://wickedwhimsmod.com/',
+    checkUrl: 'https://turbodriver.itch.io/wickedwhims',
     patchNote: 'WickedWhims is a major script mod that frequently updates alongside Sims 4 patches.'
   },
   {
@@ -150,7 +157,7 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     category: 'script',
     patterns: ['wonderfulwhims', 'wonderful whims', 'turbodriver_wonderfulwhims'],
     scriptEntryPatterns: ['wonderfulwhims'],
-    checkUrl: 'https://wonderfulwhims.com/',
+    checkUrl: 'https://turbodriver.itch.io/wonderfulwhims',
     patchNote: 'WonderfulWhims is a major script mod; check for a fresh version after game updates.'
   },
   {
@@ -177,7 +184,7 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     category: 'script',
     patterns: ['sacrificial', 'extremeviolence', 'lifetragedies', 'passionate_romance'],
     scriptEntryPatterns: ['sacrificial'],
-    checkUrl: 'https://www.sacrificialmods.com/',
+    checkUrl: 'https://www.sacrificialmods.com/downloads.html',
     patchNote: 'Sacrificial script mods need both their .ts4script and matching .package files updated together.'
   },
   {
@@ -187,7 +194,7 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
     patterns: ['simrealist', 'snbank', 'privatepractice', 'mortem', 'r_e_simrealist'],
     scriptEntryPatterns: ['simrealist', 'snb_'],
     checkUrl: 'https://www.simrealist.com/',
-    patchNote: 'SimRealist mods update together after game patches.'
+    patchNote: 'SimRealist checks each of its mods after a Sims 4 patch and lists which ones still work.'
   },
   {
     id: 'littlemssam',
@@ -226,6 +233,7 @@ export const ALLOWED_STATUS_HOSTS = new Set<string>([
   'www.wickedwhimsmod.com',
   'wonderfulwhims.com',
   'www.wonderfulwhims.com',
+  'turbodriver.itch.io',
   'basementalcc.com',
   'www.basementalcc.com',
   'sacrificialmods.com',

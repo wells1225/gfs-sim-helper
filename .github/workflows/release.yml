@@ -59,8 +59,23 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      # electron-builder.yml packages this exe, and skips it without failing when it is missing.
+      - name: Build sandbox-run.exe (packaged by electron-builder.yml)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./native/sandbox-run/build.ps1
+          if (-not (Test-Path 'native/sandbox-run/bin/sandbox-run.exe')) { throw 'native/sandbox-run/bin/sandbox-run.exe was not built' }
+
       - name: Build the installer
         run: npm run dist:win
+
+      - name: The installer build carries sandbox-run.exe
+        shell: pwsh
+        run: |
+          $packed = 'dist/win-unpacked/resources/sandbox-run.exe'
+          if (-not (Test-Path $packed)) { Get-ChildItem dist/win-unpacked/resources; throw "$packed is missing from the packaged app" }
+          Write-Host "Packaged: $packed ($((Get-Item $packed).Length) bytes)"
 
       - name: Stage the installer under the name latest.yml gives, checking its SHA-512
         run: node scripts/release/stage.ts --dist dist --out staged --version ${{ env.VERSION }}

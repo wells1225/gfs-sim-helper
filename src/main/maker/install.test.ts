@@ -57,6 +57,10 @@ interface World {
   statusPause: (() => Promise<void>) | null // one-shot: the next keyStore.status() waits on it
 }
 
+// Every install test does real file IO under a temp Mods folder. On a slow Windows CI runner this file took 27-54 s,
+// and three different tests (an install, an install during a fix, crash recovery) hit the 5 s default. 15 s each.
+const FILE_IO_TEST = { timeout: 15_000 }
+
 const roots: string[] = []
 afterEach(async () => {
   while (roots.length > 0) await rm(roots.pop()!, { recursive: true, force: true })
@@ -241,7 +245,7 @@ function expectDone(outcome: FixOutcome): asserts outcome is Extract<FixOutcome,
   expect(outcome.status).toBe('done')
 }
 
-describe('maker:install', () => {
+describe('maker:install', FILE_IO_TEST, () => {
   it('installs a mixed mod one folder deep, passes the real scan and prune, and undoes cleanly', async () => {
     const w = await makeWorld()
     const before = await savesAndTray(w)
@@ -685,7 +689,7 @@ async function monthlySpent(w: World): Promise<number> {
   return (await w.handlers['maker:status']()).budget.monthlySpentCents
 }
 
-describe('maker:install after the R2 re-check', () => {
+describe('maker:install after the R2 re-check', FILE_IO_TEST, () => {
 
   it('refuses to install when one History file cannot be read, before staging or touching Mods', async () => {
     const w = await makeWorld()
@@ -813,7 +817,7 @@ describe('maker:install after the R2 re-check', () => {
   })
 })
 
-describe('maker:install after the R3 re-check', () => {
+describe('maker:install after the R3 re-check', FILE_IO_TEST, () => {
   const NOT_STARTED = { status: 'refused', refusal: { why: 'not-started' } }
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve))
@@ -1073,7 +1077,7 @@ describe('maker:install after the R3 re-check', () => {
   })
 })
 
-describe('maker:install after the rebase onto auto-fix', () => {
+describe('maker:install after the rebase onto auto-fix', FILE_IO_TEST, () => {
   async function installedEntry(w: World): Promise<{ file: string; base: Record<string, unknown> }> {
     const v1 = await buildMixed(w)
     const first = await w.handlers['maker:install']({ projectId: v1.id })
