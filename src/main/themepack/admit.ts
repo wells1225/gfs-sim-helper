@@ -2,9 +2,10 @@
 // (rule numbers below refer to §4.4). Contract types, caps and deny codes: src/shared/themepack.ts.
 //
 // Pure, synchronous and fail-closed. It allows only when every rule holds, lists every denial otherwise, and never
-// throws: anything it cannot read becomes an `input-unreadable` denial. Every branch that skips a check is reached
-// only after a denial was already recorded, and a final backstop refuses to allow unless each resource's
-// seed-to-instance binding was positively verified.
+// throws: anything it cannot read becomes an `input-unreadable` denial. An array never counts as a pack, an entry, a
+// mesh, a texture or a key. No list is walked past its cap: a list over its cap gets one denial first, and only then
+// is the walk cut short. Every branch that skips a check is reached only after a denial was already recorded, and a
+// final backstop refuses to allow unless each resource's seed-to-instance match was positively verified.
 import { fnv32, fnv64HighBit, stblInstanceId } from '../maker/pack.ts'
 import {
   THEMEPACK_CAPS,
@@ -41,11 +42,19 @@ const U64_MAX = 0xffffffffffffffffn
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
 const UNREADABLE = 'the pack description could not be read'
 
-const isObject = (v: unknown): v is Loose => typeof v === 'object' && v !== null
+/** §4.1: "an object" is a non-null, non-array object. */
+const isObject = (v: unknown): v is Loose => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max
 const isU32 = (v: unknown): v is number => isInt(v, 0, U32_MAX)
 const isU64 = (v: unknown): v is bigint => typeof v === 'bigint' && v >= 0n && v <= U64_MAX
+
+/**
+ * How many entries of a list may be walked (§4.1): never more than its cap, and none when the length is not a
+ * count. The caller records the list's denial before it relies on a shortened walk.
+ */
+const walkLength = (count: unknown, cap: number): number =>
+  isInt(count, 0, Number.MAX_SAFE_INTEGER) ? Math.min(count, cap) : 0
 
 /** Describes an untrusted value for a detail line without ever calling its own toString (which could throw). */
 function show(v: unknown): string {
@@ -174,10 +183,11 @@ function triangleCap(category: unknown, lod: unknown): number {
 
 /** Rules 21 and 22. */
 function checkMeshes(meshes: readonly unknown[], category: unknown, at: string, deny: Deny): void {
-  const count = meshes.length
-  if (!isInt(count, 1, THEMEPACK_CAPS.maxLodsPerObject)) {
+  const length: unknown = meshes.length
+  if (!isInt(length, 1, THEMEPACK_CAPS.maxLodsPerObject)) {
     deny('object-lods', at, `meshes must hold 1..${THEMEPACK_CAPS.maxLodsPerObject} LODs`)
   }
+  const count = walkLength(length, THEMEPACK_CAPS.maxLodsPerObject)
   const lods = new Set<unknown>()
   for (let m = 0; m < count; m += 1) {
     const mesh: unknown = meshes[m]
@@ -197,8 +207,11 @@ function checkMeshes(meshes: readonly unknown[], category: unknown, at: string, 
 
 /** Rule 23. */
 function checkTextures(textures: readonly unknown[], at: string, deny: Deny): void {
-  const count = textures.length
-  if (!isInt(count, 1, Number.MAX_SAFE_INTEGER)) deny('object-texture', at, 'textures must not be empty')
+  const length: unknown = textures.length
+  if (!isInt(length, 1, THEMEPACK_CAPS.maxTexturesPerObject)) {
+    deny('object-texture', at, `textures must hold 1..${THEMEPACK_CAPS.maxTexturesPerObject} entries`)
+  }
+  const count = walkLength(length, THEMEPACK_CAPS.maxTexturesPerObject)
   for (let t = 0; t < count; t += 1) {
     const texture: unknown = textures[t]
     if (!isObject(texture)) {
@@ -274,7 +287,13 @@ function readDonorKeys(donorKeys: unknown, deny: Deny): Donors {
     return donors
   }
   const list: readonly unknown[] = donorKeys
-  const count = list.length
+  const length: unknown = list.length
+  // Over the cap no key is read at all: the pack is already denied, and nothing is walked for a list that long.
+  if (!isInt(length, 0, THEMEPACK_CAPS.maxDonorKeys)) {
+    deny('donor-keys', 'pack', `donorKeys must hold at most ${THEMEPACK_CAPS.maxDonorKeys} keys`)
+    return donors
+  }
+  const count = walkLength(length, THEMEPACK_CAPS.maxDonorKeys)
   for (let d = 0; d < count; d += 1) {
     const key: unknown = list[d]
     if (!isObject(key)) {
@@ -381,13 +400,15 @@ function checkResources(
     // Rules 14, 15, 24, 29: the instance is bound to the seed.
     let verified = false
     if (kind === 'stbl') {
+      // Rule 16 counts only string tables owned by `strings`; any other owner was denied `owner` or `owner-type`.
+      const counts = part === 'strings'
       if (group !== THEMEPACK_STBL_GROUP) deny('stbl-group', at, 'a string table must be in group 0x80000000')
       const locale: unknown = stblLocale === undefined ? 0x00 : stblLocale
       if (!isInt(locale, 0, 0xff)) {
         deny('stbl-locale', at, 'stblLocale is not a byte')
-        stbls.push({ index: i, locale: undefined, nameSeed })
+        if (counts) stbls.push({ index: i, locale: undefined, nameSeed })
       } else {
-        stbls.push({ index: i, locale, nameSeed })
+        if (counts) stbls.push({ index: i, locale, nameSeed })
         if (isU64(instance) && seed !== undefined) {
           if (instance === stblInstanceId(seed, locale)) verified = true
           else deny('instance-hash', at, 'instance is not the string table hash of its nameSeed and locale')
@@ -402,7 +423,7 @@ function checkResources(
     if (verified && fits && groupOk && instanceOk) verifiedCount += 1
   }
 
-  // Rule 16.
+  // Rule 16. `stbls` holds only string tables owned by `strings`.
   if (!stbls.some((s) => s.locale === 0x00)) deny('stbl-missing', 'pack', 'the pack has no English (0x00) string table')
   const locales = new Set<number>()
   const first = stbls[0]
@@ -412,7 +433,7 @@ function checkResources(
       if (locales.has(stbl.locale)) deny('stbl-duplicate-locale', at, `a second string table for locale ${stbl.locale}`)
       locales.add(stbl.locale)
     }
-    if (first !== undefined && (typeof stbl.nameSeed !== 'string' || stbl.nameSeed !== first.nameSeed)) {
+    if (first !== undefined && stbl !== first && (typeof stbl.nameSeed !== 'string' || stbl.nameSeed !== first.nameSeed)) {
       deny('stbl-seed', at, 'every string table in a pack must use the same nameSeed')
     }
   }
@@ -508,7 +529,8 @@ export function admitThemePack(input: ThemePackAdmitInput): ThemePackAdmitVerdic
     if (packIdText === undefined) deny('pack-id', 'pack', `packId ${show(packId)} is not a lowercase slug`)
     if (!isInt(packageBytes, 1, THEMEPACK_CAPS.maxPackageBytes)) deny('package-bytes', 'pack', 'packageBytes is out of range')
 
-    // Rules 4, 6, 17, 18, 21-23, 26. Each list's length is read once, so the cap check and the loop agree.
+    // Rules 4, 6, 17, 18, 21-23, 26. Each list's length is read once, so the cap check and the loop agree. A list
+    // over its cap is denied here, and then only its first `cap` entries are walked.
     const registry: Registry = { parts: new Map(), owned: new Map(), ids: new Set() }
     let objectStates: ObjectState[] = []
     let tuningStates: TuningState[] = []
@@ -517,11 +539,15 @@ export function admitThemePack(input: ThemePackAdmitInput): ThemePackAdmitVerdic
     if (!Array.isArray(objects) || !isInt(objectCount, 0, THEMEPACK_CAPS.maxObjects)) {
       deny('object-list', 'pack', `objects must be a list of 0..${THEMEPACK_CAPS.maxObjects} entries`)
     }
-    if (Array.isArray(objects) && isInt(objectCount, 0, Number.MAX_SAFE_INTEGER)) objectStates = checkObjectEntries(objects, objectCount, registry, deny)
+    if (Array.isArray(objects)) {
+      objectStates = checkObjectEntries(objects, walkLength(objectCount, THEMEPACK_CAPS.maxObjects), registry, deny)
+    }
     if (!Array.isArray(tunings) || !isInt(tuningCount, 0, THEMEPACK_CAPS.maxTunings)) {
       deny('tuning-list', 'pack', `tunings must be a list of 0..${THEMEPACK_CAPS.maxTunings} entries`)
     }
-    if (Array.isArray(tunings) && isInt(tuningCount, 0, Number.MAX_SAFE_INTEGER)) tuningStates = checkTuningEntries(tunings, tuningCount, registry, deny)
+    if (Array.isArray(tunings)) {
+      tuningStates = checkTuningEntries(tunings, walkLength(tuningCount, THEMEPACK_CAPS.maxTunings), registry, deny)
+    }
     if (objectCount === 0 && tuningCount === 0) deny('pack-empty', 'pack', 'the pack has no objects and no tunings')
 
     // Rule 5.

@@ -266,7 +266,7 @@ export interface ThemePackObjectEntry {
 export interface ThemePackTuningEntry {
   id: string
   tuningType: ThemePackTuningType
-  /** The tuning root's `c=` class, which can narrow the ID width and require SimData. */
+  /** The tuning root's `c=` class, which can narrow the ID width and make SimData mandatory. */
   tuningClass: string
 }
 
