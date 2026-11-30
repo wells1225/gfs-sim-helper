@@ -411,7 +411,9 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
       script,
       version: (previous?.version ?? 0) + 1,
       files: { lod0: fileRecord(lods[0]), lod1: fileRecord(lods[1]), lod2: fileRecord(lods[2]), diffuse: fileRecord(output.diffusePng) },
-      qa
+      qa,
+      installed: previous?.installed ?? null,
+      sizedForGame: measuredDonor(h.archetype) !== null
     }
     return (await store.save(stored, { lods, diffusePng: output.diffusePng })) ? stored.project : null
   }

@@ -71,7 +71,8 @@ export function isModsRel(rel: string): boolean {
   return parts.length === 2 && parts.every((part) => part !== '' && part !== '.' && part !== '..' && !/[\\:\u0000-\u001f\u007f]/.test(part))
 }
 
-function readInstalled(value: unknown): InstalledCopy | null | undefined {
+/** An install record as saved: null when none, undefined when it cannot be trusted. */
+export function readInstalled(value: unknown): InstalledCopy | null | undefined {
   if (value === null) return null
   if (!isPlainObject(value)) return undefined
   const { simsFolder, rel, bytes, sha256, version } = value

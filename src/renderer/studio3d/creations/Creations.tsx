@@ -32,7 +32,8 @@ function CreationCard({
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
   const installed = project.status === 'installed'
-  const canInstall = !installed && project.lastError === null
+  // A Describe creation shows as building while it is checked; main refuses it then, so the button waits too.
+  const canInstall = !installed && project.status !== 'building' && project.lastError === null
 
   useEffect(() => {
     if (!open) {
