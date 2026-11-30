@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { DataType, decodeSimData, layoutSchema, simDataGroup, type SimDataObjectTable } from '../simdata/index.ts'
+import { DataType, decodeSimData, fnv32Utf8, layoutSchema, simDataGroup, type SimDataObjectTable } from '../simdata/index.ts'
 import {
   buildCompanionSimData,
   COMPANION_TUNING_TYPES,
   EMPTY_VARIANT_TYPE_HASH,
   MEASURED_SIMDATA_SCHEMAS,
-  type CompanionTuningType
+  unfillableColumn,
+  type CompanionTuningType,
+  type MeasuredChildSchema
 } from './simdata-gen.ts'
 
 function decodeRow(data: Uint8Array): { name: string | null; schema: string; row: Record<string, unknown>; tables: number } {
@@ -54,7 +56,50 @@ describe('measured SimData schemas (Tylers_PC, game 1.128.90.1030)', () => {
         checked += 1
       }
     }
-    expect(checked).toBe(56)
+    expect(checked).toBe(62)
+  })
+
+  it('reproduces every measured child schema hash and row size, reached from its parent column', () => {
+    const children = new Map<MeasuredChildSchema, string[]>()
+    const walk = (parent: string, columns: readonly { name: string; child?: MeasuredChildSchema }[]): void => {
+      for (const column of columns) {
+        if (column.child === undefined) continue
+        children.set(column.child, [...(children.get(column.child) ?? []), `${parent}.${column.name}`])
+        walk(column.child.name, column.child.columns)
+      }
+    }
+    for (const type of COMPANION_TUNING_TYPES) for (const schema of MEASURED_SIMDATA_SCHEMAS[type]) walk(schema.name, schema.columns)
+    const measured = [...children.keys()].map((child) => {
+      const layout = layoutSchema(child.name, child.columns)
+      expect({ name: child.name, hash: layout.hash, size: layout.size }).toEqual({ name: child.name, hash: child.hash, size: child.size })
+      return `${child.name} 0x${child.hash.toString(16).padStart(8, '0')}/${child.size} <- ${children.get(child)!.length}`
+    })
+    expect(measured.sort()).toEqual([
+      'TunableArrowData 0x2804ccf3/24 <- 1',
+      'TunableDistressThreshold 0x0ff0bf5c/16 <- 1',
+      'TunableTuple 0x63a92969/8 <- 21',
+      'TunableWeeklySchedule 0xc897ddb0/8 <- 1'
+    ])
+  })
+
+  it('pins the always-set variants to their measured type hash and raw table type', () => {
+    const column = (type: CompanionTuningType, cls: string, name: string) =>
+      MEASURED_SIMDATA_SCHEMAS[type].find((s) => s.name === cls)!.columns.find((c) => c.name === name)!
+    expect(column('career_level', 'CareerLevel', 'pay_type').filledVariant).toEqual({ typeHash: 0xded374d3, rawType: DataType.INT32 })
+    expect(column('reward', 'HouseholdReward', 'reward_description').filledVariant).toEqual({ typeHash: 0xf8cbbf4c, rawType: DataType.LOCKEY })
+    expect(fnv32Utf8('enabled')).toBe(0xf8cbbf4c)
+  })
+
+  it('leaves Mood, RankedStatistic and ObjectRelationshipTrack without a measured fill', () => {
+    const blocked = COMPANION_TUNING_TYPES.flatMap((type) =>
+      MEASURED_SIMDATA_SCHEMAS[type].filter((s) => unfillableColumn(s) !== undefined).map((s) => `${s.name}.${unfillableColumn(s)!.name}`)
+    )
+    expect(blocked).toEqual(['ObjectRelationshipTrack.display_priority', 'RankedStatistic.bar_color_override', 'Mood.base_color'])
+  })
+
+  it('puts recipe and snippet companions in their SimData groups', () => {
+    expect(simDataGroup('recipe')).toBe(0x0097f8c8)
+    expect(simDataGroup('snippet')).toBe(0x00f216e1)
   })
 
   it('has no measured schema for holiday_tradition (no base-game instances)', () => {
@@ -217,11 +262,8 @@ describe('buildCompanionSimData', () => {
   })
 
   it.each<[CompanionTuningType, string]>([
-    ['object', 'GameObject'],
-    ['statistic', 'Commodity'],
     ['mood', 'Mood'],
-    ['career_level', 'CareerLevel'],
-    ['reward', 'HouseholdReward'],
+    ['statistic', 'RankedStatistic'],
     ['statistic', 'ObjectRelationshipTrack']
   ])('skips %s class %s: the live game always fills one of its object or variant columns', (tuningType, cls) => {
     const result = buildCompanionSimData({ tuningType, xml: `<I c="${cls}" i="${tuningType}" n="sims_helper_x" s="1" />` })
@@ -270,4 +312,146 @@ describe('buildCompanionSimData', () => {
       }
     }
   })
+})
+
+describe('buildCompanionSimData: measured child rows and always-set variants', () => {
+  const build = (tuningType: CompanionTuningType, xml: string) => {
+    const result = buildCompanionSimData({ tuningType, xml })
+    if (result.kind !== 'companion') throw new Error(`expected a companion, got ${JSON.stringify(result)}`)
+    return result
+  }
+
+  it('writes a GameObject as the live two-table shape: the row, then its _components TunableTuple', () => {
+    const result = build('object', '<I c="GameObject" i="object" m="objects.game_object" n="sims_helper_chair" s="1" />')
+    expect(result.schema).toBe('GameObject')
+    expect(result.group).toBe(0x001de602)
+    expect(result.dropped).toEqual([])
+    expect(decodeSimData(result.data)).toEqual({
+      pack: 0,
+      schemas: [
+        { name: 'GameObject', columns: [{ name: '_components', type: DataType.OBJECT }] },
+        { name: 'TunableTuple', columns: [{ name: 'object_relationships', type: DataType.VARIANT }] }
+      ],
+      tables: [
+        { kind: 'object', name: 'sims_helper_chair', schema: 0, rows: [{ _components: { table: 1, row: 0 } }] },
+        { kind: 'object', name: null, schema: 1, rows: [{ object_relationships: { ref: null, typeHash: 0xc1a03855 } }] }
+      ]
+    })
+  })
+
+  it('writes every object class with the same child, and drops a set _components instead of converting it', () => {
+    const result = build('object', '<I c="Rug" i="object" n="sims_helper_rug" s="1"><U n="_components"><V n="x" t="enabled" /></U></I>')
+    expect(result.dropped.map((d) => d.column)).toEqual(['_components'])
+    const doc = decodeSimData(result.data)
+    expect(doc.schemas.map((s) => s.name)).toEqual(['Rug', 'TunableTuple'])
+    expect(doc.tables).toHaveLength(2)
+  })
+
+  it('writes a CareerLevel with an empty weekly schedule and pay_type pointing at a one-row INT32 table', () => {
+    const result = build('career_level', '<I c="CareerLevel" i="career_level" n="sims_helper_level" s="1"><T n="title">0x10</T></I>')
+    expect(result.dropped).toEqual([])
+    const doc = decodeSimData(result.data)
+    expect(doc.schemas.map((s) => s.name)).toEqual(['CareerLevel', 'TunableWeeklySchedule'])
+    const top = doc.tables[0] as SimDataObjectTable
+    expect(top.rows[0]!['title']).toBe(0x10)
+    const schedule = top.rows[0]!['work_schedule'] as { table: number; row: number }
+    expect(doc.tables[schedule.table]).toEqual({ kind: 'object', name: null, schema: 1, rows: [{ schedule_entries: { ref: null, count: 0 } }] })
+    const pay = top.rows[0]!['pay_type'] as { ref: { table: number; row: number }; typeHash: number }
+    expect(pay.typeHash).toBe(0xded374d3)
+    expect(doc.tables[pay.ref.table]).toEqual({ kind: 'raw', name: null, type: DataType.INT32, rows: [0] })
+    expect(doc.tables).toHaveLength(3)
+  })
+
+  it('reads a pay_type variant only when its t= hashes to the measured type', () => {
+    const payOf = (inner: string) => {
+      const result = build('career_level', `<I c="CareerLevel" i="career_level" n="sims_helper_level" s="1">${inner}</I>`)
+      const doc = decodeSimData(result.data)
+      const pay = (doc.tables[0] as SimDataObjectTable).rows[0]!['pay_type'] as { ref: { table: number } }
+      return { dropped: result.dropped.map((d) => d.column), value: doc.tables[pay.ref.table]!.rows[0] }
+    }
+    expect(payOf('<V n="pay_type" t="other"><T n="other">5</T></V>')).toEqual({ dropped: ['pay_type'], value: 0 })
+    expect(payOf('<T n="pay_type">5</T>')).toEqual({ dropped: ['pay_type'], value: 0 })
+  })
+
+  it('writes a HouseholdReward description as an enabled variant over a one-row LOCKEY table, from the XML when set', () => {
+    const descriptionOf = (inner: string) => {
+      const result = build('reward', `<I c="HouseholdReward" i="reward" n="sims_helper_reward" s="1">${inner}</I>`)
+      const doc = decodeSimData(result.data)
+      expect(doc.schemas.map((s) => s.name)).toEqual(['HouseholdReward'])
+      const v = (doc.tables[0] as SimDataObjectTable).rows[0]!['reward_description'] as { ref: { table: number; row: number }; typeHash: number }
+      expect(v.typeHash).toBe(0xf8cbbf4c)
+      expect(v.ref.row).toBe(0)
+      const raw = doc.tables[v.ref.table]!
+      expect(raw.kind === 'raw' && raw.type).toBe(DataType.LOCKEY)
+      return { dropped: result.dropped.map((d) => d.column), value: raw.rows[0], tables: doc.tables.length }
+    }
+    expect(descriptionOf('')).toEqual({ dropped: [], value: 0, tables: 2 })
+    expect(descriptionOf('<V n="reward_description" t="enabled"><T n="enabled">0x1234ABCD<!--Text--></T></V>')).toEqual({
+      dropped: [],
+      value: 0x1234abcd,
+      tables: 2
+    })
+    expect(descriptionOf('<V n="reward_description" t="enabled"><T n="enabled">0x1FFFFFFFF</T></V>')).toEqual({
+      dropped: ['reward_description'],
+      value: 0,
+      tables: 2
+    })
+    expect(descriptionOf('<V n="reward_description" t="disabled" />')).toEqual({ dropped: ['reward_description'], value: 0, tables: 2 })
+    expect(descriptionOf('<V n="reward_description" t="enabled"><T n="enabled">1</T><T n="enabled">2</T></V>')).toEqual({
+      dropped: ['reward_description'],
+      value: 0,
+      tables: 2
+    })
+  })
+
+  it('writes a Commodity with zeroed arrow data and distress threshold child rows', () => {
+    const result = build('statistic', '<I c="Commodity" i="statistic" n="sims_helper_cozy" s="1"><T n="visible">True</T></I>')
+    expect(result.dropped).toEqual([])
+    const doc = decodeSimData(result.data)
+    expect(doc.schemas.map((s) => s.name)).toEqual(['Commodity', 'TunableArrowData', 'TunableDistressThreshold'])
+    const row = (doc.tables[0] as SimDataObjectTable).rows[0]!
+    expect(row['visible']).toBe(true)
+    const arrows = row['arrow_data'] as { table: number }
+    expect((doc.tables[arrows.table] as SimDataObjectTable).rows).toEqual([
+      {
+        negative_double_arrow: 0,
+        negative_single_arrow: 0,
+        negative_triple_arrow: 0,
+        positive_double_arrow: 0,
+        positive_single_arrow: 0,
+        positive_triple_arrow: 0
+      }
+    ])
+    const distress = row['ui_visible_distress_threshold'] as { table: number }
+    expect((doc.tables[distress.table] as SimDataObjectTable).rows).toEqual([{ comparison: 0n, threshold_value: 0 }])
+    expect(doc.tables).toHaveLength(3)
+  })
+
+  it.each<[CompanionTuningType, string, number]>([
+    ['recipe', 'Recipe', 0x0097f8c8],
+    ['recipe', 'PaintingRecipe', 0x0097f8c8],
+    ['recipe', 'MusicRecipe', 0x0097f8c8],
+    ['recipe', 'PaintByReferenceRecipe', 0x0097f8c8],
+    ['snippet', 'ScenarioOutcome', 0x00f216e1],
+    ['snippet', 'ScenarioTag', 0x00f216e1]
+  ])('writes a scalar-only %s %s row', (tuningType, cls, group) => {
+    const result = build(tuningType, `<I c="${cls}" i="${tuningType}" n="sims_helper_x" s="1" />`)
+    expect(result).toMatchObject({ schema: cls, group, dropped: [] })
+    const doc = decodeSimData(result.data)
+    expect(doc.tables).toHaveLength(1)
+    expect(doc.schemas.map((s) => s.name)).toEqual([cls])
+  })
+
+  it('writes a recipe name and price from the XML', () => {
+    const xml = '<I c="Recipe" i="recipe" n="sims_helper_stew" s="1"><T n="name">0xABCD</T><T n="_retail_price">25</T></I>'
+    const row = (decodeSimData(build('recipe', xml).data).tables[0] as SimDataObjectTable).rows[0]!
+    expect(row).toMatchObject({ name: 0xabcd, _retail_price: 25, recipe_tags: { ref: null, count: 0 }, thumbnail_geo_state: '' })
+  })
+
+  it.each([['snippet', 'Scenario'], ['snippet', 'ScenarioPhase'], ['snippet', 'ScenarioRole'], ['snippet', 'DisplaySnippet']] as const)(
+    'has no measured schema for %s %s',
+    (tuningType, cls) => {
+      expect(buildCompanionSimData({ tuningType, xml: `<I c="${cls}" i="${tuningType}" n="sims_helper_x" s="1" />` }).kind).toBe('skipped')
+    }
+  )
 })

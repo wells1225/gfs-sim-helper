@@ -24,7 +24,16 @@ describe('getThemePackSimDataSchema', () => {
     ['zone_modifier', 'ZoneModifier'],
     ['relbit', 'RelationshipBit'],
     ['aspiration', 'Aspiration'],
-    ['statistic', 'Statistic']
+    ['statistic', 'Statistic'],
+    ['object', 'GameObject'],
+    ['object', 'Terrain'],
+    ['career_level', 'CareerLevel'],
+    ['statistic', 'Commodity'],
+    ['reward', 'HouseholdReward'],
+    ['recipe', 'Recipe'],
+    ['recipe', 'PaintByReferenceRecipe'],
+    ['snippet', 'ScenarioOutcome'],
+    ['snippet', 'ScenarioTag']
   ])('%s %s is encodable in its contract SimData group', (tuningType, cls) => {
     const found = getThemePackSimDataSchema(tuningType, cls)
     expect(found.status).toBe('encodable')
@@ -34,12 +43,17 @@ describe('getThemePackSimDataSchema', () => {
     expect(MEASURED_SIMDATA_SCHEMAS[tuningType as keyof typeof MEASURED_SIMDATA_SCHEMAS]).toContain(found.schema)
   })
 
-  it('names the always-filled column that blocks object/GameObject', () => {
-    expect(getThemePackSimDataSchema('object', 'GameObject')).toMatchObject({
+  it('names the always-filled column that still blocks mood/Mood and statistic/RankedStatistic', () => {
+    expect(getThemePackSimDataSchema('mood', 'Mood')).toMatchObject({
       status: 'unencodable',
       rule: 'required',
       gap: 'always-filled-column',
-      column: 'GameObject._components'
+      column: 'Mood.base_color'
+    })
+    expect(getThemePackSimDataSchema('statistic', 'RankedStatistic')).toMatchObject({
+      status: 'unencodable',
+      gap: 'always-filled-column',
+      column: 'RankedStatistic.bar_color_override'
     })
   })
 
@@ -70,8 +84,28 @@ describe('buildThemePackSimData', () => {
   })
 
   it('fails closed when a required class has an always-filled column', () => {
+    const result = buildThemePackSimData({ tuningType: 'mood', tuningClass: 'Mood', xml: xmlFor('mood', 'Mood') })
+    expect(result).toMatchObject({ kind: 'error', rule: 'required', gap: 'always-filled-column', column: 'Mood.base_color' })
+  })
+
+  it('builds a required object/GameObject companion with its _components child row', () => {
     const result = buildThemePackSimData({ tuningType: 'object', tuningClass: 'GameObject', xml: xmlFor('object', 'GameObject') })
-    expect(result).toMatchObject({ kind: 'error', rule: 'required', gap: 'always-filled-column', column: 'GameObject._components' })
+    expect(result).toMatchObject({ kind: 'companion', rule: 'required', schema: 'GameObject', group: THEMEPACK_TUNING_TYPES.object.simDataGroup })
+    if (result.kind !== 'companion') return
+    const doc = decodeSimData(result.data)
+    expect(doc.schemas.map((s) => s.name)).toEqual(['GameObject', 'TunableTuple'])
+    expect(doc.tables[0]).toMatchObject({ name: 'cozy_cabin:x', rows: [{ _components: { table: 1, row: 0 } }] })
+  })
+
+  it('builds required recipe and snippet companions in their contract groups', () => {
+    expect(buildThemePackSimData({ tuningType: 'recipe', tuningClass: 'Recipe', xml: xmlFor('recipe', 'Recipe') })).toMatchObject({
+      kind: 'companion',
+      rule: 'required',
+      group: THEMEPACK_TUNING_TYPES.recipe.simDataGroup
+    })
+    expect(
+      buildThemePackSimData({ tuningType: 'snippet', tuningClass: 'ScenarioTag', xml: xmlFor('snippet', 'ScenarioTag') })
+    ).toMatchObject({ kind: 'companion', rule: 'required', group: THEMEPACK_TUNING_TYPES.snippet.simDataGroup })
   })
 
   it('fails closed when a required class has no measured schema', () => {
@@ -138,38 +172,11 @@ describe('listThemePackSupportedSchemas', () => {
     const blocked = list.flatMap((t) =>
       t.classes.filter((c) => c.rule === 'required' && !c.encodable).map((c) => `${t.tuningType}:${c.tuningClass} (${c.blockedBy})`)
     )
-    expect(blocked).toEqual([
-      'object:GameObject (GameObject._components)',
-      'object:Fish (Fish._components)',
-      'object:Jig (Jig._components)',
-      'object:Door (Door._components)',
-      'object:PrototypeObject (PrototypeObject._components)',
-      'object:SectionalSofaPiece (SectionalSofaPiece._components)',
-      'object:Puddle (Puddle._components)',
-      'object:Rug (Rug._components)',
-      'object:FishBowl (FishBowl._components)',
-      'object:Aquarium (Aquarium._components)',
-      'object:Baby (Baby._components)',
-      'object:Fire (Fire._components)',
-      'object:FireSprinklerHead (FireSprinklerHead._components)',
-      'object:HalfWall (HalfWall._components)',
-      'object:Ocean (Ocean._components)',
-      'object:Pond (Pond._components)',
-      'object:PoolSeat (PoolSeat._components)',
-      'object:SectionalSofa (SectionalSofa._components)',
-      'object:Sim (Sim._components)',
-      'object:SwimmingPool (SwimmingPool._components)',
-      'object:Terrain (Terrain._components)',
-      'career_level:CareerLevel (CareerLevel.pay_type)',
-      'reward:HouseholdReward (HouseholdReward.reward_description)',
-      'statistic:Commodity (Commodity.arrow_data)',
-      'statistic:RankedStatistic (RankedStatistic.bar_color_override)',
-      'mood:Mood (Mood.base_color)'
-    ])
+    expect(blocked).toEqual(['statistic:RankedStatistic (RankedStatistic.bar_color_override)', 'mood:Mood (Mood.base_color)'])
   })
 
   it('lists no classes for the admitted types with nothing measured', () => {
     const empty = list.filter((t) => t.classes.length === 0).map((t) => t.tuningType)
-    expect(empty).toEqual(['developmental_milestone', 'interaction', 'action', 'snippet', 'recipe'])
+    expect(empty).toEqual(['developmental_milestone', 'interaction', 'action'])
   })
 })

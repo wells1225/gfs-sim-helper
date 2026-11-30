@@ -671,3 +671,71 @@ describe('decodeSimData', () => {
     })
   })
 })
+
+describe('decodeSimData: CHAR8 table before a trailing raw table (live Mood layout)', () => {
+  // All 17 live Mood resources store their tables as `... STRING8 CHAR8 INT32`. The encoder always puts CHAR8 last, so
+  // the fixture encodes, then swaps the last two 28-byte table infos and re-bases their relative offsets.
+  const doc = (): SimDataDocument => ({
+    pack: 0,
+    schemas: [{ name: 'MoodLike', columns: [{ name: 'label', type: DataType.STRING8 }, { name: 'pick', type: DataType.VARIANT }] }],
+    tables: [
+      { kind: 'object', name: 'mood_like', schema: 0, rows: [{ label: 'calm', pick: { ref: { table: 1, row: 0 }, typeHash: 0xded374d3 } }] },
+      { kind: 'raw', name: null, type: DataType.INT32, rows: [7] }
+    ]
+  })
+  const INFO = 32
+  const INFO_SIZE = 28
+
+  function char8BeforeInt32(): Uint8Array {
+    const bytes = encodeSimData(doc())
+    const v = view(bytes)
+    expect(v.getInt32(12, true)).toBe(3)
+    expect(v.getUint32(INFO + 2 * INFO_SIZE + 12, true)).toBe(DataType.CHAR8)
+    const move = (from: number, to: number): Uint8Array => {
+      const entry = bytes.slice(INFO + from * INFO_SIZE, INFO + (from + 1) * INFO_SIZE)
+      const e = view(entry)
+      for (const field of [0, 8, 20]) {
+        const rel = e.getInt32(field, true)
+        if (rel !== RELOFFSET_NULL) e.setInt32(field, rel - (to - from) * INFO_SIZE, true)
+      }
+      return entry
+    }
+    const int32 = move(1, 2)
+    const char8 = move(2, 1)
+    bytes.set(char8, INFO + INFO_SIZE)
+    bytes.set(int32, INFO + 2 * INFO_SIZE)
+    expect(v.getUint32(INFO + INFO_SIZE + 12, true)).toBe(DataType.CHAR8)
+    expect(v.getUint32(INFO + 2 * INFO_SIZE + 12, true)).toBe(DataType.INT32)
+    return bytes
+  }
+
+  it('decodes it, keeping document table indices free of the CHAR8 table', () => {
+    expect(decodeSimData(char8BeforeInt32())).toEqual(doc())
+  })
+
+  it('round-trips at document level through encodeSimData (which writes CHAR8 last)', () => {
+    const decoded = decodeSimData(char8BeforeInt32())
+    expect(decodeSimData(encodeSimData(decoded))).toEqual(doc())
+    expect(encodeSimData(decoded)).toEqual(encodeSimData(doc()))
+  })
+
+  it('still refuses a second CHAR8 table', () => {
+    const bytes = char8BeforeInt32()
+    const v = view(bytes)
+    const at = INFO + 2 * INFO_SIZE
+    v.setUint32(at + 12, DataType.CHAR8, true)
+    v.setUint32(at + 16, 1, true)
+    v.setUint32(at + 24, 4, true)
+    expect(() => decodeSimData(bytes)).toThrow(/more than one CHAR8 table/)
+  })
+
+  it('still refuses a string pointer outside the CHAR8 table', () => {
+    const bytes = char8BeforeInt32()
+    const v = view(bytes)
+    const rowsOf = (t: number): number => INFO + t * INFO_SIZE + 20 + v.getInt32(INFO + t * INFO_SIZE + 20, true)
+    const label = layoutSchema('MoodLike', doc().schemas[0]!.columns).columns.find((c) => c.name === 'label')!
+    const field = rowsOf(0) + label.offset
+    v.setInt32(field, rowsOf(2) - field, true)
+    expect(() => decodeSimData(bytes)).toThrow(/outside the CHAR8 table/)
+  })
+})
