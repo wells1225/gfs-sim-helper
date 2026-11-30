@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dCreateResult } from '../../../shared/model.ts'
 import { appPaths } from '../../app-paths.ts'
 import type { Host } from '../../locate/host.ts'
@@ -333,8 +333,7 @@ describe('Describe it engine', () => {
     const w = await makeWorld(5)
     const { result } = await start(w)
     expect(result.status).toBe('needs-qa')
-    await new Promise((resolve) => setTimeout(resolve, 60))
-    expect(w.holds).toEqual({ taken: 1, released: 1 })
+    await vi.waitFor(() => expect(w.holds).toEqual({ taken: 1, released: 1 }), { timeout: 2_000 })
   })
 
   it('makes one creation at a time', async () => {
