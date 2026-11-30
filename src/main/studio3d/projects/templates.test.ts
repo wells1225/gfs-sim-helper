@@ -81,9 +81,10 @@ describe('texture fitting', () => {
 })
 
 describe('donors', () => {
-  it('ships both archetypes as placeholders while fields the compiler writes are still borrowed from K1, so neither installs', () => {
-    expect(isInstallable(shippedDonorFor('wall-painting'))).toBe(false)
-    expect(isInstallable(shippedDonorFor('rug'))).toBe(false)
+  it('ships both archetypes as measured donors (v0.6.0), so both install; a placeholder never does', () => {
+    expect(isInstallable(shippedDonorFor('wall-painting'))).toBe(true)
+    expect(isInstallable(shippedDonorFor('rug'))).toBe(true)
+    expect(isInstallable({ ...shippedDonorFor('rug'), isPlaceholder: true })).toBe(false)
   })
 
   it('carries the format versions measured on 1.128.90.1030 (live ClientDeltaBuild0)', () => {
@@ -126,7 +127,7 @@ describe('donors', () => {
       archetype: 'wall-painting',
       aspect: { width: 4, height: 3 },
       texture: fitTexture(solid(64, 48, [200, 100, 50])),
-      donor: shippedDonorFor('wall-painting')
+      donor: { ...shippedDonorFor('wall-painting'), isPlaceholder: true }
     })
     const result = compileObjectPackage(input)
     expect(result.ok).toBe(false)

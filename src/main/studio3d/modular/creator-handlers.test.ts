@@ -16,6 +16,8 @@ import type { AppContext } from '../../ports.ts'
 import { createContext } from '../../services.ts'
 import { studio3dCreatorHandlers } from '../creator-handlers.ts'
 import { encodeGlb, encodePng } from '../package/index.ts'
+import { decodePackage } from '../package/decode.ts'
+import { RESOURCE_TYPES } from '../package/types.ts'
 import { shippedDonorFor } from '../projects/templates.ts'
 import type { LocalAiOutcome } from '../local/types.ts'
 import type { PhotoWorkflowDeps } from '../local/photo-workflow.ts'
@@ -128,7 +130,8 @@ describe('Modular builder, end to end', () => {
   it('makes a lamp in app data only, lists it, and the viewer gets its mesh', async () => {
     const w = await makeWorld()
     const project = await makeModular(w, 'lamp')
-    expect(project).toMatchObject({ mode: 'modular', archetype: 'lamp', status: 'ready', title: 'My Lamp', lastError: MADE_NOT_INSTALLABLE_YET })
+    expect(project).toMatchObject({ mode: 'modular', archetype: 'lamp', status: 'ready', title: 'My Lamp' })
+    expect(project.lastError ?? null).toBeNull() // measured donor, approved for v0.6.0: nothing says it cannot go in yet
     expect(project.triangles).toBe(buildModularMesh(defaultDesign('lamp'), 0).indices.length / 3)
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
     expect(await filesUnder(join(studio3dPaths({ dataDir: w.dataDir }).projectsDir, project.id))).toEqual(['made.json'])
@@ -150,9 +153,30 @@ describe('Modular builder, end to end', () => {
     expect(await w.handlers['studio3d:projects']()).toEqual([])
   })
 
-  it('never installs while the donor is a placeholder, and leaves Mods empty', async () => {
+  it('installs a lamp with two colors as one package: one shared LITE and an OBJD per color (v0.6.0)', async () => {
     const w = await makeWorld()
+    const project = await makeModular(w, 'lamp')
+    const preview = await w.handlers['studio3d:create-preview']({ mode: 'modular', archetype: 'lamp', projectId: project.id, swatches: [{ name: 'Sage', colorHex: '#a3b18a' }] } as never)
+    expect(preview.eligibility).toEqual({ kind: 'ok' })
+    const saved = await w.handlers['studio3d:create']({ previewId: preview.id })
+    if (saved.status !== 'ready') throw new Error(JSON.stringify(saved))
+    expect(saved.project.swatchCount).toBe(2)
+    const outcome = await w.handlers['studio3d:install']({ projectId: project.id })
+    if (outcome.status !== 'done') throw new Error(JSON.stringify(outcome))
+    const files = (await filesUnder(join(w.simsFolder, 'Mods'))).filter((f) => f.endsWith('.package'))
+    expect(files).toHaveLength(1)
+    const decoded = decodePackage(new Uint8Array(await readFile(join(w.simsFolder, 'Mods', files[0]!))))
+    const count = (type: number) => decoded.resources.filter((r) => r.entry.type === type).length
+    expect(count(RESOURCE_TYPES.LITE)).toBe(1)
+    expect(count(RESOURCE_TYPES.MODL)).toBe(1)
+    expect(count(RESOURCE_TYPES.OBJD)).toBe(2)
+    expect(await savesAndTray(w)).toEqual(['precious save data', 'precious tray data'])
+  })
+
+  it('never installs while the donor is a placeholder, and leaves Mods empty', async () => {
+    const w = await makeWorld({ donorFor: (archetype) => ({ ...modularDonor(archetype), isPlaceholder: true }) })
     const project = await makeModular(w, 'side-table')
+    expect(project.lastError).toBe(MADE_NOT_INSTALLABLE_YET)
     const outcome = await w.handlers['studio3d:install']({ projectId: project.id })
     expect(outcome.status).toBe('refused')
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
@@ -299,7 +323,8 @@ describe('Photo to 3D, end to end through the handlers', () => {
     const mesh = await w.handlers['studio3d:preview-mesh']({ projectId: result.project.id })
     expect(mesh?.indices.length).toBe(kitLod(0).triangles * 3)
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
-    expect((await w.handlers['studio3d:install']({ projectId: result.project.id })).status).toBe('refused')
+    expect((await w.handlers['studio3d:install']({ projectId: result.project.id })).status).toBe('done')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).not.toEqual([])
   })
 
   it('says not-ready with no PC check, and starts nothing', async () => {

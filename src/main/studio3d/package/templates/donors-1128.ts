@@ -5,8 +5,8 @@
 // Measured read-only on Tylers_PC from game 1.128.90.1030, from the winning ClientDeltaBuild0.package copies (each
 // donor's OBJD, COBJ, MODL and MLODs are all overridden there; ClientFullBuild0 holds older copies). Numbers only, no
 // EA bytes: docs/research/v070-spikes.md §1.4. Fields the compiler writes that the donors do not give in full are
-// listed in NOT_FROM_DONOR and still come from the K1 base, so every profile stays a placeholder: compileObjectPackage
-// refuses them, and nothing built from one reaches Mods until Tyler's live K1 check passes (v070-spikes.md §1.5).
+// listed in NOT_FROM_DONOR and still come from the K1 base. Since v0.6.0 no profile is a placeholder: Tyler approved
+// shipping after a live 1.129.39.1030 Main Menu boot with zero crashes (v070-spikes.md §1.5).
 import type { Vec3 } from '../../../../shared/model.ts'
 import { K1_DECOR_DONOR_PROFILE } from '../k1-cube.ts'
 import {
@@ -430,8 +430,9 @@ const LIVE_RCOL = {
 
 /**
  * The measured donor laid over the K1 base. `envelope` is the space a creation may fill (kept as the same object, so a
- * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Stays a
- * placeholder until Tyler's live K1 check passes.
+ * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Not a placeholder
+ * since v0.6.0: Tyler approved shipping after a live Sims 4 1.129.39.1030 boot to the Main Menu with zero crashes or
+ * exceptions (2026-11-29).
  */
 export function shippedDonorProfile(archetype: DonorArchetype, envelope?: BoundingBox3D): DonorProfile {
   const m = MEASURED_DONORS[archetype]
@@ -440,7 +441,7 @@ export function shippedDonorProfile(archetype: DonorArchetype, envelope?: Boundi
     ...base,
     id: `${m.name}@${DONOR_GAME_VERSION}`,
     gameVersion: DONOR_GAME_VERSION,
-    isPlaceholder: true,
+    isPlaceholder: false,
     archetypeCategory: m.category,
     rigKey: { type: RESOURCE_TYPES.RIG, group: 0, instance: m.rigInstance },
     slotKey: m.slotInstance === 0n ? { type: 0, group: 0, instance: 0n } : { type: RESOURCE_TYPES.RSLT, group: 0, instance: m.slotInstance },

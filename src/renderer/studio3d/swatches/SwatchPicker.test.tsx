@@ -5,7 +5,7 @@ import type { Studio3dCreateRequest, Studio3dPreviewMesh, Studio3dProject, Studi
 import { ApiProvider } from '../../api.tsx'
 import { fakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
 import { Creations } from '../creations/Creations.tsx'
-import { COZY_PALETTE, SWATCHES_AT_MOST } from './palette.ts'
+import { COLORS_IN_GAME_YET, COZY_PALETTE, SWATCHES_AT_MOST } from './palette.ts'
 import { SwatchPicker } from './SwatchPicker.tsx'
 
 vi.mock('../viewer/scene.ts', () => ({
@@ -177,19 +177,15 @@ describe('SwatchPicker', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('does not point at “Add to my game” once the creation is already in her game', () => {
-    renderPicker({ ...project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]), status: 'installed' })
-    const text = screen.getByTestId('studio3d-swatches').textContent ?? ''
-    expect(text).not.toMatch(/Add to my game/)
-    expect(text).toMatch(/the copy in your game keeps the original/)
-    expect(text).not.toMatch(FORBIDDEN_HER_JARGON)
-  })
-
-  it('tells her colors go into the game later, in plain words', () => {
-    renderPicker(project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]))
-    const text = screen.getByTestId('studio3d-swatches').textContent ?? ''
-    expect(text).toMatch(/for now “Add to my game” puts in the original/)
-    expect(text).not.toMatch(FORBIDDEN_HER_JARGON)
+  it('says nothing about colors waiting on a check, now that every color goes into her game', () => {
+    expect(COLORS_IN_GAME_YET).toBe(true)
+    for (const status of ['ready', 'installed'] as const) {
+      renderPicker({ ...project([ORIGINAL, { index: 1, name: 'Sage', colorHex: '#a3b18a' }]), status })
+      const text = screen.getByTestId('studio3d-swatches').textContent ?? ''
+      expect(text).not.toMatch(/Tyler is checking colors|puts in the original|keeps the original/)
+      expect(text).not.toMatch(FORBIDDEN_HER_JARGON)
+      cleanup()
+    }
   })
 })
 

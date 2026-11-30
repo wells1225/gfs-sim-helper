@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { compileObjectPackage } from './compile.ts'
-import { compileSwatchPackage } from './swatch.ts'
 import { decodePackage, sameKey } from './decode.ts'
 import { parseDonorProfileJson } from './donor-json.ts'
 import { encodeGlb, parseGlb } from './glb.ts'
@@ -11,7 +10,7 @@ import {
   createGoldenCubeInput,
   K1_DECOR_DONOR_PROFILE
 } from './k1-cube.ts'
-import { type CompileObjectInput, type DonorProfile, type LiteLight, type MeshLodInput, RESOURCE_TYPES, type RgbaImage } from './types.ts'
+import { type DonorProfile, type LiteLight, type MeshLodInput, RESOURCE_TYPES, type RgbaImage } from './types.ts'
 
 const MEASURED_TEST_DONOR: DonorProfile = {
   ...K1_DECOR_DONOR_PROFILE,
@@ -479,17 +478,5 @@ describe('a lamp carries its own light (LITE)', () => {
     const input = lampInput()
     const refused = compileObjectPackage({ ...input, donor: { ...input.donor, light: { ...input.donor.light, lights: [] } } })
     expect(refused.ok).toBe(false)
-  })
-
-  it('refuses a multi-color lamp until the swatch compiler writes its light', () => {
-    const twoColors = <T extends { swatches: readonly CompileObjectInput['swatches'][number][] }>(i: T): T => ({
-      ...i,
-      swatches: [i.swatches[0]!, { ...i.swatches[0]!, name: 'Teal', colorArgb: 0xff2a9d8f }]
-    })
-    const plain = compileSwatchPackage(twoColors({ ...createGoldenCubeInput(), allowPlaceholderDonor: true }), { allowUncheckedSwatches: true })
-    if (!plain.ok) throw new Error(plain.reasons.join('; '))
-    const lamp = compileSwatchPackage(twoColors(lampInput()), { allowUncheckedSwatches: true })
-    expect(lamp.ok).toBe(false)
-    if (!lamp.ok) expect(lamp.reasons.join(' ')).toMatch(/LITE/)
   })
 })

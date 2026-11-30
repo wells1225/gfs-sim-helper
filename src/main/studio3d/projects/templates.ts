@@ -4,8 +4,8 @@
 //
 // Donors: the wall painting (paintWallQA2x1x2_01_set1) and the rug (rugC2x2_01_set1) come from the one table of live
 // donors in package/templates/donors-1128.ts, measured on game 1.128.90.1030 from ClientDeltaBuild0.package (numbers
-// only, no EA bytes). Both stay placeholders: compileObjectPackage refuses a placeholder, and nothing built from one
-// reaches Mods until a painting and a rug have loaded in the live game (docs/research/v070-spikes.md §1.5).
+// only, no EA bytes). Neither is a placeholder since v0.6.0 (docs/research/v070-spikes.md §1.5); compileObjectPackage
+// still refuses any donor that is one.
 import type { Studio3dArchetype, Vec3 } from '../../../shared/model.ts'
 import { type CompileObjectInput, type DonorProfile, type MeshLodInput, type RgbaImage } from '../package/index.ts'
 import { shippedDonorProfile } from '../package/templates/donors-1128.ts'

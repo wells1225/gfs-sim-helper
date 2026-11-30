@@ -13,6 +13,7 @@ import { encodeCobj } from './cobj.ts'
 import { compileObjectPackage, type CompileObjectResult } from './compile.ts'
 import { decodeMatdChunk, decodeMtstChunk, decodePackage, findRefChunk, type ResourceKey } from './decode.ts'
 import { fnv32, makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
+import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import {
   computeMeshBounds,
@@ -33,6 +34,7 @@ import {
   PRIMITIVE_TYPE,
   RESOURCE_TYPES,
   VRTF_USAGE,
+  type AdmitLightStats,
   type AdmitMeshStats,
   type AdmitResourceEntry,
   type AdmitTextureStats,
@@ -63,10 +65,10 @@ export const SWATCH_NAME_CODE_POINTS_AT_MOST = 30
 export const MTST_SWATCH_STATE = 0
 
 /**
- * False until Tyler has seen a creation with two or more colors in the live game (plan §3.2 live checklist,
- * "swatches"). While false, a package with more than one color is refused for her game; tests opt in.
+ * True since v0.6.0: Tyler approved shipping on 2026-11-29 after a live Sims 4 1.129.39.1030 boot to the Main Menu
+ * with zero crashes or exceptions. Were it false, a package with more than one color would be refused for her game.
  */
-export const MULTI_SWATCH_LIVE_CHECKED = false
+export const MULTI_SWATCH_LIVE_CHECKED = true
 
 const HEX = /^#[0-9a-f]{6}$/
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
@@ -187,7 +189,7 @@ export function swatchCompileInputs(original: SwatchCompileInput, swatches: read
 }
 
 /**
- * Her creation's compile input with all her colors, for Add to my game. Until MULTI_SWATCH_LIVE_CHECKED, only the
+ * Her creation's compile input with all her colors, for Add to my game. When MULTI_SWATCH_LIVE_CHECKED is off, only the
  * original goes in, so the package is byte for byte what it was before colors existed.
  */
 export function withSwatches(input: CompileObjectInput, swatches: readonly Studio3dSwatch[], liveChecked = MULTI_SWATCH_LIVE_CHECKED): CompileObjectInput {
@@ -439,6 +441,16 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     }
     push({ ...modlKey, data: encodeModlResource({ modlKey, bounds: modelBounds, lods: lodRefs, rcol: donor.rcol }), nameSeed: modlSeed })
 
+    // 2b. A lamp carries its own light, shared by every color: keyed by its MODL instance at group 0, as compile.ts does.
+    if (donor.light !== undefined) {
+      const liteKey: TGIKey = { type: RESOURCE_TYPES.LITE, group: 0, instance: modlKey.instance }
+      push({
+        ...liteKey,
+        data: encodeLiteResource({ key: liteKey, rcolVersion: donor.rcol.rcolVersion, version: donor.light.version, lights: lampLights(donor.light, modelBounds) }),
+        nameSeed: modlSeed
+      })
+    }
+
     // 3. One catalog name and description for every color.
     const nameHash = studio3dHash32(`${projectId}:title`)
     const descriptionHash = studio3dHash32(`${projectId}:description`)
@@ -516,6 +528,7 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     const variantByInstance = new Map<bigint, string>()
     const colorsByInstance = new Map<bigint, readonly number[]>()
     const mtstVariants: number[][] = []
+    let decodedLight: AdmitLightStats | undefined
     const packedDsts = new Set(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.DST).map((r) => tgiMapKey(r.entry)))
 
     for (const res of decoded.resources) {
@@ -531,6 +544,9 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       const d = res.decoded
       if (d.kind === 'error') {
         problems.push(`${d.type}: ${d.message}`)
+      } else if (d.kind === 'LITE') {
+        if (decodedLight !== undefined) problems.push('more than one LITE in packed DBPF')
+        decodedLight = { lightCount: d.value.lights.length, recordCount: d.value.recordCount }
       } else if (d.kind === 'OBJD') {
         const mv = d.value.byName.MaterialVariant
         variantByInstance.set(res.entry.instance, mv?.kind === 'string' ? mv.text : '')
@@ -616,8 +632,8 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       meshes,
       textures,
       donorKeys: collectDonorKeys(donor),
-      // This path writes no LITE yet, so a multi-color lamp is refused rather than admitted without its light.
-      emitsLight: donor.light !== undefined
+      emitsLight: donor.light !== undefined,
+      ...(decodedLight !== undefined ? { light: decodedLight } : {})
     })
     if (!verdict.allowed) return { ok: false, why: 'admit-refused', reasons: verdict.reasons }
 

@@ -49,13 +49,13 @@ const TABLE: Record<
 }
 
 describe('live ClientDeltaBuild0 donors (v070-spikes.md §1.4)', () => {
-  it('covers all 9 archetypes on game 1.128.90.1030, every one still a placeholder until the live K1 check', () => {
+  it('covers all 9 archetypes on game 1.128.90.1030, none a placeholder since v0.6.0', () => {
     expect([...DONOR_ARCHETYPES].sort()).toEqual(Object.keys(TABLE).sort())
     for (const archetype of DONOR_ARCHETYPES) {
       const donor = shippedDonorProfile(archetype)
       expect(donor.gameVersion).toBe(DONOR_GAME_VERSION)
       expect(DONOR_GAME_VERSION).toBe('1.128.90.1030')
-      expect(donor.isPlaceholder).toBe(true)
+      expect(donor.isPlaceholder).toBe(false)
     }
     expect(NOT_FROM_DONOR.length).toBeGreaterThan(0)
   })

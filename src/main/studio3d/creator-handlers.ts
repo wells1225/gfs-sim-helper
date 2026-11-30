@@ -138,7 +138,7 @@ export interface Studio3dCreatorOptions {
   made?: MadeCreatorOptions
 }
 
-/** What she reads on a Describe it creation: these kinds have no measured donor object yet (PR 3D-10 / Tyler). */
+/** What she reads on a Describe it creation: Describe it has no install path yet (PR 3D-10 / Tyler). */
 export const DESCRIBE_NOT_INSTALLABLE_YET =
   'Things made from your words can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
 
@@ -500,7 +500,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:install'(req) {
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
-      // Describe it creations have no measured donor yet, so they never go into her game in this version.
+      // Describe it creations have no install path yet, so they never go into her game in this version.
       const described = await describeStore.get(projectId)
       if (!described.ok || described.stored !== null) return NOT_STARTED
       const fromMade = await made.store.get(projectId)

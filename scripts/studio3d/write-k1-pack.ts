@@ -242,8 +242,8 @@ function readme(files: readonly K1PackFile[]): string {
     '    [ ] The game warns cleanly; no lastException.txt, nothing else lost.',
     '',
     'If all of that passes, record the game version and these SHA-256 values in the repo. This pack covers 3 of the',
-    '9 donors (tabletop decor, wall painting, dining chair) and the multi-swatch check; flipping isPlaceholder and',
-    'MULTI_SWATCH_LIVE_CHECKED is a follow-up change (docs/research/v070-spikes.md §1.5).',
+    '9 donors (tabletop decor, wall painting, dining chair) and the multi-swatch check. isPlaceholder and',
+    'MULTI_SWATCH_LIVE_CHECKED were flipped for v0.6.0 after a live Main Menu boot (docs/research/v070-spikes.md §1.5).',
     ''
   ].join('\n')
 }

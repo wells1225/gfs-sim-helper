@@ -207,7 +207,7 @@ describe('Picture mode, end to end', () => {
       refusal: { why: 'backup', reason: 'game-running' }
     })
 
-    const shipped = await makeWorld(shippedDonorFor)
+    const shipped = await makeWorld((archetype) => ({ ...shippedDonorFor(archetype), isPlaceholder: true }))
     const painting = await create(shipped, 'wall-painting')
     expect(painting.lastError).toBe(NOT_INSTALLABLE_YET['wall-painting'])
     const refused: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
@@ -315,7 +315,7 @@ describe('Colors (PR 3D-9), through the real handlers', () => {
     return await w.handlers['studio3d:create']({ previewId: preview.id })
   }
 
-  it('saves her colors in app data only, previews each one, and installs the original until the live check', async () => {
+  it('saves her colors in app data only, previews each one, and installs every color since v0.6.0', async () => {
     const w = await makeWorld()
     const project = await create(w, 'rug', { title: 'Sunny Rug', png: picture(64, 64, [200, 120, 60]) })
     const saved = await saveColors(w, project.id, [{ name: 'Sage', colorHex: '#A3B18A' }, { name: 'Sky', colorHex: '#9cc3e0' }])
@@ -338,7 +338,7 @@ describe('Colors (PR 3D-9), through the real handlers', () => {
     if (outcome.status !== 'done') throw new Error(JSON.stringify(outcome))
     const [file] = await filesUnder(join(w.simsFolder, 'Mods'))
     const decoded = decodePackage(new Uint8Array(await readFile(join(w.simsFolder, 'Mods', file!))))
-    expect(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.OBJD)).toHaveLength(1)
+    expect(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.OBJD)).toHaveLength(3)
     expect(await savesAndTray(w)).toEqual(['precious save data', 'precious tray data'])
   })
 
