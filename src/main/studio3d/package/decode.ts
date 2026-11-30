@@ -195,7 +195,8 @@ export const TYPE_IDS = {
   MATD: 0x01d0e75d,
   MTST: 0x02019972,
   DST: 0x00b2d882,
-  STBL: 0x220557da
+  STBL: 0x220557da,
+  LITE: 0x03b4c61d
 } as const
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1946,6 +1947,80 @@ const resolveModl = (rcol: DecodedRcol, entries: readonly DecodedDbpfEntry[]): R
   return { rcol, chunkIndex: holder.index, modl, lods }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// LITE lamp light (docs/research/v070-spikes.md §1.4 D): a one-chunk RCOL; the chunk is 'LITE', u32 version, u32 size
+// word (4 + 128 per light + 14 per occluder record), u8 light count, u8 record count, u16 (14 per record), then one
+// 128-byte block per light and one 56-byte block per record. Only version 8 (the live 1.128 game) is read.
+// ---------------------------------------------------------------------------------------------------------------
+
+const LITE_READ_VERSION = 8
+const LITE_LIGHT_SIZE = 128
+const LITE_RECORD_SIZE = 56
+
+export interface DecodedLiteLight {
+  type: number
+  position: [number, number, number]
+  color: [number, number, number]
+  intensity: number
+  falloff: [number, number, number]
+  mode: number
+  tint: [number, number, number, number]
+  shape: [number, number, number, number, number, number, number, number, number, number]
+  flags: number
+}
+
+export interface DecodedLite {
+  rcol: DecodedRcol
+  version: number
+  lights: DecodedLiteLight[]
+  recordCount: number
+}
+
+/** Decodes a LITE resource and checks its one chunk is keyed by `key`, the resource's own key. Throws on any mismatch. */
+export function decodeLite(bytes: Uint8Array, key: ResourceKey): DecodedLite {
+  const rcol = decodeRcol(bytes)
+  if (rcol.chunks.length !== 1 || rcol.publicChunks !== 1 || rcol.externalKeys.length !== 0) {
+    fail(`LITE: RCOL must hold exactly one public chunk and no external keys (has ${rcol.chunks.length} chunks)`)
+  }
+  if (rcol.singleChunkMatchesS4pi !== true) fail('LITE: the chunk does not start at 0x2C and run to the end of the resource')
+  const chunk = rcol.chunks[0] ?? fail('LITE: missing chunk')
+  if (!sameKey(chunk.key, key)) fail('LITE: chunk key does not match the resource key')
+  if (chunk.tag !== 'LITE') fail(`LITE: chunk tag is '${printable(chunk.tag)}', not 'LITE'`)
+  const r = new Reader(chunk.data, 'LITE')
+  r.take(4, 'tag')
+  const version = r.u32('version')
+  if (version !== LITE_READ_VERSION) fail(`LITE: version ${version} is not ${LITE_READ_VERSION}`)
+  const sizeWord = r.u32('size word')
+  const lightCount = r.u8('light count')
+  const recordCount = r.u8('record count')
+  const recordWord = r.u16('record size word')
+  if (sizeWord !== 4 + LITE_LIGHT_SIZE * lightCount + 14 * recordCount) {
+    fail(`LITE: size word ${sizeWord} does not match ${lightCount} lights and ${recordCount} records`)
+  }
+  if (recordWord !== 14 * recordCount) fail(`LITE: record size word ${recordWord} does not match ${recordCount} records`)
+  const expected = 16 + LITE_LIGHT_SIZE * lightCount + LITE_RECORD_SIZE * recordCount
+  if (chunk.data.byteLength !== expected) {
+    fail(`LITE: chunk is ${chunk.data.byteLength} bytes, not ${expected} for ${lightCount} lights and ${recordCount} records`)
+  }
+  const f = (n: number, what: string): number[] => Array.from({ length: n }, (_, i) => r.f32(`${what} ${i}`))
+  const lights = Array.from({ length: lightCount }, (_, i): DecodedLiteLight => {
+    const at = `light ${i}`
+    const type = r.u32(`${at} type`)
+    const position = f(3, `${at} position`) as DecodedLiteLight['position']
+    const color = f(3, `${at} color`) as DecodedLiteLight['color']
+    const intensity = r.f32(`${at} intensity`)
+    const falloff = f(3, `${at} falloff`) as DecodedLiteLight['falloff']
+    if (r.u32(`${at} reserved 44`) !== 0) fail(`LITE: ${at} reserved word at 44 is not 0`)
+    const mode = r.u32(`${at} mode`)
+    const tint = f(4, `${at} tint`) as DecodedLiteLight['tint']
+    const shape = f(10, `${at} shape`) as DecodedLiteLight['shape']
+    const flags = r.u32(`${at} flags`)
+    if (r.take(16, `${at} reserved 112`).some((b) => b !== 0)) fail(`LITE: ${at} reserved bytes 112..127 are not 0`)
+    return { type, position, color, intensity, falloff, mode, tint, shape, flags }
+  })
+  return { rcol, version, lights, recordCount }
+}
+
 export type DecodedResource =
   | { kind: 'OBJD'; value: DecodedObjd }
   | { kind: 'COBJ'; value: DecodedCobj }
@@ -1953,6 +2028,7 @@ export type DecodedResource =
   | { kind: 'DST'; value: DecodedDst }
   | { kind: 'MODL'; value: ResolvedModl }
   | { kind: 'MLOD'; value: { rcol: DecodedRcol; lod: ResolvedMlod } }
+  | { kind: 'LITE'; value: DecodedLite }
   | { kind: 'raw' }
   /** A known type that failed to decode; the entry's bytes are still kept. */
   | { kind: 'error'; type: string; message: string }
@@ -1985,6 +2061,8 @@ const decodeEntry = (entry: DecodedDbpfEntry, entries: readonly DecodedDbpfEntry
       const holder = rcol.chunks.find((c) => c.tag === 'MLOD') ?? fail('MLOD: resource has no MLOD chunk')
       return { kind: 'MLOD', value: { rcol, lod: resolveMlod(rcol, holder.index) } }
     }
+    case TYPE_IDS.LITE:
+      return { kind: 'LITE', value: decodeLite(entry.data, entry) }
     default:
       return { kind: 'raw' }
   }
