@@ -37,8 +37,7 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   if (!Number.isInteger(doc.pack) || doc.pack < 0 || doc.pack > 0xffffffff) {
     throw new SimDataError('pack must be a uint32')
   }
-  const schemas = layoutSchemas(doc)
-  validateTables(doc, schemas)
+  const schemas = validateSimDataDocument(doc)
 
   // Value strings for the trailing CHAR8 table: one copy per non-null cell (Maxis does not deduplicate them), in
   // table, row, layout-column order. The write pass below visits cells in the same order.
@@ -189,6 +188,13 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   return out
 }
 
+/** Checks a document the way the encoder needs it and returns its schema layouts; throws SimDataError otherwise. */
+export function validateSimDataDocument(doc: SimDataDocument): SchemaLayout[] {
+  const schemas = layoutSchemas(doc)
+  validateTables(doc, schemas)
+  return schemas
+}
+
 function layoutSchemas(doc: SimDataDocument): SchemaLayout[] {
   const seen = new Set<string>()
   return doc.schemas.map((schema, i) => {
@@ -203,7 +209,9 @@ function layoutSchemas(doc: SimDataDocument): SchemaLayout[] {
         throw new SimDataError(`schema "${schema.name}" has duplicate column "${column.name}"`)
       }
       columnNames.add(column.name.toLowerCase())
-      if (!isDataTypeCode(column.type)) throw new SimDataError(`column "${column.name}" has an invalid data type`)
+      if (!isDataTypeCode(column.type) || column.type === DataType.CHAR8) {
+        throw new SimDataError(`column "${column.name}" has an invalid data type (CHAR8 is only the string table)`)
+      }
       const flags = column.flags ?? 0
       if (!Number.isInteger(flags) || flags < 0 || flags > 0xffff) {
         throw new SimDataError(`column "${column.name}" flags must be a uint16`)
@@ -340,7 +348,8 @@ function checkValue(doc: SimDataDocument, type: DataTypeCode, value: SimDataValu
     case DataType.FLOAT3:
     case DataType.FLOAT4: {
       const n = type - DataType.FLOAT2 + 2
-      if (!Array.isArray(value) || value.length !== n || value.some((x) => typeof x !== 'number')) bad(`${n} numbers`)
+      if (!Array.isArray(value) || value.length !== n) return bad(`${n} numbers`)
+      for (let i = 0; i < n; i += 1) if (typeof value[i] !== 'number') bad(`${n} numbers`)
       return
     }
     case DataType.RESOURCEKEY: {

@@ -1,3 +1,4 @@
+import { validateSimDataDocument } from './encode.ts'
 import { fnv32Utf8 } from './hash.ts'
 import { layoutSchema, type SchemaLayout } from './layout.ts'
 import {
@@ -49,16 +50,23 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     const rel = view.getInt32(field, true)
     return rel === RELOFFSET_NULL ? null : field + rel
   }
+  // One decoded string per address, so many cells pointing at one long string cannot multiply memory.
+  const strings = new Map<number, string>()
   const cString = (at: number, end: number, what: string): string => {
+    const known = strings.get(at)
+    if (known !== undefined) return known
     need(at, 1, what)
     let stop = at
     while (stop < end && bytes[stop] !== 0) stop += 1
     if (stop >= end) fail(`${what} is not NUL-terminated`)
+    let text: string
     try {
-      return utf8.decode(bytes.subarray(at, stop))
+      text = utf8.decode(bytes.subarray(at, stop))
     } catch {
       return fail(`${what} is not valid UTF-8`)
     }
+    strings.set(at, text)
+    return text
   }
 
   need(0, 24, 'header')
@@ -83,6 +91,7 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
 
   // Schemas.
   const schemaIndexByPos = new Map<number, number>()
+  const columnRanges: [number, number][] = []
   const layouts: SchemaLayout[] = []
   for (let s = 0; s < numSchemas; s += 1) {
     const at = schemaPos! + s * SCHEMA_SIZE
@@ -97,6 +106,7 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     const numColumns = view.getUint32(at + 20, true)
     if (numColumns === 0 || columnPos === null) fail(`schema "${name}" has no columns`)
     need(columnPos!, numColumns * SCHEMA_COLUMN_SIZE, `schema "${name}" column array`)
+    columnRanges.push([columnPos!, columnPos! + numColumns * SCHEMA_COLUMN_SIZE])
     const columns: { name: string; type: DataTypeCode; flags: number; offset: number }[] = []
     let lastHash = -1
     for (let c = 0; c < numColumns; c += 1) {
@@ -124,6 +134,8 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     layouts.push(layout)
   }
 
+  assertDisjoint(columnRanges, 'schema column arrays', fail)
+
   // Table infos.
   const raw: RawTable[] = []
   let charTable: RawTable | null = null
@@ -139,6 +151,7 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     const rowPos = target(at + 20, 'table rows')
     const rowCount = view.getUint32(at + 24, true)
     if (!isDataTypeCode(dataType)) fail(`table ${t} has invalid data type ${dataType}`)
+    if (dataType === DataType.VARIANT && version < SIMDATA_VERSION_101) fail('VARIANT requires version 0x101')
     let schema: number | null = null
     if (dataType === DataType.OBJECT) {
       if (schemaAt === null || !schemaIndexByPos.has(schemaAt)) fail(`table ${t} does not point at a schema`)
@@ -162,6 +175,14 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
       raw.push(entry)
     }
   }
+
+  assertDisjoint(
+    [...raw, ...(charTable === null ? [] : [charTable])]
+      .filter((table) => table.rowCount > 0)
+      .map((table): [number, number] => [table.rowPos, table.rowPos + table.rowSize * table.rowCount]),
+    'table rows',
+    fail
+  )
 
   const resolveRow = (address: number, span: number, what: string): RowRef => {
     for (let t = 0; t < raw.length; t += 1) {
@@ -253,7 +274,13 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
         const row: Record<string, SimDataValue> = {}
         const base = table.rowPos + r * table.rowSize
         for (const column of layout.columns) {
-          row[column.name] = readValue(base + column.offset, column.type, `table ${t} row ${r} "${column.name}"`)
+          // defineProperty, so a column named "__proto__" stays an own property.
+          Object.defineProperty(row, column.name, {
+            value: readValue(base + column.offset, column.type, `table ${t} row ${r} "${column.name}"`),
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
         }
         return row
       })
@@ -265,7 +292,7 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     return { kind: 'raw', name: table.name, type: table.dataType, rows }
   })
 
-  return {
+  const doc: SimDataDocument = {
     pack,
     schemas: layouts.map((layout) => ({
       name: layout.name,
@@ -273,4 +300,18 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     })),
     tables
   }
+  try {
+    validateSimDataDocument(doc)
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err))
+  }
+  return doc
 }
+
+function assertDisjoint(ranges: [number, number][], what: string, fail: (message: string) => never): void {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0])
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i]![0] < sorted[i - 1]![1]) fail(`${what} overlap`)
+  }
+}
+

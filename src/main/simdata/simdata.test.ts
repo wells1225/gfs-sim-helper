@@ -166,7 +166,10 @@ describe('SimData hashing and resource keys', () => {
       objective: 0x0069453e,
       recipe: 0x0097f8c8,
       snippet: 0x00f216e1,
-      holiday_tradition: 0x00cd24b9
+      holiday_tradition: 0x00cd24b9,
+      situation_job: 0x000785c3,
+      venue: 0x00bbd738,
+      club_seed: 0x0059b418
     }
     expect([...SIMDATA_TUNING_TYPES].sort()).toEqual(Object.keys(measured).sort())
     for (const type of SIMDATA_TUNING_TYPES) {
@@ -174,8 +177,7 @@ describe('SimData hashing and resource keys', () => {
       expect(fnv24(type.toUpperCase())).toBe(measured[type])
     }
     // Types outside the v0.7.0 list still hash the same way.
-    expect(fnv24('situation_job')).toBe(0x000785c3)
-    expect(fnv24('venue')).toBe(0x00bbd738)
+    expect(fnv24('action')).toBe(0x00772e2b)
   })
 
   it('keeps the tuning instance and refuses unknown types or bad instances', () => {
@@ -308,7 +310,8 @@ describe('encodeSimData', () => {
       ['bad pack', (d) => (d.pack = -1)],
       ['duplicate table name', (d) => d.tables.push({ ...(d.tables[0] as object), name: 'DEMO' } as never)],
       ['raw OBJECT table', (d) => d.tables.push({ kind: 'raw', name: null, type: DataType.OBJECT, rows: [] })],
-      ['raw CHAR8 table', (d) => d.tables.push({ kind: 'raw', name: null, type: DataType.CHAR8, rows: [] })]
+      ['raw CHAR8 table', (d) => d.tables.push({ kind: 'raw', name: null, type: DataType.CHAR8, rows: [] })],
+      ['CHAR8 column in an unused schema', (d) => d.schemas.push({ name: 'Unused', columns: [{ name: 'c', type: DataType.CHAR8 }] })]
     ]
     for (const [label, mutate] of cases) {
       const doc = demoDocument()
@@ -333,6 +336,7 @@ describe('encodeSimData', () => {
     expect(() => encodeSimData(mutateEvery((r) => (r['u64'] = -1n)))).toThrow(SimDataError)
     expect(() => encodeSimData(mutateEvery((r) => (r['i64'] = 1n << 63n)))).toThrow(SimDataError)
     expect(() => encodeSimData(mutateEvery((r) => (r['b'] = 1)))).toThrow(SimDataError)
+    expect(() => encodeSimData(mutateEvery((r) => (r['f3'] = new Array(3))))).toThrow(SimDataError)
   })
 })
 
@@ -361,6 +365,67 @@ describe('decodeSimData', () => {
     expect(decodeSimData(encodeSimData(empty))).toEqual(empty)
     const rawOnly: SimDataDocument = { pack: 0, schemas: [], tables: [{ kind: 'raw', name: 'ids', type: DataType.UINT32, rows: [1, 2, 3] }] }
     expect(decodeSimData(encodeSimData(rawOnly))).toEqual(rawOnly)
+  })
+
+  it('round-trips backward pointers, raw reference and string tables, empty tables and column flags', () => {
+    const doc: SimDataDocument = {
+      pack: 0,
+      schemas: [
+        { name: 'Leaf', columns: [{ name: 'n', type: DataType.UINT16, flags: 3 }] },
+        {
+          name: 'Root',
+          columns: [
+            { name: 'leaf', type: DataType.OBJECT },
+            { name: 'names', type: DataType.VECTOR },
+            { name: 'pairs', type: DataType.VECTOR },
+            { name: 'pick', type: DataType.VECTOR }
+          ]
+        }
+      ],
+      tables: [
+        { kind: 'object', name: null, schema: 0, rows: [{ n: 7 }, { n: 8 }] },
+        { kind: 'raw', name: null, type: DataType.STRING8, rows: ['a', null, 'a'] },
+        { kind: 'raw', name: null, type: DataType.HASHEDSTRING8, rows: [{ text: 'h', hash: 5 }, { text: null, hash: 0x811c9dc5 }] },
+        { kind: 'raw', name: null, type: DataType.VARIANT, rows: [{ ref: { table: 0, row: 1 }, typeHash: 9 }, { ref: null, typeHash: 0 }] },
+        { kind: 'raw', name: null, type: DataType.UINT32, rows: [] },
+        {
+          kind: 'object',
+          name: 'root',
+          schema: 1,
+          rows: [
+            {
+              leaf: { table: 0, row: 1 },
+              names: { ref: { table: 1, row: 0 }, count: 3 },
+              pairs: { ref: { table: 2, row: 0 }, count: 2 },
+              pick: { ref: { table: 3, row: 0 }, count: 2 }
+            }
+          ]
+        }
+      ]
+    }
+    const bytes = encodeSimData(doc)
+    expect(decodeSimData(bytes)).toEqual(doc)
+    expect(encodeSimData(decodeSimData(bytes))).toEqual(bytes)
+  })
+
+  it('keeps a column named __proto__ as an own property', () => {
+    const doc: SimDataDocument = {
+      pack: 0,
+      schemas: [{ name: 'P', columns: [{ name: '__proto__', type: DataType.RESOURCEKEY }] }],
+      tables: [{ kind: 'object', name: 'p', schema: 0, rows: [JSON.parse('{"__proto__": 0}')] }]
+    }
+    ;(doc.tables[0]!.rows[0] as Record<string, unknown>)['__proto__'] = undefined
+    Object.defineProperty(doc.tables[0]!.rows[0], '__proto__', {
+      value: { type: 1, group: 2, instance: 3n },
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+    const decoded = decodeSimData(encodeSimData(doc))
+    const row = decoded.tables[0]!.rows[0] as Record<string, unknown>
+    expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
+    expect(Object.hasOwn(row, '__proto__')).toBe(true)
+    expect(encodeSimData(decoded)).toEqual(encodeSimData(doc))
   })
 
   describe('malformed input', () => {
@@ -461,6 +526,79 @@ describe('decodeSimData', () => {
       const s = layoutSchema('EveryType', everyTypeDocument().schemas[0]!.columns).columns.find((c) => c.name === 's')!
       view(bytes).setInt32(rowPos + s.offset, 0, true)
       expect(() => decodeSimData(bytes)).toThrow(/outside the CHAR8 table/)
+    })
+
+    it('refuses overlapping table rows (amplification) and shared column arrays', () => {
+      const doc: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [
+          { kind: 'raw', name: null, type: DataType.UINT8, rows: [1, 2, 3, 4] },
+          { kind: 'raw', name: null, type: DataType.UINT8, rows: [5, 6, 7, 8] }
+        ]
+      }
+      const bytes = encodeSimData(doc)
+      const v = view(bytes)
+      const first = 32 + 20 + v.getInt32(32 + 20, true)
+      v.setInt32(32 + 28 + 20, first - (32 + 28 + 20), true)
+      expect(() => decodeSimData(bytes)).toThrow(/overlap/)
+
+      const two: SimDataDocument = {
+        pack: 0,
+        schemas: [
+          { name: 'A', columns: [{ name: 'x', type: DataType.UINT32 }] },
+          { name: 'B', columns: [{ name: 'x', type: DataType.UINT32 }] }
+        ],
+        tables: []
+      }
+      const b2 = encodeSimData(two)
+      const v2 = view(b2)
+      const schemaPos = 16 + v2.getInt32(16, true)
+      const firstColumns = schemaPos + 16 + v2.getInt32(schemaPos + 16, true)
+      v2.setInt32(schemaPos + 24 + 16, firstColumns - (schemaPos + 24 + 16), true)
+      // B now shares A's column array; B's stored hash still matches because names and types are equal.
+      expect(() => decodeSimData(b2)).toThrow(/overlap/)
+    })
+
+    it('refuses names and documents the encoder would refuse', () => {
+      const dup: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [
+          { kind: 'raw', name: 'same', type: DataType.UINT8, rows: [1] },
+          { kind: 'raw', name: 'other', type: DataType.UINT8, rows: [2] }
+        ]
+      }
+      const bytes = encodeSimData(dup)
+      const v = view(bytes)
+      const nameOf = (t: number): number => 32 + t * 28 + v.getInt32(32 + t * 28, true)
+      v.setInt32(32 + 28, nameOf(0) - (32 + 28), true)
+      v.setUint32(32 + 28 + 4, fnv32Utf8('same'), true)
+      expect(() => decodeSimData(bytes)).toThrow(/duplicate table name/)
+
+      const char8: SimDataDocument = {
+        pack: 0,
+        schemas: [{ name: 'C', columns: [{ name: 'c', type: DataType.UINT8 }] }],
+        tables: []
+      }
+      const b2 = encodeSimData(char8)
+      const v2 = view(b2)
+      const schemaPos = 16 + v2.getInt32(16, true)
+      const col = schemaPos + 16 + v2.getInt32(schemaPos + 16, true)
+      v2.setUint16(col + 8, DataType.CHAR8, true)
+      v2.setUint32(schemaPos + 8, layoutSchema('C', [{ name: 'c', type: DataType.CHAR8 }]).hash, true)
+      expect(() => decodeSimData(b2)).toThrow(/CHAR8/)
+    })
+
+    it('refuses a raw VARIANT table in a v0x100 resource', () => {
+      const doc: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [{ kind: 'raw', name: null, type: DataType.VARIANT, rows: [{ ref: null, typeHash: 0 }] }]
+      }
+      const bytes = encodeSimData(doc)
+      view(bytes).setUint32(4, 0x100, true)
+      expect(() => decodeSimData(bytes)).toThrow(/VARIANT requires/)
     })
 
     it('refuses VARIANT columns in a v0x100 resource', () => {
