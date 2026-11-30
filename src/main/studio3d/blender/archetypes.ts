@@ -71,32 +71,45 @@ export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArche
     slots: [],
     doesNotFitMessage: "This doesn't fit as a floor plant. Try Tabletop Decor or Lamp instead."
   },
+  // The four below follow the base-game donors measured on game 1.128.90.1030 (ClientFullBuild0.package, numbers
+  // only): x and z come from each donor's MODL bounds, y gets stated headroom over the donor's height so the 1 cm
+  // contact tolerance and small trims still fit. The donor templates in package/templates/ use the same envelopes.
   'side-table': {
     archetype: 'side-table',
     label: 'Side Table',
     category: 'decor',
-    envelope: { min: [-0.5, 0.0, -0.5], max: [0.5, 0.9, 0.5] },
+    // Donor tableEndQA1x1_01_country01: x ±0.423, y 0..0.741 (its top is its highest point), z -0.36..0.333.
+    envelope: { min: [-0.423, 0.0, -0.36], max: [0.423, 0.77, 0.333] },
     minDimensions: [0.2, 0.3, 0.2],
     groundTolerance: 0.015,
     horizontalAlign: 'center',
     contactPlane: {
       label: 'table top',
-      targetHeight: 0.65,
-      bandMin: 0.45,
+      targetHeight: 0.741,
+      bandMin: 0.55,
       bandMax: 0.85,
       minFlatArea: 0.06,
       maxCorrectionRatio: 0.1,
       tolerance: 0.01
     },
-    keepOutBoxes: [],
-    slots: [{ id: 'top-center', position: [0.0, 0.65, 0.0], tolerance: 0.015 }],
+    // Ours, not measured: room for a Sim's knees at the front under the top. A closed cabinet front fails it.
+    keepOutBoxes: [
+      {
+        id: 'knee-room',
+        label: 'knee room under the table top',
+        min: [-0.2, 0.15, 0.12],
+        max: [0.2, 0.6, 0.3]
+      }
+    ],
+    slots: [{ id: 'top-center', position: [0.0, 0.741, 0.0], tolerance: 0.015 }],
     doesNotFitMessage: "This doesn't fit as a side table. Try Tabletop Decor or Floor Plant instead."
   },
   lamp: {
     archetype: 'lamp',
     label: 'Lamp',
     category: 'decor',
-    envelope: { min: [-0.3, 0.0, -0.3], max: [0.3, 0.85, 0.3] },
+    // Donor lightTableQA_01_set1: x and z ±0.207, y 0..0.675. The donor's light sits near its top.
+    envelope: { min: [-0.207, 0.0, -0.207], max: [0.207, 0.72, 0.207] },
     minDimensions: [0.05, 0.1, 0.05],
     groundTolerance: 0.015,
     horizontalAlign: 'center',
@@ -109,15 +122,16 @@ export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArche
     archetype: 'dining-chair',
     label: 'Dining Chair',
     category: 'seating',
-    envelope: { min: [-0.45, 0.0, -0.45], max: [0.45, 1.15, 0.45] },
+    // Donor sitDiningQA_01_country01: x -0.369..0.374, y 0..1.088, z -0.35..0.386, seat at 0.481.
+    envelope: { min: [-0.369, 0.0, -0.35], max: [0.374, 1.12, 0.386] },
     minDimensions: [0.3, 0.55, 0.3],
     groundTolerance: 0.015,
     horizontalAlign: 'center',
     contactPlane: {
       label: 'seat',
-      targetHeight: 0.45,
-      bandMin: 0.3,
-      bandMax: 0.6,
+      targetHeight: 0.481,
+      bandMin: 0.33,
+      bandMax: 0.63,
       minFlatArea: 0.06,
       maxCorrectionRatio: 0.1,
       tolerance: 0.01
@@ -126,7 +140,7 @@ export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArche
       {
         id: 'sitting-volume',
         label: 'sitting area above the seat',
-        min: [-0.16, 0.5, -0.06],
+        min: [-0.16, 0.531, -0.06],
         max: [0.16, 0.95, 0.22]
       }
     ],
@@ -137,15 +151,16 @@ export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArche
     archetype: 'armchair',
     label: 'Armchair',
     category: 'seating',
-    envelope: { min: [-0.6, 0.0, -0.6], max: [0.6, 1.25, 0.6] },
+    // Donor sitLivingQA_01_country01: x -0.444..0.443, y 0..1.083, z -0.452..0.347, seat at 0.425.
+    envelope: { min: [-0.444, 0.0, -0.452], max: [0.443, 1.12, 0.347] },
     minDimensions: [0.45, 0.55, 0.45],
     groundTolerance: 0.015,
     horizontalAlign: 'center',
     contactPlane: {
       label: 'seat',
-      targetHeight: 0.45,
-      bandMin: 0.3,
-      bandMax: 0.6,
+      targetHeight: 0.425,
+      bandMin: 0.28,
+      bandMax: 0.58,
       minFlatArea: 0.09,
       maxCorrectionRatio: 0.1,
       tolerance: 0.01
@@ -154,7 +169,7 @@ export const BLENDER_ARCHETYPES: Readonly<Record<Studio3dArchetype, BlenderArche
       {
         id: 'sitting-volume',
         label: 'sitting area above the seat',
-        min: [-0.18, 0.5, -0.06],
+        min: [-0.18, 0.475, -0.06],
         max: [0.18, 0.95, 0.26]
       }
     ],

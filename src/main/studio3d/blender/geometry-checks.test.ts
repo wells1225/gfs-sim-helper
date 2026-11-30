@@ -81,14 +81,16 @@ function mergeParts(parts: readonly Omit<MeshLodInput, 'lod'>[]): MeshLodInput {
 }
 
 function buildValidDiningChair(): MeshLodInput {
-  // Seat pan top at y = 0.45, 4 legs down to y = 0, backrest behind z = -0.14 (clears sitting keep-out z in [-0.06, 0.22]).
+  // Seat pan top at the measured seat height, 4 legs down to y = 0, backrest behind z = -0.16 (clears the sitting
+  // keep-out z in [-0.06, 0.22]).
+  const seat = BLENDER_ARCHETYPES['dining-chair'].contactPlane!.targetHeight
   return mergeParts([
-    makeBox([-0.22, 0.4, -0.22], [0.22, 0.45, 0.22]),
-    makeBox([-0.22, 0.45, -0.22], [0.22, 0.92, -0.16]),
-    makeBox([-0.21, 0.0, -0.21], [-0.16, 0.4, -0.16]),
-    makeBox([0.16, 0.0, -0.21], [0.21, 0.4, -0.16]),
-    makeBox([-0.21, 0.0, 0.16], [-0.16, 0.4, 0.21]),
-    makeBox([0.16, 0.0, 0.16], [0.21, 0.4, 0.21])
+    makeBox([-0.22, seat - 0.05, -0.22], [0.22, seat, 0.22]),
+    makeBox([-0.22, seat, -0.22], [0.22, 0.92, -0.16]),
+    makeBox([-0.21, 0.0, -0.21], [-0.16, seat - 0.05, -0.16]),
+    makeBox([0.16, 0.0, -0.21], [0.21, seat - 0.05, -0.16]),
+    makeBox([-0.21, 0.0, 0.16], [-0.16, seat - 0.05, 0.21]),
+    makeBox([0.16, 0.0, 0.16], [0.21, seat - 0.05, 0.21])
   ])
 }
 
@@ -161,11 +163,11 @@ describe('independent TS geometry checks', () => {
     const chair = buildValidDiningChair()
     const measured = measureContactPlaneHeight(chair, spec.contactPlane!)
     expect(measured).not.toBeNull()
-    expect(measured!.height).toBeCloseTo(0.45, 3)
+    expect(measured!.height).toBeCloseTo(0.481, 3)
     expect(checkContactPlane(chair, spec.contactPlane!)).toBeNull()
     expect(checkKeepOutBoxes(chair, spec.keepOutBoxes)).toBeNull()
 
-    // Raise seat by 7 cm -> fails tolerance check.
+    // Raise seat by 4 cm -> fails tolerance check.
     const highSeatChair = mergeParts([
       makeBox([-0.22, 0.47, -0.22], [0.22, 0.52, 0.22]),
       makeBox([-0.22, 0.52, -0.22], [0.22, 0.95, -0.16])
@@ -175,7 +177,7 @@ describe('independent TS geometry checks', () => {
     // Put a solid post directly in the sitting area above the seat -> keep-out catches it!
     const blockedChair = mergeParts([
       chair,
-      makeBox([-0.05, 0.45, 0.0], [0.05, 0.85, 0.1])
+      makeBox([-0.05, 0.481, 0.0], [0.05, 0.85, 0.1])
     ])
     expect(checkKeepOutBoxes(blockedChair, spec.keepOutBoxes)?.reason).toBe('keep-out-intrusion')
   })
@@ -203,11 +205,11 @@ describe('independent TS geometry checks', () => {
 
   it('verifies surface slot coverage on side tables and rejects hollow centers', () => {
     const spec = BLENDER_ARCHETYPES['side-table']
-    const solidTop = mergeParts([makeBox([-0.3, 0.6, -0.3], [0.3, 0.65, 0.3])])
+    const solidTop = mergeParts([makeBox([-0.3, 0.7, -0.3], [0.3, 0.741, 0.3])])
     expect(checkSurfaceSlots(solidTop, spec.slots)).toBeNull()
 
-    // Only a rim around x in [0.15, 0.3], missing center slot (0, 0.65, 0).
-    const hollow = mergeParts([makeBox([0.15, 0.6, -0.3], [0.3, 0.65, 0.3])])
+    // Only a rim around x in [0.15, 0.3], missing center slot (0, 0.741, 0).
+    const hollow = mergeParts([makeBox([0.15, 0.7, -0.3], [0.3, 0.741, 0.3])])
     expect(checkSurfaceSlots(hollow, spec.slots)?.reason).toBe('slot-unsupported')
   })
 
