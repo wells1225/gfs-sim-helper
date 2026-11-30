@@ -861,6 +861,16 @@ describe('admitThemePack: review round 1 boundaries', () => {
     expect(codes).toEqual(expect.arrayContaining(['owner-type', 'stbl-missing']))
   })
 
+  it('leaves an STBL with another owner out of the locale and seed checks', () => {
+    const extra = { ...stblEntry(PACK), owner: 'lamp' }
+    const nameSeed = seedFor(PACK, 'lamp', 'table')
+    expectOnly(addResources(golden(), { ...extra, nameSeed, instance: stblInstanceId(nameSeed, 0x00) }), 'owner-type')
+  })
+
+  it('gives a lone STBL with an unreadable seed name-seed only', () => {
+    expectOnly(patchResource(golden(), stbl, { nameSeed: 42 }), 'name-seed')
+  })
+
   it('denies prototype names as tuning types and owners, and allows them as plain slugs', () => {
     for (const tuningType of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
       expectDenied(patchTuning(golden(), 'cozy', { tuningType }), 'tuning-type')
