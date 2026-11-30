@@ -98,13 +98,28 @@ describe('parseOutlineResponse', () => {
     expect(codesOf({ objects: [{ ...OBJECTS[0], tuningId: 'cozy' }] })).toEqual(['tuning-link'])
   })
 
-  it('refuses an object tuning while no object SimData schema can be encoded', () => {
-    expect(isBuildableTuning('object', 'GameObject')).toBe(false)
-    const codes = codesOf({
-      objects: [{ ...OBJECTS[0], tuningId: 'chair-tuning' }],
-      tunings: [{ id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair', summary: 'The chair.' }]
+  it('takes an object linked to its own object tuning, now that object SimData can be built', () => {
+    expect(isBuildableTuning('object', 'GameObject')).toBe(true)
+    const chairTuning = { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair', summary: 'The chair.' }
+    const read = outline({ objects: [{ ...OBJECTS[0], tuningId: 'chair-tuning' }, OBJECTS[1]], tunings: [...TUNINGS, chairTuning] })
+    expect(read.objects[0]!.tuningId).toBe('chair-tuning')
+    expect(read.objects[1]!.tuningId).toBeUndefined()
+    expect(manifestOf(PACK, read).objects[0]).toEqual({
+      id: 'plaid-chair',
+      template: 'armchair',
+      category: 'seating',
+      isLamp: false,
+      swatches: 3,
+      tuningId: 'chair-tuning'
     })
-    expect(codes).toContain('tuning-unbuildable')
+  })
+
+  it('still refuses a tuning whose required SimData cannot be encoded', () => {
+    expect(isBuildableTuning('mood', 'Mood')).toBe(false)
+    const codes = codesOf({
+      tunings: [...TUNINGS, { id: 'snug-mood', tuningType: 'mood', tuningClass: 'Mood', name: 'cozy_cabin:mood_snug', summary: 'Snug.' }]
+    })
+    expect(codes).toEqual(['tuning-unbuildable'])
   })
 
   it('refuses more than 24 objects or 50 tunings, without walking them', () => {
@@ -195,13 +210,15 @@ describe('parseOutlineResponse', () => {
 })
 
 describe('outline prompts', () => {
-  it('lists only tuning types and classes that can be built, and never object tunings for now', () => {
+  it('lists only tuning types and classes that can be built, object classes and the tuningId link included', () => {
     const system = buildOutlineSystemPrompt()
     expect(system).toMatch(/- trait: c= one of Trait/)
     expect(system).toMatch(/- interaction: any game class/)
-    expect(system).not.toMatch(/- object: /)
+    expect(system).toMatch(/- object: c= one of GameObject\b/)
+    expect(system).not.toMatch(/- mood: /)
     expect(system).not.toMatch(/- developmental_milestone/)
-    expect(system).toMatch(/Never set "tuningId"/)
+    expect(system).toMatch(/An object may name its own object tuning in "tuningId"/)
+    expect(system).not.toMatch(/Never set "tuningId"/)
     expect(system).toMatch(/armchair/)
   })
 

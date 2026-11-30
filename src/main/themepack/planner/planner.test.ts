@@ -10,7 +10,7 @@ import { compileThemePackTunings } from '../tuning/compile.ts'
 import { makeThemePackTuningSeed, themePackTuningInstance } from '../tuning/ids.ts'
 import { THEMEPACK_PACK_CAP_CENTS, THEMEPACK_PLANNER_MODEL, createThemePackPlanner, newThemePackId, type ThemePackPlannerDeps } from './planner.ts'
 import { buildOutlineSystemPrompt, buildTuningSystemPrompt, scriptFileOf } from './prompts.ts'
-import { PACK, TUNING_XML, outlineJson, scriptJson } from './test-fixtures.ts'
+import { OBJECTS, PACK, TUNINGS, TUNING_XML, outlineJson, scriptJson } from './test-fixtures.ts'
 import type { ThemePackPlanResult } from './types.ts'
 
 /** Lets one test make the next compile fail; every other compile runs the real TP-3 compiler. */
@@ -190,6 +190,28 @@ describe('plan: happy path', () => {
     expect(plan.manifest.script).toEqual({ file: scriptFileOf(PACK) })
     expect(plan.spentCents).toBe(5 * USAGE_CENTS)
     expect((await ledger()).projects[PACK]).toBe(5 * USAGE_CENTS)
+  })
+})
+
+describe('plan: an object with its own object tuning', () => {
+  it('plans the tuningId link and compiles the GameObject tuning with its SimData', async () => {
+    const chair = { id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair', summary: 'The plaid chair.' }
+    const chairXml = '<I c="GameObject" i="object" m="objects.game_object" n="cozy_cabin:object_chair" s="0"/>'
+    const plan = planned(
+      await planner((kind, message, name) => {
+        if (kind === 'outline') {
+          return text(outlineJson({ objects: [{ ...OBJECTS[0], tuningId: 'chair-tuning' }, OBJECTS[1]], tunings: [...TUNINGS, chair] }))
+        }
+        if (kind === 'tuning' && name === 'cozy_cabin:object_chair') return text(chairXml)
+        return wellBehaved(kind, message, name)
+      }).plan({ packId: PACK, idea: IDEA })
+    )
+    expect(plan.manifest.objects[0]).toMatchObject({ id: 'plaid-chair', tuningId: 'chair-tuning' })
+    expect(plan.manifest.tunings[3]).toEqual({ id: 'chair-tuning', tuningType: 'object', tuningClass: 'GameObject', name: 'cozy_cabin:object_chair' })
+    expect(plan.warnings.map((w) => w.tuningId)).not.toContain('chair-tuning')
+    const compiled = compileThemePackTunings({ packId: PACK, tunings: plan.tunings })
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.errors))
+    expect(compiled.resources.length).toBeGreaterThan(plan.tunings.length)
   })
 })
 
