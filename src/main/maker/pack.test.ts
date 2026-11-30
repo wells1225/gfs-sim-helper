@@ -11,6 +11,7 @@ import { readDbpfIndex, readDbpfSummary } from '../inventory/dbpf.ts'
 import { buildInventory } from '../inventory/index.ts'
 import { listScriptEntries } from '../inventory/scripts.ts'
 import { runRules } from '../rules/index.ts'
+import { fnv32Utf8 } from '../simdata/index.ts'
 import {
   encodeStbl,
   fnv32,
@@ -635,5 +636,91 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
     const buffXml = decoder.decode(injected.bytes.subarray(buffOff, buffOff + buffLen))
     expect(buffInst).toBe(expectedBuff)
     expect(buffXml).toContain(`s="${expectedBuff.toString(10)}"`)
+  })
+})
+
+function indexEntries(bytes: Uint8Array): { type: number; group: number; instance: bigint; data: Uint8Array }[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = view.getUint32(36, true)
+  let pos = Number(view.getBigUint64(64, true)) + 4
+  const out: { type: number; group: number; instance: bigint; data: Uint8Array }[] = []
+  for (let i = 0; i < count; i += 1) {
+    const offset = view.getUint32(pos + 16, true)
+    const stored = bytes.subarray(offset, offset + (view.getUint32(pos + 20, true) & 0x7fffffff))
+    out.push({
+      type: view.getUint32(pos, true),
+      group: view.getUint32(pos + 4, true),
+      instance: (BigInt(view.getUint32(pos + 8, true)) << 32n) | BigInt(view.getUint32(pos + 12, true)),
+      data: view.getUint16(pos + 28, true) === 0x5a42 ? inflateSync(stored) : stored
+    })
+    pos += 32
+  }
+  return out
+}
+
+describe('32-bit tuning instance IDs (docs/research/v070-spikes.md §2.2)', () => {
+  it('knows the S4TK type IDs for relbit, pie_menu_category, mood and objective', () => {
+    expect(TUNING_TYPE_IDS.relbit).toBe(0x0904df10)
+    expect(TUNING_TYPE_IDS.pie_menu_category).toBe(0x03e9d964)
+    expect(TUNING_TYPE_IDS.mood).toBe(0xba7b60b8)
+    expect(TUNING_TYPE_IDS.objective).toBe(0x0069453e)
+  })
+
+  it.each([
+    ['trait', 'Trait'],
+    ['reward', 'Reward'],
+    ['aspiration', 'Aspiration'],
+    ['relbit', 'RelationshipBit'],
+    ['trait', 'Preference'],
+    ['snippet', 'ZoneDirectorEventListener']
+  ])('derives a 32-bit high-bit ID for i="%s" c="%s" and refuses a 64-bit one', (type, cls) => {
+    const name = `SimsHelper_${cls}Width`
+    const derived = packTuningPackage({ tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" />` }] })
+    expect(derived.ok).toBe(true)
+    if (!derived.ok) return
+    const tuning = indexEntries(derived.bytes).find((e) => e.type === TUNING_TYPE_IDS[type])!
+    expect(tuning.instance).toBe(BigInt(fnv32HighBit(name)))
+    expect(tuning.instance).toBeLessThanOrEqual(0xffffffffn)
+
+    const wide = packTuningPackage({
+      tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" />`, instance: fnv64HighBit(name) }]
+    })
+    expect(wide.ok).toBe(false)
+    const lowBit = packTuningPackage({ tuningFiles: [{ path: 'w.xml', xml: `<I c="${cls}" i="${type}" n="${name}" s="12345" />` }] })
+    expect(lowBit.ok).toBe(false)
+  })
+
+  it('keeps 64-bit high-bit IDs for other types', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'l.xml', xml: '<I c="Loot" i="action" n="SimsHelper_WideLoot" />' }] })
+    expect(packed.ok).toBe(true)
+    if (packed.ok) expect(indexEntries(packed.bytes)[0]!.instance).toBe(fnv64HighBit('SimsHelper_WideLoot'))
+  })
+
+  it('refuses DevelopmentalMilestone, which needs 31-bit IDs', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'm.xml', xml: '<I c="DevelopmentalMilestone" i="snippet" n="SimsHelper_Milestone" />' }] })
+    expect(packed.ok).toBe(false)
+    if (!packed.ok) expect(packed.detail).toMatch(/31-bit/)
+  })
+})
+
+describe('ASCII tuning names (audit §A #6)', () => {
+  it.each(['SimsHelper_Café', 'SimsHelper_İstanbul', 'SimsHelper_😀', 'SimsHelper_tab\there'])('refuses n="%s"', (name) => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'u.xml', xml: `<I c="Buff" i="buff" n="${name}" />` }] })
+    expect(packed.ok).toBe(false)
+    if (!packed.ok) {
+      expect(packed.why).toBe('pack-error')
+      expect(packed.detail).toMatch(/ASCII/)
+    }
+  })
+
+  it('refuses a non-ASCII n even when the instance is given explicitly', () => {
+    const packed = packTuningPackage({
+      tuningFiles: [{ path: 'u.xml', xml: '<I c="Buff" i="buff" n="SimsHelper_Naïve" />', instance: fnv64HighBit('x') }]
+    })
+    expect(packed.ok).toBe(false)
+  })
+
+  it('agrees with the SimData UTF-8 hash on every accepted name', () => {
+    expect(fnv32('SimsHelper_CozyBuff')).toBe(fnv32Utf8('SimsHelper_CozyBuff'))
   })
 })

@@ -68,9 +68,50 @@ export const TUNING_TYPE_IDS: Readonly<Record<string, number>> = {
   holiday_tradition: 0x3fcd2486,
   venue: 0xe6bbd7de,
   zone_modifier: 0x3c1d8799,
+  relbit: 0x0904df10,
+  pie_menu_category: 0x03e9d964,
+  mood: 0xba7b60b8,
+  objective: 0x0069453e,
   module: 0x03b33ddf,
   tuning: 0x03b33ddf
 }
+
+/**
+ * Tuning types whose instance IDs must fit in 32 bits (docs/research/v070-spikes.md §2.2). `trait`, `reward`,
+ * `aspiration` and `relbit` are whole types here; S4TK lists the same rule by class, so classes are checked too.
+ */
+const TUNING_TYPES_32BIT: ReadonlySet<number> = new Set([
+  TUNING_TYPE_IDS.trait!,
+  TUNING_TYPE_IDS.reward!,
+  TUNING_TYPE_IDS.aspiration!,
+  TUNING_TYPE_IDS.relbit!
+])
+
+/** S4TK `BIT_RESTRICTIONS` 32-bit classes (`c=`), sims4toolkit/validation @ eb477092 `constants.ts`. */
+const TUNING_CLASSES_32BIT: ReadonlySet<string> = new Set([
+  'Preference',
+  'Reward',
+  'HouseholdReward',
+  'SimReward',
+  'RelationshipBit',
+  'SocialContextBit',
+  'Aspiration',
+  'AspirationAssignment',
+  'AspirationBasic',
+  'AspirationCareer',
+  'AspirationGig',
+  'AspirationFamilialTrigger',
+  'AspirationNotification',
+  'AspirationOrganizationTask',
+  'AspirationSimInfoPanel',
+  'AspirationWhimSet',
+  'ObjectivelessWhimSet',
+  'TimedAspiration',
+  'ZoneDirectorEventListener'
+])
+
+/** S4TK's 31-bit class. A 31-bit ID cannot carry the custom-content high bit, so these are refused. */
+const TUNING_CLASSES_31BIT: ReadonlySet<string> = new Set(['DevelopmentalMilestone'])
 
 export interface StblEntry {
   key: number
@@ -412,6 +453,7 @@ interface ParsedTuningRoot {
   i?: string
   n?: string
   s?: string
+  c?: string
 }
 
 const XML_WS = /^[ \t\r\n]*/
@@ -482,6 +524,7 @@ function parseTuningRoot(xml: string): ParsedTuningRoot | null {
     if (attr === 'i') parsed.i = value
     else if (attr === 'n') parsed.n = value
     else if (attr === 's') parsed.s = value
+    else if (attr === 'c') parsed.c = value
     i = valEnd + 1
   }
 }
@@ -503,12 +546,21 @@ function parseUnsigned64(raw: string): bigint | null {
   }
 }
 
-function isValidCustomInstance(instance: bigint, typeId: number): boolean {
+function needs32BitInstance(typeId: number, root: ParsedTuningRoot): boolean {
+  return TUNING_TYPES_32BIT.has(typeId) || (root.c !== undefined && TUNING_CLASSES_32BIT.has(root.c.trim()))
+}
+
+function isValidCustomInstance(instance: bigint, is32Bit: boolean): boolean {
   if (!isUint64(instance)) return false
-  if (typeId === TUNING_TYPE_IDS.trait) {
+  if (is32Bit) {
     return instance <= UINT32_MASK && (instance & UINT32_HIGH_BIT) !== 0n
   }
   return instance >= UINT64_HIGH_BIT
+}
+
+/** True for non-empty printable ASCII (0x20..0x7E), where UTF-16 and UTF-8 FNV hashes agree. */
+function isPrintableAscii(text: string): boolean {
+  return /^[\x20-\x7e]+$/.test(text)
 }
 
 function resolveTuningType(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; type: number } | { ok: false; detail: string } {
@@ -553,6 +605,15 @@ function resolveTuningInstance(
   root: ParsedTuningRoot,
   typeId: number
 ): { ok: true; instance: bigint; needsInjectS: boolean } | { ok: false; detail: string } {
+  if (root.c !== undefined && TUNING_CLASSES_31BIT.has(root.c.trim())) {
+    return { ok: false, detail: `Tuning class "${root.c.trim()}" in ${spec.path} needs 31-bit instance IDs, which custom content cannot use` }
+  }
+  const name = root.n?.trim() ?? ''
+  if (name !== '' && !isPrintableAscii(name)) {
+    return { ok: false, detail: `Tuning name n="${name}" in ${spec.path} must be printable ASCII` }
+  }
+  const is32Bit = needs32BitInstance(typeId, root)
+
   let xmlInstance: bigint | null = null
   if (root.s !== undefined) {
     const parsed = parseUnsigned64(root.s)
@@ -563,7 +624,7 @@ function resolveTuningInstance(
   }
 
   if (spec.instance !== undefined) {
-    if (!isValidCustomInstance(spec.instance, typeId)) {
+    if (!isValidCustomInstance(spec.instance, is32Bit)) {
       return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
     }
     if (xmlInstance !== null && xmlInstance !== spec.instance) {
@@ -572,12 +633,14 @@ function resolveTuningInstance(
     return { ok: true, instance: spec.instance, needsInjectS: xmlInstance === null }
   }
 
-  const name = root.n?.trim() ?? ''
   if (root.tag === 'I' && name === '') {
     return { ok: false, detail: `Tuning file ${spec.path} is missing a non-empty root n attribute` }
   }
   const hashSource = name !== '' ? name : spec.path
-  const derived = typeId === TUNING_TYPE_IDS.trait ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
+  if (!isPrintableAscii(hashSource)) {
+    return { ok: false, detail: `Tuning path ${spec.path} must be printable ASCII to derive an instance ID` }
+  }
+  const derived = is32Bit ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
 
   if (xmlInstance !== null) {
     if (xmlInstance !== derived) {
