@@ -259,13 +259,34 @@ describe('encodeSimData', () => {
     expect(schemaPos % 16).toBe(0)
   })
 
-  it('deduplicates metadata strings and value strings', () => {
-    const doc = everyTypeDocument()
+  it('writes every value string occurrence (no dedup) in table, row, layout-column order, like Maxis', () => {
+    const bytes = encodeSimData(everyTypeDocument())
+    const v = view(bytes)
+    const char8 = 32 + 3 * 28
+    const start = char8 + 20 + v.getInt32(char8 + 20, true)
+    const count = v.getUint32(char8 + 24, true)
+    const text = new TextDecoder().decode(bytes.subarray(start, start + count))
+    expect(text).toBe('héllo wörld\0Hashed\0first\0héllo wörld\0')
+  })
+
+  it('orders metadata strings per schema (layout-order columns, then schema name), then table names, deduplicated', () => {
+    const doc: SimDataDocument = {
+      pack: 0,
+      schemas: [
+        { name: 'Alpha', columns: [{ name: 'zeta', type: DataType.UINT32 }, { name: 'beta', type: DataType.UINT32 }] },
+        { name: 'Omega', columns: [{ name: 'beta', type: DataType.UINT8 }, { name: 'gamma', type: DataType.UINT8 }] }
+      ],
+      tables: [
+        { kind: 'object', name: 'Omega', schema: 1, rows: [{ beta: 1, gamma: 2 }] },
+        { kind: 'object', name: 'thing', schema: 0, rows: [{ zeta: 1, beta: 2 }] }
+      ]
+    }
     const bytes = encodeSimData(doc)
-    const text = new TextDecoder().decode(bytes)
-    expect(text.split('héllo wörld').length - 1).toBe(1)
-    // "weight" is a column of one schema; "s" appears once even though it is short.
-    expect(text.split('weight\0').length - 1).toBe(1)
+    const v = view(bytes)
+    const schemaPos = 16 + v.getInt32(16, true)
+    const columnsEnd = schemaPos + 2 * 24 + 4 * 20
+    expect(new TextDecoder().decode(bytes.subarray(columnsEnd))).toBe('zeta\0beta\0Alpha\0gamma\0Omega\0thing\0')
+    expect(decodeSimData(bytes)).toEqual(doc)
   })
 
   it('refuses invalid documents with a SimDataError', () => {

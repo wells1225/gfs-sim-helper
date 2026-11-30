@@ -40,15 +40,15 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   const schemas = layoutSchemas(doc)
   validateTables(doc, schemas)
 
-  // Value strings for the trailing CHAR8 table, deduplicated, in first-use order.
-  const charOffsets = new Map<string, number>()
+  // Value strings for the trailing CHAR8 table: one copy per non-null cell (Maxis does not deduplicate them), in
+  // table, row, layout-column order. The write pass below visits cells in the same order.
+  const charOffsets: number[] = []
   const charChunks: Uint8Array[] = []
   let charBytes = 0
   const addValueString = (text: string): void => {
-    if (charOffsets.has(text)) return
     const bytes = utf8.encode(text)
     if (bytes.includes(0)) throw new SimDataError('string values must not contain NUL')
-    charOffsets.set(text, charBytes)
+    charOffsets.push(charBytes)
     charChunks.push(bytes, new Uint8Array(1))
     charBytes += bytes.length + 1
   }
@@ -82,7 +82,7 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   const columnCount = schemas.reduce((n, s) => n + s.columns.length, 0)
   const stringPos = columnPos + columnCount * SCHEMA_COLUMN_SIZE
 
-  // Metadata strings: column names, then schema names, then table names; deduplicated.
+  // Metadata strings, deduplicated: per schema its column names in layout order then the schema name; then table names.
   const metaOffsets = new Map<string, number>()
   const metaChunks: Uint8Array[] = []
   let metaEnd = stringPos
@@ -96,8 +96,10 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
     metaEnd += bytes.length + 1
     return at
   }
-  for (const schema of schemas) for (const column of schema.sorted) metaString(column.name)
-  for (const schema of schemas) metaString(schema.name)
+  for (const schema of schemas) {
+    for (const column of schema.columns) metaString(column.name)
+    metaString(schema.name)
+  }
   for (const table of placed) if (table.name !== null) metaString(table.name)
 
   if (metaEnd > 0x7fffffff) throw new SimDataError('SimData resource is too large')
@@ -136,7 +138,8 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   // Row data.
   const rowAddress = (ref: RowRef): number => placed[ref.table]!.rowPos + ref.row * placed[ref.table]!.rowSize
   const charTablePos = charBytes > 0 ? placed[placed.length - 1]!.rowPos : 0
-  const stringAddress = (text: string): number => charTablePos + charOffsets.get(text)!
+  let nextString = 0
+  const stringAddress = (): number => charTablePos + charOffsets[nextString++]!
   const write = (at: number, type: DataTypeCode, value: SimDataValue): void =>
     writeValue(view, at, type, value, rowAddress, stringAddress)
   doc.tables.forEach((table, t) => {
@@ -367,7 +370,7 @@ function writeValue(
   type: DataTypeCode,
   value: SimDataValue,
   rowAddress: (ref: RowRef) => number,
-  stringAddress: (text: string) => number
+  stringAddress: () => number
 ): void {
   const pointer = (target: number | null): void =>
     view.setInt32(at, target === null ? RELOFFSET_NULL : target - at, true)
@@ -395,10 +398,10 @@ function writeValue(
     case DataType.FLOAT:
       return view.setFloat32(at, value as number, true)
     case DataType.STRING8:
-      return pointer(value === null ? null : stringAddress(value as string))
+      return pointer(value === null ? null : stringAddress())
     case DataType.HASHEDSTRING8: {
       const v = value as { text: string | null; hash: number }
-      pointer(v.text === null ? null : stringAddress(v.text))
+      pointer(v.text === null ? null : stringAddress())
       return view.setUint32(at + 4, v.hash, true)
     }
     case DataType.OBJECT:
