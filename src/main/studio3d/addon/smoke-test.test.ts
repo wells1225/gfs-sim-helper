@@ -3,7 +3,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AppContext } from '../../ports.ts'
 import { createDescribeSandbox } from '../engine/sandbox.ts'
-import type { JobOutcome, JobRequest } from '../run/jobs.ts'
+import { admitStart } from '../run/admit.ts'
+import type { FileFacts } from '../run/admit-types.ts'
+import { createJobManager, type JobOutcome, type JobRequest } from '../run/jobs.ts'
+import { NVIDIA_VENDOR_ID, type LaunchAnswer, type VramReport } from '../run/protocol.ts'
 import { ADDON_MANIFEST } from './manifest.ts'
 import { runSmokeTest, smokeProbes, type SmokeJobs } from './smoke-test.ts'
 import type { InstalledState } from './state.ts'
@@ -187,6 +190,19 @@ describe('runSmokeTest', () => {
     expect(fake.started).toHaveLength(1)
   })
 
+  it('a Cancel after the probe ended never cancels whatever job runs next', async () => {
+    const controller = new AbortController()
+    const fake = jobs([done('j1')])
+    const cleanup = fake.cleanup
+    fake.cleanup = async (jobId: string) => {
+      controller.abort() // her Cancel lands while the finished probe's folder is being cleaned up
+      return cleanup(jobId)
+    }
+    await runSmokeTest(fake, smokeProbes(TOOLS, installedWith(['blender'])), controller.signal)
+    expect(fake.cancels).toBe(0)
+    expect(fake.cleaned).toEqual(['j1'])
+  })
+
   it('an already-cancelled signal starts nothing', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -205,5 +221,78 @@ describe('the shared sandbox', () => {
     const other = { paths: { dataDir: join('C:', 'data') } } as unknown as AppContext
     expect(createDescribeSandbox(ctx)).toBe(createDescribeSandbox(ctx))
     expect(createDescribeSandbox(other)).not.toBe(createDescribeSandbox(ctx))
+  })
+})
+
+describe('runSmokeTest through the real job manager and admit.ts', () => {
+  const OUTBOX = join(TOOLS, '..', 'outbox')
+  const WORK = join('C:', 'Users', 'lila', 'AppData', 'Local', 'SimsHelperWork')
+
+  function real(options: { exit?: number; boundary?: string; vram?: VramReport; facts?: FileFacts | null } = {}) {
+    const launches: (readonly string[])[] = []
+    let holds = 0
+    let n = 0
+    const manager = createJobManager({
+      gate: { run: async () => ({ status: 'done' }) },
+      paths: { toolsDir: TOOLS, outboxDir: OUTBOX, workDir: WORK },
+      newId: () => `s${(n += 1)}`,
+      gameState: async () => 'not-running',
+      holdGpuJob: () => {
+        holds += 1
+        return () => undefined
+      },
+      launcher: {
+        async start(args): Promise<LaunchAnswer> {
+          launches.push(args)
+          if (args[0] === 'cleanup') return { status: 'answered', stdout: '{"status":"ok"}' }
+          const boundary = options.boundary ?? 'appcontainer+job'
+          return { status: 'answered', stdout: JSON.stringify({ status: 'exited', boundary, exitCode: options.exit ?? 0 }) }
+        }
+      },
+      admit: (request) =>
+        admitStart(request, {
+          gameState: async () => 'not-running',
+          fileFacts: async () => (options.facts === undefined ? { isFile: true, links: 1, bytes: 1234, sha256: SHA } : options.facts),
+          probeVram: async () =>
+            options.vram ?? { status: 'ok', adapters: [{ name: 'RTX', vendorId: NVIDIA_VENDOR_ID, dedicatedBytes: 16e9, freeBytes: 15e9 }] }
+        })
+    })
+    return { manager, launches, holds: () => holds }
+  }
+
+  const probes = () => smokeProbes(TOOLS, installedWith(['blender', 'trellis-cpp']))
+
+  it('admit.ts allows both probes, the launcher gets their exact arguments, and both work folders are cleaned up', async () => {
+    const r = real()
+    expect(await runSmokeTest(r.manager, probes(), signal())).toEqual({ result: 'passed', failed: [] })
+    const runs = r.launches.filter((args) => args[0] === 'run')
+    expect(runs).toHaveLength(2)
+    expect(runs[0]!.slice(runs[0]!.indexOf('--'))).toEqual(['--', '--background', '--factory-startup', '--version'])
+    expect(runs[1]!.slice(runs[1]!.indexOf('--'))).toEqual(['--', '--help'])
+    for (const args of runs) expect(args[args.indexOf('--profile') + 1]).toBe('appcontainer')
+    expect(r.launches.filter((args) => args[0] === 'cleanup').map((args) => args[args.indexOf('--job') + 1])).toEqual(['s1', 's2'])
+    expect(r.holds()).toBe(1) // only the GPU probe holds the GPU, so Play refuses while it runs
+  })
+
+  it('a tool that exits non-zero fails', async () => {
+    expect(await runSmokeTest(real({ exit: 1 }).manager, probes(), signal())).toEqual({
+      result: 'failed',
+      failed: ['blender', 'trellis-cpp']
+    })
+  })
+
+  it('a launcher without the sandbox boundary fails closed', async () => {
+    expect((await runSmokeTest(real({ boundary: 'none' }).manager, probes(), signal())).result).toBe('failed')
+  })
+
+  it('an installed exe that no longer matches its pin fails', async () => {
+    const changed = { isFile: true, links: 1, bytes: 999, sha256: SHA }
+    expect((await runSmokeTest(real({ facts: changed }).manager, probes(), signal())).result).toBe('failed')
+  })
+
+  it('no video memory reading leaves the GPU probe not-run, so the whole check is not-run', async () => {
+    const r = real({ vram: { status: 'unknown', reason: 'no reading' } })
+    expect(await runSmokeTest(r.manager, probes(), signal())).toEqual({ result: 'not-run', failed: [] })
+    expect(r.launches.filter((args) => args[0] === 'run')).toHaveLength(1) // Blender still ran
   })
 })

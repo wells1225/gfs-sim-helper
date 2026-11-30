@@ -168,6 +168,21 @@ describe('AddonSetup', () => {
     expectPlainWords()
   })
 
+  it('shows the smoke test note under an installed tool that did not start, with the Remove it names still on screen', async () => {
+    // The same words as SMOKE_FAILED_DETAIL in main/studio3d/addon/smoke-test.ts.
+    const detail =
+      "This tool was set up, but it didn't start on this PC. Click Remove 3D Add-on, then Install all to set it up again. If it still won't start, tell Tyler."
+    renderSetup({
+      'studio3d:addon-status': status({
+        components: [{ ...BLENDER, installedVersion: '1', state: 'installed', detail }, SKILLS, { ...REMESHER, installedVersion: '1', state: 'installed' }],
+        totalDownloadBytes: 0
+      })
+    })
+    expect(await screen.findByTestId('studio3d-addon-item-blender')).toHaveTextContent(detail)
+    expect(screen.getByTestId('studio3d-addon-remove')).toHaveTextContent('Remove 3D Add-on')
+    expectPlainWords()
+  })
+
   it('offers an update when a newer version is pinned', async () => {
     const user = userEvent.setup()
     const { api } = renderSetup({

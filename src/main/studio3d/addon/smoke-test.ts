@@ -1,4 +1,5 @@
-// The post-install smoke test: does each installed tool that the app starts actually start on her PC? Each probe is
+// The post-install smoke test: do Blender and the 3D Model Builder (trellis-cli) start on her PC? (The Mesh Smoother,
+// autoremesher, has a launcher but no probe yet: it has no quiet flag measured to exit 0.) Each probe is
 // one short sandboxed job through the shared job manager (run/jobs.ts, so admit.ts checks the pin, the game and video
 // memory first). Nothing here starts a program itself.
 //
@@ -117,15 +118,17 @@ export async function runSmokeTest(jobs: SmokeJobs, probes: readonly SmokeProbe[
     }
     signal.addEventListener('abort', stop, { once: true })
     let verdict: Verdict = 'not-run'
+    let outcome: JobOutcome | null = null
     try {
-      const outcome = await jobs.start(probe.request)
+      outcome = await jobs.start(probe.request)
       verdict = verdictOf(outcome)
-      if (outcome.status === 'done') await jobs.cleanup(outcome.jobId).catch(() => false)
     } catch {
       verdict = 'not-run'
     } finally {
+      // Taken off as soon as the probe ends: a later Cancel must never reach the next job the manager runs.
       signal.removeEventListener('abort', stop)
     }
+    if (outcome?.status === 'done') await jobs.cleanup(outcome.jobId).catch(() => false)
     if (verdict === 'failed') failed.push(probe.componentId)
     else if (verdict === 'not-run') allRan = false
   }
