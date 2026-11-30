@@ -30,6 +30,36 @@ function category(message: string): string {
   return message.replace(/"[^"]*"/g, '<name>').replace(/0x[0-9a-f]+/gi, '<hex>').replace(/\d+/g, '<n>')
 }
 
+/** Names the section of the original resource that holds the first byte the re-encode changed. */
+function firstDifferenceRegion(original: Uint8Array, again: Uint8Array): string {
+  let at = 0
+  while (at < original.length && at < again.length && original[at] === again[at]) at += 1
+  const v = new DataView(original.buffer, original.byteOffset, original.byteLength)
+  if (at < 32) return at < 8 ? 'header (magic/version)' : 'header'
+  const tablePos = 8 + v.getInt32(8, true)
+  const numTables = v.getInt32(12, true)
+  const schemaPos = 16 + v.getInt32(16, true)
+  const numSchemas = v.getInt32(20, true)
+  if (at < tablePos + numTables * 28) {
+    const field = ['name offset', 'name hash', 'schema offset', 'data type', 'row size', 'row offset', 'row count'][((at - tablePos) % 28) >> 2]
+    return `table info (${field})`
+  }
+  for (let t = 0; t < numTables; t += 1) {
+    const info = tablePos + t * 28
+    const type = v.getUint32(info + 12, true)
+    const start = info + 20 + v.getInt32(info + 20, true)
+    const end = start + v.getUint32(info + 16, true) * v.getUint32(info + 24, true)
+    if (at >= start && at < end) return type === 1 ? 'CHAR8 string values' : type === 13 ? 'object rows' : 'raw rows'
+  }
+  if (numSchemas <= 0 || at < schemaPos) return 'padding between tables'
+  if (at < schemaPos + numSchemas * 24) return 'schema entries'
+  const columnPos = schemaPos + 16 + v.getInt32(schemaPos + 16, true)
+  let columns = 0
+  for (let s = 0; s < numSchemas; s += 1) columns += v.getUint32(schemaPos + s * 24 + 20, true)
+  if (at < columnPos + columns * 20) return 'schema columns'
+  return 'metadata strings'
+}
+
 async function scan(file: string): Promise<Tally> {
   const bytes = await readFile(file)
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -91,7 +121,10 @@ async function scan(file: string): Promise<Tally> {
       tally.decoded += 1
       const again = encodeSimData(doc)
       if (again.length === data.length && Buffer.from(again).equals(Buffer.from(data))) tally.reencodedIdentical += 1
-      else bump(tally.failures, again.length === data.length ? 're-encode: same length, different bytes' : 're-encode: different length')
+      else {
+        const length = again.length === data.length ? 'same length' : 'different length'
+        bump(tally.failures, `re-encode (${length}): first difference in ${firstDifferenceRegion(data, again)}`)
+      }
     } catch (err) {
       bump(tally.failures, `decode: ${category(err instanceof Error ? err.message : String(err))}`)
     }
