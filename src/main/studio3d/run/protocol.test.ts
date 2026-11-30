@@ -73,6 +73,44 @@ describe('parseVramAnswer', () => {
     expect(mostFreeVram(report)).toBe(10000)
   })
 
+  it('picks the NVIDIA GPU over an AMD iGPU whose shared-memory budget reads higher (Tylers_PC)', () => {
+    // Real Tylers_PC shape: the AMD Radeon iGPU reports its shared system-RAM budget as free local memory.
+    const amd = { name: 'AMD Radeon(TM) Graphics', vendorId: 0x1002, dedicatedBytes: 536870912, freeBytes: 16_420_000_000 }
+    const rtx = { name: 'NVIDIA GeForce RTX 5070 Ti', vendorId: 0x10de, dedicatedBytes: 17_094_934_528, freeBytes: 15_970_000_000 }
+    const stdout = JSON.stringify({ status: 'ok', adapters: [amd, rtx] })
+    const report = parseVramAnswer(stdout)
+    expect(report.status).toBe('ok')
+    expect(mostFreeVram(report)).toBe(15_970_000_000)
+    // Order does not matter.
+    expect(mostFreeVram(parseVramAnswer(JSON.stringify({ status: 'ok', adapters: [rtx, amd] })))).toBe(15_970_000_000)
+  })
+
+  it('takes the most free memory among several NVIDIA GPUs', () => {
+    const a = { name: 'NVIDIA A', vendorId: 0x10de, dedicatedBytes: 8000, freeBytes: 7000 }
+    const b = { name: 'NVIDIA B', vendorId: 0x10de, dedicatedBytes: 12000, freeBytes: 9000 }
+    const igpu = { name: 'iGPU', vendorId: 0x1002, dedicatedBytes: 512, freeBytes: 20000 }
+    expect(mostFreeVram(parseVramAnswer(JSON.stringify({ status: 'ok', adapters: [a, igpu, b] })))).toBe(9000)
+  })
+
+  it('keeps the plain most-free reading when no NVIDIA GPU is present', () => {
+    const amd = { name: 'AMD', vendorId: 0x1002, dedicatedBytes: 512, freeBytes: 3000 }
+    const intel = { name: 'Intel', vendorId: 0x8086, dedicatedBytes: 128, freeBytes: 2000 }
+    expect(mostFreeVram(parseVramAnswer(JSON.stringify({ status: 'ok', adapters: [intel, amd] })))).toBe(3000)
+  })
+
+  it('never reads more free memory than the largest single adapter (the gate can only get stricter)', () => {
+    const cases = [
+      [{ vendorId: 0x10de, freeBytes: 5 }, { vendorId: 0x1002, freeBytes: 50 }],
+      [{ vendorId: 0x1002, freeBytes: 5 }, { vendorId: 0x8086, freeBytes: 50 }],
+      [{ vendorId: 0x10de, freeBytes: 60 }, { vendorId: 0x1002, freeBytes: 50 }]
+    ]
+    for (const adapters of cases) {
+      const full = adapters.map((a, i) => ({ name: `g${i}`, dedicatedBytes: 1, ...a }))
+      const report = parseVramAnswer(JSON.stringify({ status: 'ok', adapters: full }))
+      expect(mostFreeVram(report)!).toBeLessThanOrEqual(Math.max(...full.map((a) => a.freeBytes)))
+    }
+  })
+
   it.each([
     '{"status":"unknown","reason":"no hardware GPU"}',
     '{"status":"ok","adapters":[]}',

@@ -89,7 +89,8 @@ export type LocalAiOutcome =
       runner: LocalAiRunnerId
       jobId: string
       glbBytes: Uint8Array
-      /** Populated via package/glb.ts when within compiler LOD0 caps; null when raw AI output needs Blender decimation first. */
+      /** Populated via package/glb.ts when within compiler LOD0 caps; null when raw AI output needs Blender first
+       * (over the caps, or a WebP texture that only Blender reads). */
       mesh: ParsedGlbMesh | null
       needsDecimation: boolean
       vertices: number
