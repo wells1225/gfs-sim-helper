@@ -27,7 +27,7 @@ describe('classifyExceptionVerdict', () => {
     const verdict = verdictOf(scan)
     expect(verdict).toMatchObject({
       kind: 'set-aside',
-      headline: 'We spotted a likely mod behind these errors',
+      headline: 'We spotted a mod that may be behind these errors',
       suspectGroupIds: ['cf:901234'],
       suspectLabels: ['Wicked Wardrobe'],
       logFiles: ['lastException_63887259912.txt']

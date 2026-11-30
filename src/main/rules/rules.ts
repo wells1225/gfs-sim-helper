@@ -11,9 +11,11 @@ export type Rule = (scan: ScanInput) => Finding[]
 const RULE_KIND: Record<RuleId, { severity: Severity; certainty: Certainty }> = {
   'mods-off': { severity: 'stop', certainty: 'file-problem' },
   'broken-resource-cfg': { severity: 'stop', certainty: 'file-problem' },
-  'folder-in-onedrive': { severity: 'warn', certainty: 'worth-testing' },
+  // A OneDrive path alone is normal (sol-crash-causes-rules.md, cause 13). The scan has no placeholder or access
+  // evidence yet, so this stays a note; raise it only when such evidence is read.
+  'folder-in-onedrive': { severity: 'info', certainty: 'worth-testing' },
   'two-sims-folders': { severity: 'warn', certainty: 'worth-testing' },
-  'log-names-mod': { severity: 'warn', certainty: 'likely' },
+  'log-names-mod': { severity: 'warn', certainty: 'worth-testing' }, // frame-to-file match is inferred (fable-files-logs-safety.md)
   'known-ui-mod': { severity: 'warn', certainty: 'likely' },
   'missing-dependency': { severity: 'warn', certainty: 'likely' },
   'script-too-deep': { severity: 'warn', certainty: 'file-problem' },
@@ -23,7 +25,7 @@ const RULE_KIND: Record<RuleId, { severity: Severity; certainty: Certainty }> = 
   'wrong-game-package': { severity: 'warn', certainty: 'file-problem' },
   'duplicate-files': { severity: 'warn', certainty: 'file-problem' },
   'script-older-than-update': { severity: 'info', certainty: 'worth-testing' },
-  'stale-thumbnail-cache': { severity: 'info', certainty: 'file-problem' },
+  'stale-thumbnail-cache': { severity: 'info', certainty: 'worth-testing' }, // a date compare, not a recorded mod change
   'crash-without-cause': { severity: 'warn', certainty: 'worth-testing' }
 }
 

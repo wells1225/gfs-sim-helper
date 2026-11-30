@@ -87,13 +87,19 @@ describe('rules on the real fixtures', () => {
     // v0.5.0: its UI Cheats is a lone .ts4script older than the game update, so the UI mod and its missing
     // .package are flagged too.
     ['patch-day', ['known-ui-mod', 'missing-dependency', 'mods-off']],
-    ['onedrive', ['folder-in-onedrive', 'two-sims-folders']],
+    // A OneDrive path alone is a note (info), so only the second folder is loud here.
+    ['onedrive', ['two-sims-folders']],
     ['exceptions', ['log-names-mod']],
     ['nested-scripts', ['package-too-deep', 'script-too-deep']],
     ['broken-packages', ['archive-in-mods', 'broken-package', 'wrong-game-package']],
     ['duplicates', ['duplicate-files']]
   ])('%s fires exactly its rules above info', (name, expected) => {
     expect(loudRules(findingsFor(name))).toEqual([...expected].sort())
+  })
+
+  it('onedrive: the OneDrive path is still noted, as info', () => {
+    const notes = findingsFor('onedrive').filter((f) => f.rule === 'folder-in-onedrive')
+    expect(notes.map((f) => f.severity)).toEqual(['info'])
   })
 
   it('patch-day: turned-off mods is the one stop finding', () => {

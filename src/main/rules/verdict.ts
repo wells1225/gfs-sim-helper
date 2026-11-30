@@ -92,7 +92,7 @@ export function classifyExceptionVerdict(scan: VerdictInput): ExceptionVerdict |
     const labels = labelsOf(suspects, groups)
     return verdict(
       'set-aside',
-      'We spotted a likely mod behind these errors',
+      'We spotted a mod that may be behind these errors',
       `Your error logs point at ${joinLabels(labels)}. Setting ${suspects.length === 1 ? 'it' : 'them'} aside is a safe test: nothing is deleted, and you can put ${suspects.length === 1 ? 'it' : 'them'} back from History any time.`,
       suspects
     )

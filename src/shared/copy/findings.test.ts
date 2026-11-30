@@ -116,6 +116,17 @@ describe('finding words', () => {
     expect(ALL_WORDS['log-names-mod: folder, Better Exceptions']!.detail).toContain('Setting them aside')
   })
 
+  it('claim no more than the research backs for broken files, OneDrive and the thumbnail cache', () => {
+    for (const key of ['broken-package: 1', 'broken-package: 3']) {
+      const words = ALL_WORDS[key]!
+      expect(words.detail, key).toMatch(/may be unable to read/)
+      expect(words.detail, key).not.toMatch(/can't read|didn't (finish )?download/)
+    }
+    expect(ALL_WORDS['folder-in-onedrive']!.detail).not.toMatch(/crash/i)
+    const cache = ALL_WORDS['stale-thumbnail-cache']!
+    expect(`${cache.title} ${cache.detail}`).toMatch(/worth (a )?try/i)
+  })
+
   it('use no error codes, file extensions of scripts, or developer words', () => {
     for (const [key, words] of Object.entries(ALL_WORDS)) {
       const text = `${words.title} ${words.detail}`
