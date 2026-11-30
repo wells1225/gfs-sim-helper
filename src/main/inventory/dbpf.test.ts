@@ -241,6 +241,56 @@ describe('readDbpfIndex', () => {
     }
   })
 
+  it('rejects a resource whose offset and length run past the end of the file, in both reads', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-dbpf-resource-'))
+    try {
+      const base = writeDbpf({
+        keys: [
+          { type: 0x03b33ddf, group: 0x00000000, instance: 0x0123456789abcdefn },
+          { type: 0x545ac67a, group: 0x00000003, instance: 0x00000000000000ffn }
+        ],
+        constantFlags: 0
+      })
+      const indexAt = Number(base.readBigUInt64LE(64))
+      // With no constant fields, entry i starts at indexAt + 4 + 32 * i: offset at +16, stored size at +20.
+      const entry = (i: number) => indexAt + 4 + 32 * i
+
+      const good = join(dir, 'good.package')
+      await writeFile(good, base)
+      expect(await readDbpfIndex(good)).toMatchObject({ status: 'ok' })
+      expect(await readDbpfSummary(good)).toEqual({ status: 'ok', keyCount: 2 })
+
+      const pastEnd = Buffer.from(base)
+      pastEnd.writeUInt32LE(base.length - 2, entry(1) + 16)
+      pastEnd.writeUInt32LE((0x80000000 | 64) >>> 0, entry(1) + 20) // extended-size bit set, 64 bytes stored
+      const offsetPastEnd = Buffer.from(base)
+      offsetPastEnd.writeUInt32LE(base.length + 100, entry(0) + 16)
+
+      for (const [name, bytes] of Object.entries({ 'length-past-end': pastEnd, 'offset-past-end': offsetPastEnd })) {
+        const file = join(dir, `${name}.package`)
+        await writeFile(file, bytes)
+        expect(await readDbpfIndex(file), name).toMatchObject({ status: 'broken', problem: 'bad-index' })
+        expect(await readDbpfSummary(file), name).toMatchObject({ status: 'broken', problem: 'bad-index' })
+      }
+
+      // A deleted record (0xFFE0) and a zero-length resource carry no bytes, so their offsets are never checked.
+      const deleted = Buffer.from(base)
+      deleted.writeUInt32LE(0xfffffff0, entry(1) + 16)
+      deleted.writeUInt16LE(0xffe0, entry(1) + 28)
+      const empty = Buffer.from(base)
+      empty.writeUInt32LE(0xfffffff0, entry(0) + 16)
+      empty.writeUInt32LE(0x80000000, entry(0) + 20)
+      for (const [name, bytes] of Object.entries({ deleted, empty })) {
+        const file = join(dir, `${name}.package`)
+        await writeFile(file, bytes)
+        expect(await readDbpfIndex(file), name).toMatchObject({ status: 'ok' })
+        expect(await readDbpfSummary(file), name).toEqual({ status: 'ok', keyCount: 2 })
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('returns unreadable when the file cannot be opened', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sims-dbpf-unreadable-'))
     try {

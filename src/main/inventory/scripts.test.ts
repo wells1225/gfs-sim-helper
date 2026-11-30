@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import { listScriptEntries } from './index.ts'
@@ -74,6 +75,92 @@ describe('listScriptEntries', () => {
       const lyingOffset = join(dir, 'lying-offset.ts4script')
       await writeFile(lyingOffset, pastEnd)
       expect((await listScriptEntries(lyingOffset)).status).toBe('broken')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('calls a script over the 64 MB read cap unreadable (too large to check), not broken', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-big-'))
+    try {
+      const big = join(dir, 'big.ts4script')
+      await writeFile(big, Buffer.alloc(0))
+      await truncate(big, 64 * 1024 * 1024 + 1) // sparse: no real 64 MB write
+      const result = await listScriptEntries(big)
+      expect(result.status).toBe('unreadable')
+      expect(result.status === 'unreadable' && result.detail).toMatch(/too large to check/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** Central directory entry offsets (relative to the zip start), first entry first. */
+  function centralEntries(zip: Uint8Array): number[] {
+    const buf = Buffer.from(zip)
+    const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+    const count = buf.readUInt16LE(eocd + 10)
+    let at = buf.readUInt32LE(eocd + 16)
+    const out: number[] = []
+    for (let i = 0; i < count; i += 1) {
+      out.push(at)
+      at += 46 + buf.readUInt16LE(at + 28) + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32)
+    }
+    return out
+  }
+
+  it('reports a script whose stored bytes fail their CRC as broken', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-crc-'))
+    try {
+      const payload = new TextEncoder().encode('print("hello from a stored entry")\n'.repeat(4))
+      const zip = Buffer.from(zipSync({ 'mod/a.pyc': [payload, { level: 0 }] }))
+      const good = join(dir, 'good.ts4script')
+      await writeFile(good, zip)
+      expect(await listScriptEntries(good)).toEqual({ status: 'ok', entries: ['mod/a.pyc'] })
+
+      // Flip one payload byte: the local header is 30 bytes plus the name, then the stored data.
+      const bad = Buffer.from(zip)
+      const dataAt = 30 + bad.readUInt16LE(26) + bad.readUInt16LE(28)
+      bad[dataAt + 5] = bad[dataAt + 5]! ^ 0xff
+      const badPath = join(dir, 'bad-crc.ts4script')
+      await writeFile(badPath, bad)
+      const result = await listScriptEntries(badPath)
+      expect(result.status).toBe('broken')
+      expect(result.status === 'broken' && result.detail).toMatch(/CRC/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('checks deflated entries too, and catches a declared size that does not match the data', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-deflate-'))
+    try {
+      const payload = new TextEncoder().encode('x = 1\n'.repeat(500))
+      const zip = Buffer.from(zipSync({ 'mod/b.pyc': [payload, { level: 9 }] }))
+      const good = join(dir, 'good.ts4script')
+      await writeFile(good, zip)
+      expect(await listScriptEntries(good)).toEqual({ status: 'ok', entries: ['mod/b.pyc'] })
+
+      // The central directory says the entry inflates to 10 bytes; it really inflates to 3,000.
+      const lying = Buffer.from(zip)
+      const [entry] = centralEntries(lying)
+      lying.writeUInt32LE(10, entry! + 24)
+      const lyingPath = join(dir, 'lying-size.ts4script')
+      await writeFile(lyingPath, lying)
+      expect((await listScriptEntries(lyingPath)).status).toBe('broken')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves an entry it cannot check (declared size over the cap) as ok rather than broken', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-uncheckable-'))
+    try {
+      const zip = Buffer.from(zipSync({ 'mod/c.pyc': [new TextEncoder().encode('y = 2\n'), { level: 0 }] }))
+      const [entry] = centralEntries(zip)
+      zip.writeUInt32LE(0xfffffff0, entry! + 24) // claims ~4 GB uncompressed: too big to check, not proof of damage
+      const file = join(dir, 'huge-claim.ts4script')
+      await writeFile(file, zip)
+      expect(await listScriptEntries(file)).toEqual({ status: 'ok', entries: ['mod/c.pyc'] })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

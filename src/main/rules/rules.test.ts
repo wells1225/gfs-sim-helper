@@ -78,7 +78,8 @@ describe('folder-in-onedrive', () => {
   it('fires when the Sims folder is in OneDrive', () => {
     const clean = cleanScan()
     const [finding] = only(cleanScan({ folder: { ...clean.folder, inOneDrive: true } }), 'folder-in-onedrive')
-    expect(finding).toMatchObject({ severity: 'warn', certainty: 'worth-testing', fixes: [], next: 'none' })
+    // A OneDrive path alone is normal (sol-crash-causes-rules.md, cause 13), so it is a note, not a warning.
+    expect(finding).toMatchObject({ severity: 'info', certainty: 'worth-testing', fixes: [], next: 'none' })
     expect(finding!.evidence).toEqual([`Sims folder: ${clean.folder.path}`])
   })
 })
@@ -107,7 +108,7 @@ describe('log-names-mod', () => {
     expect(findings[0]).toMatchObject({
       id: 'log-names-mod:cf:901234',
       severity: 'warn',
-      certainty: 'likely',
+      certainty: 'worth-testing',
       files: ['WickedWardrobe/wardrobe.ts4script'],
       groupIds: ['cf:901234'],
       fixes: [{ fix: 'disable-group', groupId: 'cf:901234' }],
@@ -763,7 +764,7 @@ describe('stale-thumbnail-cache', () => {
   it('fires when the newest mod file is newer than the cache', () => {
     const scan = cleanScan({ facts: { ...CLEAN_FACTS, thumbCacheAt: '2026-11-17T00:00:00.000Z' } })
     const [finding] = only(scan, 'stale-thumbnail-cache')
-    expect(finding).toMatchObject({ severity: 'info', certainty: 'file-problem', fixes: [{ fix: 'clear-caches' }], files: [], groupIds: [] })
+    expect(finding).toMatchObject({ severity: 'info', certainty: 'worth-testing', fixes: [{ fix: 'clear-caches' }], files: [], groupIds: [] })
     expect(finding!.evidence).toEqual([
       'localthumbcache.package: 2026-11-17T00:00:00.000Z',
       'Newest mod: Hair/cozy_braids.package (2026-11-18T18:05:00.000Z)'
