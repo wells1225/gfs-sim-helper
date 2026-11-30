@@ -5,7 +5,15 @@ import type { Studio3dPcCheckResult, Studio3dPcStatus, Studio3dTier } from '../.
 import type { AppContext } from '../ports.ts'
 import { syncModFolder } from '../requests/folder.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { newPcReportId, runPcCheck, serializePcReport, type PcProbeDeps } from './pc-check.ts'
+import {
+  cleanAddonOutcome,
+  newPcReportId,
+  runPcCheck,
+  serializePcReport,
+  type PcAddonOutcome,
+  type PcCheckEvaluation,
+  type PcProbeDeps
+} from './pc-check.ts'
 
 export type Studio3dChannel = 'studio3d:pc-status' | 'studio3d:pc-check'
 
@@ -19,6 +27,21 @@ interface StoredPcCheckState {
   lastReportId: string | null
   checkedAt: string
   result: Studio3dPcCheckResult
+  // fingerprint|result|reason|smokeTest of the last add-on install outcome sent; absent in files from before PR 3D-13
+  reportedAddonOutcome?: string
+}
+
+const OUTCOME_KEY = /^[0-9a-f]{16,64}\|[a-z]+\|[a-z-]+\|[a-z-]+$/
+
+/** One queue per state folder, shared by the PC check and the install-outcome report, so neither overwrites the other's pc-check.json. */
+const stateLocks = new Map<string, object>()
+function stateLock(stateDir: string): object {
+  let lock = stateLocks.get(stateDir)
+  if (!lock) {
+    lock = {}
+    stateLocks.set(stateDir, lock)
+  }
+  return lock
 }
 
 function isValidRecommendedItem(value: unknown): boolean {
@@ -68,7 +91,7 @@ async function readStoredPcCheck(stateDir: string): Promise<StoredPcCheckState |
     if (obj.lastReportId !== null && typeof obj.lastReportId !== 'string') return null
     if (typeof obj.checkedAt !== 'string' || obj.checkedAt.trim() === '') return null
     if (!isValidPcCheckResult(obj.result)) return null
-    return {
+    const state: StoredPcCheckState = {
       format: 1,
       fingerprint: obj.fingerprint,
       reportedFingerprint: obj.reportedFingerprint,
@@ -76,13 +99,92 @@ async function readStoredPcCheck(stateDir: string): Promise<StoredPcCheckState |
       checkedAt: obj.checkedAt,
       result: obj.result
     }
+    // A missing or malformed outcome key only means the next outcome is sent again; the rest of the state still holds.
+    if (typeof obj.reportedAddonOutcome === 'string' && OUTCOME_KEY.test(obj.reportedAddonOutcome)) {
+      state.reportedAddonOutcome = obj.reportedAddonOutcome
+    }
+    return state
   } catch {
     return null
   }
 }
 
+async function writeStoredPcCheck(ctx: AppContext, state: StoredPcCheckState): Promise<void> {
+  await ctx.gate.run({
+    reason: 'state',
+    folderPath: null,
+    ops: [
+      { op: 'mkdir', path: ctx.paths.stateDir },
+      {
+        op: 'write',
+        path: join(ctx.paths.stateDir, STATE_FILE),
+        data: `${JSON.stringify(state, null, 2)}\n`,
+        mode: 'replace'
+      }
+    ]
+  })
+}
+
+/** Writes one new pc-reports/<id>.json into the shared mod folder. Returns its id, or null when nothing was written. */
+async function writePcReport(
+  ctx: AppContext,
+  now: Date,
+  evaluation: PcCheckEvaluation,
+  addonOutcome?: PcAddonOutcome
+): Promise<string | null> {
+  const folder = await syncModFolder(ctx)
+  if (folder.kind !== 'set') return null
+  const reportId = newPcReportId(now)
+  const reportData = serializePcReport(reportId, evaluation, ctx.redact, addonOutcome)
+  const reportsDir = join(folder.path, 'pc-reports')
+  const target = join(reportsDir, `${reportId}.json`)
+  const written = await ctx.gate.run({
+    reason: 'pc-report',
+    folderPath: null,
+    ops: [
+      { op: 'mkdir', path: reportsDir },
+      { op: 'write', path: target, data: reportData, mode: 'create' }
+    ]
+  })
+  return written.status === 'done' ? reportId : null
+}
+
+export function addonOutcomeKey(fingerprint: string, outcome: PcAddonOutcome): string {
+  return `${fingerprint}|${outcome.result}|${outcome.reason}|${outcome.smokeTest}`
+}
+
+/**
+ * Sends Tyler a fresh PC report that carries how her 3D add-on install ended. Re-runs the read-only PC check for
+ * current hardware, writes one new pc-reports/ file, and skips an outcome already sent for the same hardware.
+ * Never throws: a missing Drive folder or a refused write only means no email this time.
+ */
+export async function reportAddonOutcome(
+  ctx: AppContext,
+  given: PcAddonOutcome,
+  probeDeps?: PcProbeDeps
+): Promise<void> {
+  try {
+    const outcome = cleanAddonOutcome(given)
+    if (outcome === null) return
+    await oneAtATime(stateLock(ctx.paths.stateDir), async () => {
+      const now = ctx.clock.now()
+      const evaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
+      const prev = await readStoredPcCheck(ctx.paths.stateDir)
+      const key = addonOutcomeKey(evaluation.fingerprint, outcome)
+      if (prev?.reportedAddonOutcome === key) return
+
+      const reportId = await writePcReport(ctx, now, evaluation, outcome)
+      // Without a finished PC check there is no state to add the key to; she cannot install before one anyway.
+      if (reportId === null || prev === null) return
+      await writeStoredPcCheck(ctx, { ...prev, reportedAddonOutcome: key })
+    })
+  } catch {
+    // Never change or fail her install answer because the report could not be sent.
+  }
+}
+
 export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Handlers<Studio3dChannel> {
-  const checkLock = {}
+  const checkLock = stateLock(ctx.paths.stateDir)
 
   return {
     async 'studio3d:pc-status'(): Promise<Studio3dPcStatus> {
@@ -101,24 +203,10 @@ export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Hand
 
         if (reportedFingerprint !== evaluation.fingerprint) {
           try {
-            const folder = await syncModFolder(ctx)
-            if (folder.kind === 'set') {
-              const reportId = newPcReportId(now)
-              const reportData = serializePcReport(reportId, evaluation, ctx.redact)
-              const reportsDir = join(folder.path, 'pc-reports')
-              const target = join(reportsDir, `${reportId}.json`)
-              const written = await ctx.gate.run({
-                reason: 'pc-report',
-                folderPath: null,
-                ops: [
-                  { op: 'mkdir', path: reportsDir },
-                  { op: 'write', path: target, data: reportData, mode: 'create' }
-                ]
-              })
-              if (written.status === 'done') {
-                reportedFingerprint = evaluation.fingerprint
-                lastReportId = reportId
-              }
+            const reportId = await writePcReport(ctx, now, evaluation)
+            if (reportId !== null) {
+              reportedFingerprint = evaluation.fingerprint
+              lastReportId = reportId
             }
           } catch {
             // Never fail her PC check UI if the shared Drive folder is unavailable or refused.
@@ -131,23 +219,12 @@ export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Hand
           reportedFingerprint,
           lastReportId,
           checkedAt: evaluation.checkedAt,
-          result: evaluation.result
+          result: evaluation.result,
+          ...(prev?.reportedAddonOutcome ? { reportedAddonOutcome: prev.reportedAddonOutcome } : {})
         }
 
         try {
-          await ctx.gate.run({
-            reason: 'state',
-            folderPath: null,
-            ops: [
-              { op: 'mkdir', path: ctx.paths.stateDir },
-              {
-                op: 'write',
-                path: join(ctx.paths.stateDir, STATE_FILE),
-                data: `${JSON.stringify(nextState, null, 2)}\n`,
-                mode: 'replace'
-              }
-            ]
-          })
+          await writeStoredPcCheck(ctx, nextState)
         } catch {
           // Best-effort state persistence; still return the completed check result.
         }

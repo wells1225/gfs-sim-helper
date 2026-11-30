@@ -10,6 +10,7 @@ import { appPaths } from '../../app-paths.ts'
 import type { AppContext, Gate, GateDeps } from '../../ports.ts'
 import { runGate } from '../../safety/gate.ts'
 import type { Get } from './download.ts'
+import type { PcAddonOutcome } from '../pc-check.ts'
 import { studio3dAddonHandlers } from './handlers.ts'
 import { createAddonInstaller, MESSAGES, type InstallerDeps } from './installer.ts'
 import { ADDON_MANIFEST, type AddonManifest, type AddonManifestComponent, type AddonManifestFile } from './manifest.ts'
@@ -634,5 +635,71 @@ describe('add-on handlers', () => {
     expect((await handlers['studio3d:addon-remove']()).status).toBe('done')
     expect(held).toEqual(['hold', 'let-go', 'hold', 'let-go'])
     expect((await handlers['studio3d:addon-cancel']()).status).toBe('nothing-running')
+  })
+
+  it('sends how the install ended to the PC report, after the install and before it answers', async () => {
+    const w = await world('tight-local')
+    const held: string[] = []
+    const sent: PcAddonOutcome[] = []
+    const handlers = studio3dAddonHandlers(context(w, held), {
+      enabled: true,
+      deps: { get: site().get, freeDiskBytes: async () => 100e9, manifest: manifest() },
+      reportOutcome: async (outcome) => {
+        held.push('report')
+        sent.push(outcome)
+      }
+    })
+    const answer = await handlers['studio3d:addon-install']({ by: 'install-all' })
+    expect(answer.status).toBe('done')
+    expect(held).toEqual(['hold', 'let-go', 'report'])
+    expect(sent).toEqual([
+      {
+        at: '2026-11-28T12:00:00.000Z',
+        by: 'install-all',
+        result: 'installed',
+        reason: 'none',
+        smokeTest: 'not-run',
+        components: answer.addon.components.map((c) => ({ id: c.id, state: c.state }))
+      }
+    ])
+
+    const refused = studio3dAddonHandlers(context(await world('tight-local'), []), {
+      enabled: true,
+      deps: { get: site().get, freeDiskBytes: async () => 1, manifest: manifest() },
+      reportOutcome: async (outcome) => {
+        sent.push(outcome)
+      }
+    })
+    expect(await refused['studio3d:addon-install']({ by: 'update' })).toMatchObject({ status: 'refused', why: 'low-disk' })
+    expect(sent.at(-1)).toMatchObject({ by: 'update', result: 'failed', reason: 'low-disk', smokeTest: 'not-run' })
+  })
+
+  it('a report that fails or throws never changes the install answer', async () => {
+    const w = await world('tight-local')
+    const options = { enabled: true, deps: { get: site().get, freeDiskBytes: async () => 100e9, manifest: manifest() } }
+    const plain = await studio3dAddonHandlers(context(w, []), options)['studio3d:addon-install']({ by: 'install-all' })
+    const w2 = await world('tight-local')
+    const throwing = studio3dAddonHandlers(context(w2, []), {
+      ...options,
+      reportOutcome: async () => {
+        throw new Error('report failed')
+      }
+    })
+    const answer = await throwing['studio3d:addon-install']({ by: 'install-all' })
+    expect(answer.status).toBe(plain.status)
+    expect(answer.addon.components.map((c) => c.state)).toEqual(plain.addon.components.map((c) => c.state))
+  })
+
+  it('sends nothing when the 3D tools are not ready', async () => {
+    const sent: PcAddonOutcome[] = []
+    const reportOutcome = async (outcome: PcAddonOutcome) => {
+      sent.push(outcome)
+    }
+    const w = await world(null)
+    const noCheck = studio3dAddonHandlers(context(w, []), { enabled: true, deps: { manifest: manifest() }, reportOutcome })
+    expect(await noCheck['studio3d:addon-install']({ by: 'install-all' })).toMatchObject({ status: 'refused', why: 'not-ready' })
+    const off = studio3dAddonHandlers(context(w, []), { enabled: false, reportOutcome })
+    expect(await off['studio3d:addon-install']({ by: 'install-all' })).toMatchObject({ status: 'refused', why: 'not-ready' })
+    expect(sent).toEqual([])
   })
 })

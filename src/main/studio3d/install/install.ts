@@ -4,7 +4,7 @@
 // file is moved into holding/<entryId>/replaced/, so one Undo brings it back.
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import type { FixOutcome, JournalEntry } from '../../../shared/model.ts'
+import type { FixOutcome, JournalEntry, Studio3dProject } from '../../../shared/model.ts'
 import { beginFolderWrite, endFolderWrite, sameFolder } from '../../autofix/index.ts'
 import { sha256File } from '../../fs-read.ts'
 import { readHistory, safeMakerFolderName, MAKER_FOLDER_PREFIX } from '../../maker/install.ts'
@@ -12,6 +12,7 @@ import { isFiftyFiftyRunning, resolveSimsFolder } from '../../maker/sims.ts'
 import type { ActionPlan, AppContext } from '../../ports.ts'
 import { oneAtATime } from '../../safety/lock.ts'
 import { isSafeId } from '../../safety/where.ts'
+import type { CompileObjectResult } from '../package/compile.ts'
 import { compileSwatchPackage, withSwatches } from '../package/swatch.ts'
 import { STUDIO3D_PROJECT_ID, type InstalledCopy, type StoredStudio3dProject, type Studio3dStore } from '../projects/store.ts'
 import { isInstallable, pictureCompileInput, type DonorFor } from '../projects/templates.ts'
@@ -19,9 +20,18 @@ import { isInstallable, pictureCompileInput, type DonorFor } from '../projects/t
 export const STUDIO3D_GROUP_PREFIX = 'studio3d:'
 export const STUDIO3D_FOLDER_PREFIX = 'Sims Helper 3D - '
 
-const NOTHING_TO_DO: FixOutcome = { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
-const FILE_CHANGED: FixOutcome = { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-const NOT_STARTED: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
+const NOTHING_TO_DO: FixOutcome = {
+  status: 'refused',
+  refusal: { why: 'out-of-date', detail: 'nothing-to-do' }
+}
+const FILE_CHANGED: FixOutcome = {
+  status: 'refused',
+  refusal: { why: 'out-of-date', detail: 'file-changed' }
+}
+const NOT_STARTED: FixOutcome = {
+  status: 'refused',
+  refusal: { why: 'not-started' }
+}
 
 export function studio3dGroupId(projectId: string): string {
   return `${STUDIO3D_GROUP_PREFIX}${projectId}`
@@ -57,18 +67,21 @@ export interface ActiveCopy {
   entryId: string | null
 }
 
-export type InstallOnDisk = { ok: true; canonicalSims: string; active: ActiveCopy[]; conflicts: string[] } | { ok: false }
+export type InstallOnDisk =
+  | {
+      ok: true
+      canonicalSims: string
+      active: ActiveCopy[]
+      conflicts: string[]
+    }
+  | { ok: false }
 
 /**
  * Which copies of this creation are in Mods now, read from the disk: every file a done install of it put in this
  * very Sims folder, and the copy the store recorded, each checked by size and SHA-256. Reads only. An Undo in
  * History, an install the store could not record, and a file she swapped are all seen here.
  */
-export async function reconcileInstall(
-  simsFolderPath: string,
-  journal: readonly JournalEntry[],
-  stored: StoredStudio3dProject
-): Promise<InstallOnDisk> {
+export async function reconcileInstall(simsFolderPath: string, journal: readonly JournalEntry[], stored: InstallableCreation): Promise<InstallOnDisk> {
   let canonicalSims: string
   try {
     canonicalSims = await realpath(simsFolderPath)
@@ -76,7 +89,13 @@ export async function reconcileInstall(
     return { ok: false }
   }
   const groupId = studio3dGroupId(stored.project.id)
-  const expected = new Map<string, { rel: string; specs: { bytes: number; sha256: string; entryId: string | null }[] }>()
+  const expected = new Map<
+    string,
+    {
+      rel: string
+      specs: { bytes: number; sha256: string; entryId: string | null }[]
+    }
+  >()
   const expect = (rel: string, bytes: number, sha256: string, entryId: string | null): void => {
     const known = expected.get(fold(rel)) ?? { rel, specs: [] }
     known.specs.push({ bytes, sha256, entryId })
@@ -140,7 +159,11 @@ function findUnsettled(journal: readonly JournalEntry[], groupId: string): Journ
 
 async function cleanupHolding(ctx: AppContext, holdingEntryDir: string): Promise<void> {
   try {
-    await ctx.gate.run({ reason: 'mod-install', folderPath: null, ops: [{ op: 'remove', path: holdingEntryDir }] })
+    await ctx.gate.run({
+      reason: 'mod-install',
+      folderPath: null,
+      ops: [{ op: 'remove', path: holdingEntryDir }]
+    })
   } catch {
     // best effort; never hides the answer
   }
@@ -161,6 +184,56 @@ export interface InstallDeps {
   donorFor: DonorFor
 }
 
+/** What every kind of creation shares for install, Undo and delete (PR 3D-13: Picture, Photo and Modular). */
+export interface InstallableCreation {
+  project: Studio3dProject
+  version: number
+  installed: InstalledCopy | null
+}
+
+export interface InstallStore<T extends InstallableCreation> {
+  get(projectId: string): Promise<{ ok: true; stored: T | null } | { ok: false }>
+  update(projectId: string, change: (current: T) => T | null): Promise<T | null>
+  remove(projectId: string): Promise<boolean>
+}
+
+/** One kind of creation's way into Mods: its store, and how this build of it compiles. */
+export interface InstallSource<T extends InstallableCreation> {
+  store: InstallStore<T>
+  /**
+   * The package for this build: 'not-installable' while its donor is unmeasured (nothing reaches Mods),
+   * 'file-changed' when Sims Helper's own copy no longer matches what was saved.
+   */
+  compile(stored: T): Promise<CompileObjectResult | 'not-installable' | 'file-changed'>
+}
+
+/** Picture mode's source: its texture, its donor, and her colors. */
+export function pictureInstallSource(deps: InstallDeps): InstallSource<StoredStudio3dProject> {
+  return {
+    store: deps.store,
+    async compile(stored) {
+      const donor = deps.donorFor(stored.archetype)
+      if (!isInstallable(donor)) return 'not-installable'
+      const texture = await deps.store.readTexture(stored)
+      if (texture === null) return 'file-changed'
+      const { id: projectId, title } = stored.project
+      return compileSwatchPackage(
+        withSwatches(
+          pictureCompileInput({
+            projectId,
+            title,
+            archetype: stored.archetype,
+            aspect: stored.aspect,
+            texture,
+            donor
+          }),
+          stored.project.swatches
+        )
+      )
+    }
+  }
+}
+
 const projectLocks = new Map<string, object>()
 /** One lock per creation, shared by create, install and delete. */
 export function projectLock(projectId: string): object {
@@ -174,6 +247,15 @@ export function projectLock(projectId: string): object {
 
 /** Locks in the order the Mod Maker takes them: the project first, then one safety action at a time. */
 export async function installStudio3dProject(ctx: AppContext, deps: InstallDeps, req: { projectId: string }): Promise<FixOutcome> {
+  return await installCreation(ctx, pictureInstallSource(deps), req)
+}
+
+/** installStudio3dProject for any kind of creation. */
+export async function installCreation<T extends InstallableCreation>(
+  ctx: AppContext,
+  source: InstallSource<T>,
+  req: { projectId: string }
+): Promise<FixOutcome> {
   const projectId = req && typeof req === 'object' && typeof req.projectId === 'string' ? req.projectId : ''
   if (!STUDIO3D_PROJECT_ID.test(projectId)) {
     return await oneAtATime(ctx, async () => {
@@ -184,7 +266,7 @@ export async function installStudio3dProject(ctx: AppContext, deps: InstallDeps,
   return await oneAtATime(projectLock(projectId), () =>
     oneAtATime(ctx, async () => {
       await ctx.startupRecovery()
-      return await installLocked(ctx, deps, projectId)
+      return await installLocked(ctx, source, projectId)
     })
   )
 }
@@ -194,7 +276,7 @@ export async function installStudio3dProject(ctx: AppContext, deps: InstallDeps,
  * game: a copy found on disk, an install History shows stopped part way, or, when her Sims folder can't be found,
  * any install History still shows as done. Answers nothing-to-do once deleted, since nothing in her game changed.
  */
-export async function deleteStudio3dProject(ctx: AppContext, store: Studio3dStore, projectId: string): Promise<FixOutcome> {
+export async function deleteStudio3dProject<T extends InstallableCreation>(ctx: AppContext, store: InstallStore<T>, projectId: string): Promise<FixOutcome> {
   if (!STUDIO3D_PROJECT_ID.test(projectId)) return NOT_STARTED
   return await oneAtATime(projectLock(projectId), () =>
     oneAtATime(ctx, async () => {
@@ -217,22 +299,34 @@ export async function deleteStudio3dProject(ctx: AppContext, store: Studio3dStor
   )
 }
 
-async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: string): Promise<FixOutcome> {
+async function installLocked<T extends InstallableCreation>(ctx: AppContext, deps: InstallSource<T>, projectId: string): Promise<FixOutcome> {
   const groupId = studio3dGroupId(projectId)
   const got = await deps.store.get(projectId)
   if (!got.ok) return NOT_STARTED
   const stored = got.stored
   if (stored === null) return NOTHING_TO_DO
-  // An archetype whose donor is not measured never reaches Mods: the project says so in plain words.
-  const donor = deps.donorFor(stored.archetype)
-  if (!isInstallable(donor)) return NOT_STARTED
+  // A kind whose donor is not measured never reaches Mods: the project says so in plain words.
+  const ready = await deps.compile(stored)
+  if (ready === 'not-installable') return NOT_STARTED
 
   if (await isFiftyFiftyRunning(ctx.paths.stateDir)) return { status: 'refused', refusal: { why: 'fifty-fifty-running' } }
   const simsFolderPath = await resolveSimsFolder(ctx)
-  if (!simsFolderPath) return { status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } }
+  if (!simsFolderPath)
+    return {
+      status: 'refused',
+      refusal: { why: 'backup', reason: 'sims-folder-missing' }
+    }
   const game = await ctx.gameState().catch((): 'unknown' => 'unknown')
-  if (game === 'running') return { status: 'refused', refusal: { why: 'backup', reason: 'game-running' } }
-  if (game !== 'not-running') return { status: 'refused', refusal: { why: 'backup', reason: 'game-state-unknown' } }
+  if (game === 'running')
+    return {
+      status: 'refused',
+      refusal: { why: 'backup', reason: 'game-running' }
+    }
+  if (game !== 'not-running')
+    return {
+      status: 'refused',
+      refusal: { why: 'backup', reason: 'game-state-unknown' }
+    }
 
   // A History that cannot be read could hide an install of this creation: nothing moves without all of it.
   const journal = await readHistory(ctx)
@@ -246,14 +340,8 @@ async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: stri
     }
   }
 
-  const texture = await deps.store.readTexture(stored)
-  if (texture === null) return FILE_CHANGED
-  const compiled = compileSwatchPackage(
-    withSwatches(
-      pictureCompileInput({ projectId, title: stored.project.title, archetype: stored.archetype, aspect: stored.aspect, texture, donor }),
-      stored.project.swatches
-    )
-  )
+  if (ready === 'file-changed') return FILE_CHANGED
+  const compiled = ready
   if (!compiled.ok) return NOT_STARTED
 
   const onDisk = await reconcileInstall(simsFolderPath, journal, stored)
@@ -264,7 +352,13 @@ async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: stri
   const fileName = packageFileName(projectId)
 
   const record = async (entryId: string, rel: string): Promise<void> => {
-    const copy: InstalledCopy = { simsFolder: canonicalSims, rel, bytes: compiled.bytes.length, sha256: compiled.sha256, version: stored.version }
+    const copy: InstalledCopy = {
+      simsFolder: canonicalSims,
+      rel,
+      bytes: compiled.bytes.length,
+      sha256: compiled.sha256,
+      version: stored.version
+    }
     await deps.store.update(projectId, (current) => {
       if (current.version !== stored.version) return null
       current.installed = copy
@@ -330,14 +424,23 @@ async function installLocked(ctx: AppContext, deps: InstallDeps, projectId: stri
         folderPath: null,
         ops: [
           { op: 'mkdir', path: holdingModDir },
-          { op: 'write', path: holdingFile, data: compiled.bytes, mode: 'create' }
+          {
+            op: 'write',
+            path: holdingFile,
+            data: compiled.bytes,
+            mode: 'create'
+          }
         ]
       })
     } catch {
       await cleanupHolding(ctx, holdingEntryDir)
       return NOT_STARTED
     }
-    if (staged.status === 'refused') return { status: 'refused', refusal: { why: 'gate', refusal: staged.refusal } }
+    if (staged.status === 'refused')
+      return {
+        status: 'refused',
+        refusal: { why: 'gate', refusal: staged.refusal }
+      }
     if (staged.status === 'failed') {
       await cleanupHolding(ctx, holdingEntryDir)
       return NOT_STARTED

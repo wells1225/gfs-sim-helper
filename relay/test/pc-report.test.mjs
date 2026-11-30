@@ -191,3 +191,146 @@ describe('m8-relay pc-reports integration', () => {
     assert.deepEqual(t.seen(), { format: 1, seen: [PC2], skipped: [PC1] })
   })
 })
+
+function sampleOutcome(overrides = {}) {
+  return {
+    at: '2026-11-28T18:40:00.000Z',
+    by: 'install-all',
+    result: 'installed',
+    reason: 'none',
+    smokeTest: 'not-run',
+    components: [
+      { id: 'blender', state: 'installed' },
+      { id: 'blender-skills', state: 'installed' },
+      { id: 'autoremesher', state: 'installed' },
+    ],
+    ...overrides,
+  }
+}
+
+function decodedBody(mail) {
+  const body = mail.slice(mail.indexOf('\n\n') + 2)
+  return body.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+}
+
+describe('pc-report 3D add-on install outcome', () => {
+  it('keeps accepting a Phase 1 report without an outcome, unchanged, and its email has no install section', () => {
+    const phase1 = sampleReportObj()
+    const res = validatePcReport(JSON.stringify(phase1), PC1)
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.report, phase1)
+    assert.equal('addonOutcome' in res.report, false)
+    const body = decodedBody(buildPcReportEmail(SECRET_TO, res.report))
+    assert.ok(body.startsWith('Lila ran the 3D Creator PC Checker in Sims Helper.'))
+    assert.ok(!body.includes('3D add-on install'))
+    assert.ok(!body.includes('Smoke test'))
+    assert.ok(body.includes('Picked 3D setup:\n'))
+    assert.ok(body.includes('  Warnings:\n  none'))
+  })
+
+  it('accepts a known outcome, keeps only its known fields, and builds the install section', () => {
+    const outcome = { ...sampleOutcome(), note: 'C:\\Users\\Lila\\stray' }
+    outcome.components = [...outcome.components, { id: 'trellis-cpp', state: 'failed', detail: 'C:\\Users\\Lila' }]
+    const res = validatePcReport(JSON.stringify(sampleReportObj(PC1, { addonOutcome: outcome })), PC1)
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.report.addonOutcome, {
+      ...sampleOutcome(),
+      components: [...sampleOutcome().components, { id: 'trellis-cpp', state: 'failed' }],
+    })
+    const mail = buildPcReportEmail(SECRET_TO, res.report)
+    assert.ok(!mail.includes('Lila\\'))
+    assert.match(mail, /^Subject: \[Sims Helper\] 3D add-on install: Installed, smoke test not run yet \/ NVIDIA GeForce RTX 5060/m)
+    const body = decodedBody(mail)
+    assert.ok(body.startsWith('Lila ran the 3D add-on install in Sims Helper.'))
+    assert.ok(body.includes('3D add-on install:'))
+    assert.ok(body.includes('  Result: Installed (Install all, 2026-11-28T18:40:00.000Z)'))
+    assert.ok(body.includes('  Reason: no problem (none)'))
+    assert.ok(body.includes('  Smoke test: not run yet'))
+    assert.ok(body.includes('    - blender: installed'))
+    assert.ok(body.includes('    - trellis-cpp: failed'))
+    assert.ok(body.includes('Picked 3D setup (shortened to fit; the PC check email has the full pick):'))
+    assert.ok(body.includes('  Warnings:\n  not included in this report'))
+    assert.ok(!body.includes('  Warnings:\n  none'))
+  })
+
+  it('words a failed and a stopped install, and an empty component list', () => {
+    const failed = validatePcReport(
+      JSON.stringify(sampleReportObj(PC1, { addonOutcome: sampleOutcome({ result: 'failed', reason: 'check-failed', smokeTest: 'failed', components: [] }) })),
+      PC1,
+    )
+    assert.equal(failed.ok, true)
+    const failedBody = decodedBody(buildPcReportEmail(SECRET_TO, failed.report))
+    assert.ok(failedBody.includes('  Result: Failed'))
+    assert.ok(failedBody.includes('did not match its pinned size or SHA-256 (check-failed)'))
+    assert.ok(failedBody.includes('  Smoke test: failed'))
+    assert.ok(failedBody.includes('    (not listed)'))
+
+    const stopped = validatePcReport(
+      JSON.stringify(sampleReportObj(PC1, { addonOutcome: sampleOutcome({ result: 'cancelled', by: 'continue', smokeTest: 'passed' }) })),
+      PC1,
+    )
+    assert.equal(stopped.ok, true)
+    const stoppedBody = decodedBody(buildPcReportEmail(SECRET_TO, stopped.report))
+    assert.ok(stoppedBody.includes('  Result: Stopped (Continue,'))
+    assert.ok(stoppedBody.includes('  Reason: she pressed Cancel (none)'))
+    assert.ok(stoppedBody.includes('  Smoke test: passed'))
+  })
+
+  const marker = 'PRIVATE-OUTCOME-MARKER'
+  for (const [label, outcome, expected] of [
+    ['not an object', [], /addonOutcome is not an object/],
+    ['null', null, /addonOutcome is not an object/],
+    ['bad time', sampleOutcome({ at: marker }), /addonOutcome\.at/],
+    ['missing time', sampleOutcome({ at: undefined }), /addonOutcome\.at/],
+    ['unknown by', sampleOutcome({ by: marker }), /addonOutcome\.by/],
+    ['unknown result', sampleOutcome({ result: marker }), /addonOutcome\.result/],
+    ['unknown reason', sampleOutcome({ reason: marker }), /addonOutcome\.reason/],
+    ['unknown smoke test', sampleOutcome({ smokeTest: marker }), /addonOutcome\.smokeTest/],
+    ['components not a list', sampleOutcome({ components: marker }), /addonOutcome\.components is not a short list/],
+    [
+      'eleven components',
+      sampleOutcome({ components: Array.from({ length: 11 }, () => ({ id: 'blender', state: 'installed' })) }),
+      /addonOutcome\.components is not a short list/,
+    ],
+    ['unknown component id', sampleOutcome({ components: [{ id: marker, state: 'installed' }] }), /components has a bad entry/],
+    ['unknown component state', sampleOutcome({ components: [{ id: 'blender', state: marker }] }), /components has a bad entry/],
+    ['component not an object', sampleOutcome({ components: ['blender'] }), /components has a bad entry/],
+  ]) {
+    it(`rejects a malformed outcome without quoting it: ${label}`, () => {
+      const res = validatePcReport(JSON.stringify(sampleReportObj(PC1, { addonOutcome: outcome })), PC1)
+      assert.equal(res.ok, false)
+      assert.match(res.reason, expected)
+      assert.ok(!res.reason.includes(marker))
+    })
+  }
+
+  it('keeps the 4 KB file cap with an outcome present', () => {
+    const padded = sampleReportObj(PC1, { addonOutcome: sampleOutcome(), pad: 'A'.repeat(4096) })
+    const res = validatePcReport(JSON.stringify(padded), PC1)
+    assert.equal(res.ok, false)
+    assert.match(res.reason, /larger than 4096/)
+  })
+})
+
+describe('m8-relay pc-reports with an install outcome', () => {
+  let t
+  beforeEach(() => {
+    t = makeEnv()
+  })
+  afterEach(() => {
+    t.assertNoSecrets()
+    t.cleanup()
+  })
+
+  it('emails the install section for a report that carries one, beside a plain PC check report', async () => {
+    t.addPcReport(PC1)
+    t.addPcReport(PC2, { addonOutcome: sampleOutcome({ result: 'failed', reason: 'offline' }) })
+    const r = await t.run(RELAY)
+    assert.equal(r.code, 0, r.stderr)
+    const mails = t.mails().map(decodedBody)
+    assert.equal(mails.length, 2)
+    assert.equal(mails.filter((m) => m.includes('3D add-on install:')).length, 1)
+    assert.ok(mails.some((m) => m.includes('  Reason: the PC was offline (offline)')))
+    assert.deepEqual(t.seen().seen, [PC1, PC2])
+  })
+})

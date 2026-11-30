@@ -16,14 +16,24 @@ import { resolveSimsFolder } from '../maker/sims.ts'
 import type { AppContext } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { deleteStudio3dProject, installStudio3dProject, projectLock, reconcileInstall, studio3dGroupId } from './install/install.ts'
+import {
+  deleteStudio3dProject,
+  installCreation,
+  installStudio3dProject,
+  projectLock,
+  reconcileInstall,
+  studio3dGroupId,
+  type InstallableCreation,
+  type InstallStore
+} from './install/install.ts'
 import { BPY_GUARD_MODULE } from './bpy/guard.ts'
 import { judgeBpyScript } from './bpy/verdict.ts'
 import { createDescribeEngine, type DescribeEngineDeps } from './engine/describe.ts'
-import { createDescribeSandbox } from './engine/sandbox.ts'
+import { createDescribeSandbox, type DescribeSandbox } from './engine/sandbox.ts'
 import { createDescribeStore, type StoredDescribeProject } from './engine/store.ts'
 import { decodePng, encodePng } from './package/index.ts'
 import { planSwatches, swatchPreviewTexture } from './package/swatch.ts'
+import { createMadeCreator, keepColors, type MadeCreatorOptions } from './modular/creator.ts'
 import { createStudio3dStore, sha256Hex, STUDIO3D_PROJECT_ID, type StoredStudio3dProject } from './projects/store.ts'
 import {
   averageArgb,
@@ -47,9 +57,15 @@ export type Studio3dCreatorChannel =
   | 'studio3d:install'
   | 'studio3d:delete-project'
 
-const NOT_STARTED: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
+const NOT_STARTED: FixOutcome = {
+  status: 'refused',
+  refusal: { why: 'not-started' }
+}
 /** delete-project's answer when only Sims Helper's own copy went: nothing in her game folder changed. */
-const NOTHING_TO_DO: FixOutcome = { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
+const NOTHING_TO_DO: FixOutcome = {
+  status: 'refused',
+  refusal: { why: 'out-of-date', detail: 'nothing-to-do' }
+}
 
 const PICKED_BYTES_AT_MOST = 25 * 1024 * 1024
 const PNG_BYTES_AT_MOST = 8 * 1024 * 1024
@@ -59,7 +75,10 @@ const TITLE_CODE_POINTS_AT_MOST = 60
 const NAME_CODE_POINTS_AT_MOST = 80
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 
-const DEFAULT_TITLE: Record<PictureArchetype, string> = { 'wall-painting': 'My painting', rug: 'My rug' }
+const DEFAULT_TITLE: Record<PictureArchetype, string> = {
+  'wall-painting': 'My painting',
+  rug: 'My rug'
+}
 
 /** What she reads on a creation whose kind cannot go into the game yet (its donor object is not measured). */
 export const NOT_INSTALLABLE_YET: Record<PictureArchetype, string> = {
@@ -72,7 +91,14 @@ const NOT_SAVED = 'Sims Helper could not save your creation. Try again in a mome
 
 function notReadyPreview(req: Studio3dCreateRequest | undefined): Studio3dCreatePreview {
   const projectId = typeof req?.projectId === 'string' && STUDIO3D_PROJECT_ID.test(req.projectId) ? req.projectId : ''
-  return { id: '', projectId, text: '', sendsToClaude: false, eligibility: { kind: 'not-ready' }, estimatedMaxCents: 0 }
+  return {
+    id: '',
+    projectId,
+    text: '',
+    sendsToClaude: false,
+    eligibility: { kind: 'not-ready' },
+    estimatedMaxCents: 0
+  }
 }
 
 /** The PNG, JPEG or WebP signature at the start of a file, else null. */
@@ -108,6 +134,8 @@ export interface Studio3dCreatorOptions {
   donorFor?: DonorFor // defaults to the shipped templates' donors
   /** Describe it (PR 3D-8): tests swap the sandbox, the pipeline and the wait; the verdict and guard stay real. */
   describe?: Partial<Pick<DescribeEngineDeps, 'sandboxState' | 'runPipeline' | 'cancelPipeline' | 'qaWaitMs'>>
+  /** Photo to 3D and the Modular builder (PR 3D-13): tests swap Photo to 3D's steps; the kit and checks stay real. */
+  made?: MadeCreatorOptions
 }
 
 /** What she reads on a Describe it creation: these kinds have no measured donor object yet (PR 3D-10 / Tyler). */
@@ -119,8 +147,15 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   const donorFor = options.donorFor ?? shippedDonorFor
   const store = createStudio3dStore({ gate: ctx.gate, paths: ctx.paths })
   const pending = new Map<string, Pending>()
-  const describeStore = createDescribeStore({ gate: ctx.gate, paths: ctx.paths })
-  const sandbox = options.describe?.runPipeline === undefined || options.describe?.sandboxState === undefined ? createDescribeSandbox(ctx) : null
+  const describeStore = createDescribeStore({
+    gate: ctx.gate,
+    paths: ctx.paths
+  })
+  let sandbox: DescribeSandbox | null =
+    options.describe?.runPipeline === undefined || options.describe?.sandboxState === undefined ? createDescribeSandbox(ctx) : null
+  // Photo to 3D shares this one sandbox, so one job manager runs every job (made on first use in tests).
+  const sharedSandbox = (): DescribeSandbox => (sandbox ??= createDescribeSandbox(ctx))
+  const made = createMadeCreator(ctx, sharedSandbox, options.made)
   const describe = createDescribeEngine({
     ctx,
     store: describeStore,
@@ -133,7 +168,10 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   })
 
   const presentDescribe = (stored: StoredDescribeProject): Studio3dProject => {
-    const project = { ...stored.project, swatches: stored.project.swatches.map((s) => ({ ...s })) }
+    const project = {
+      ...stored.project,
+      swatches: stored.project.swatches.map((s) => ({ ...s }))
+    }
     // A creation whose checks were cut off (the app closed) is kept as it is: built and ready.
     if (project.status === 'building' && !describe.isActive(project.id)) project.status = 'ready'
     project.lastError = DESCRIBE_NOT_INSTALLABLE_YET
@@ -141,13 +179,32 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   }
   const pendingColors = new Map<string, { at: number; projectId: string; swatches: unknown }>() // PR 3D-9
 
-  const installNote = (archetype: PictureArchetype): string | null =>
-    isInstallable(donorFor(archetype)) ? null : NOT_INSTALLABLE_YET[archetype]
+  /** Saves her color list on a creation in either store; the original's chip stays as it is. */
+  const saveColors = <T extends InstallableCreation>(target: InstallStore<T>, projectId: string, specs: unknown): Promise<T | null> =>
+    target.update(projectId, (current) => {
+      const original = current.project.swatches[0]
+      const swatches = original === undefined ? null : planSwatches(original, specs)
+      if (swatches === null) return null
+      current.project.swatches = swatches
+      current.project.swatchCount = swatches.length
+      current.project.updatedAt = ctx.clock.now().toISOString()
+      return current
+    })
+
+  const installNote = (archetype: PictureArchetype): string | null => (isInstallable(donorFor(archetype)) ? null : NOT_INSTALLABLE_YET[archetype])
 
   /** The project as she sees it: what is in Mods now, read from History and the file itself. */
-  async function present(stored: StoredStudio3dProject, sims: string | null, journal: Awaited<ReturnType<typeof readHistory>>): Promise<Studio3dProject> {
-    const project = { ...stored.project, swatches: stored.project.swatches.map((s) => ({ ...s })) }
-    project.lastError = installNote(stored.archetype)
+  async function present(
+    stored: InstallableCreation,
+    note: string | null,
+    sims: string | null,
+    journal: Awaited<ReturnType<typeof readHistory>>
+  ): Promise<Studio3dProject> {
+    const project = {
+      ...stored.project,
+      swatches: stored.project.swatches.map((s) => ({ ...s }))
+    }
+    project.lastError = note
     const onDisk = sims !== null && journal !== null ? await reconcileInstall(sims, journal, stored) : null
     if (onDisk?.ok) {
       const newest = onDisk.active.find((file) => file.sha256 === stored.installed?.sha256) ?? onDisk.active[onDisk.active.length - 1]
@@ -171,10 +228,17 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       if (!enabled) return []
       await ctx.startupRecovery()
       const stored = await store.list()
+      const madeList = await made.store.list()
       const out: Studio3dProject[] = (await describeStore.list()).map(presentDescribe)
-      if (stored.length === 0 && out.length === 0) return []
-      const [journal, sims] = stored.length === 0 ? [null, null] : await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)])
-      for (const item of stored) out.push(await present(item, sims, journal))
+      if (stored.length === 0 && madeList.length === 0 && out.length === 0) return []
+      const installable = stored.length + madeList.length > 0
+      const [journal, sims] = installable ? await Promise.all([readHistory(ctx), resolveSimsFolder(ctx)]) : [null, null]
+      for (const item of stored) out.push(await present(item, installNote(item.archetype), sims, journal))
+      for (const item of madeList) {
+        const project = await present(item, made.installNote(item), sims, journal)
+        if (project.status === 'building' && !made.isActive(project.id)) project.status = 'ready'
+        out.push(project)
+      }
       return out.sort((a, b) => (a.updatedAt === b.updatedAt ? (a.id < b.id ? 1 : -1) : a.updatedAt < b.updatedAt ? 1 : -1))
     },
 
@@ -183,9 +247,12 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       const lod = req.lod === 1 || req.lod === 2 ? req.lod : 0
       const got = await store.get(req.projectId)
       if (got.ok && got.stored === null) {
-        const made = await describeStore.get(req.projectId)
-        if (!made.ok || made.stored === null) return null
-        const read = await describeStore.readMesh(made.stored, lod)
+        const fromMade = await made.store.get(req.projectId)
+        if (!fromMade.ok) return null
+        if (fromMade.stored !== null) return await made.previewMesh(fromMade.stored, lod, req.swatchIndex ?? 0)
+        const described = await describeStore.get(req.projectId)
+        if (!described.ok || described.stored === null) return null
+        const read = await describeStore.readMesh(described.stored, lod)
         if (read === null) return null
         const { mesh, texture: image } = read
         return {
@@ -211,7 +278,11 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
         normals: geom.normals,
         uvs: geom.uvs,
         indices: Uint32Array.from(geom.indices),
-        texture: { width: texture.width, height: texture.height, rgba: texture.rgba },
+        texture: {
+          width: texture.width,
+          height: texture.height,
+          rgba: texture.rgba
+        },
         bounds: geom.bounds
       }
     },
@@ -243,6 +314,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
 
     async 'studio3d:create-preview'(req): Promise<Studio3dCreatePreview> {
       if (enabled && req?.mode === 'describe') return await describe.preview(req)
+      if (enabled && req && made.isMadeRequest(req) && req.swatches === undefined) return await made.preview(req)
       // Her color list for a creation she already has (PR 3D-9): checked again when she saves it.
       if (enabled && req && req.swatches !== undefined) {
         if (typeof req.projectId !== 'string' || !STUDIO3D_PROJECT_ID.test(req.projectId)) return notReadyPreview(req)
@@ -257,7 +329,14 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
         const id = `s3c-${ctx.newId()}`
         pendingColors.set(id, { at: now, projectId: req.projectId, swatches })
         const text = 'Your colors stay on this PC. Nothing is sent anywhere.'
-        return { id, projectId: req.projectId, text, sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0 }
+        return {
+          id,
+          projectId: req.projectId,
+          text,
+          sendsToClaude: false,
+          eligibility: { kind: 'ok' },
+          estimatedMaxCents: 0
+        }
       }
       if (!enabled || !req || req.mode !== 'picture' || !isPictureArchetype(req.archetype)) return notReadyPreview(req)
       const imagePng = req.imagePng
@@ -267,7 +346,13 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       for (const [id, item] of pending) if (now - item.at > PREVIEW_LIFE_MS) pending.delete(id)
       while (pending.size >= PREVIEWS_AT_MOST) pending.delete(pending.keys().next().value!)
       const id = `s3p-${ctx.newId()}`
-      pending.set(id, { at: now, projectId, archetype: req.archetype, title: cleanTitle(req.title, req.archetype), imagePng: new Uint8Array(imagePng) })
+      pending.set(id, {
+        at: now,
+        projectId,
+        archetype: req.archetype,
+        title: cleanTitle(req.title, req.archetype),
+        imagePng: new Uint8Array(imagePng)
+      })
       return {
         id,
         projectId: projectId ?? '',
@@ -282,22 +367,29 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       if (!enabled) return { status: 'not-ready' }
       const previewId = req && typeof req.previewId === 'string' ? req.previewId : ''
       if (previewId.startsWith('s3d-')) return await describe.create(previewId)
+      if (made.isMadePreview(previewId)) return await made.create(previewId)
       const colors = pendingColors.get(previewId)
       pendingColors.delete(previewId)
       if (colors !== undefined) {
         if (ctx.clock.now().getTime() - colors.at > PREVIEW_LIFE_MS) return { status: 'not-ready' }
-        const saved = await oneAtATime(projectLock(colors.projectId), () =>
-          store.update(colors.projectId, (current) => {
-            const original = current.project.swatches[0]
-            const swatches = original === undefined ? null : planSwatches(original, colors.swatches)
-            if (swatches === null) return null
-            current.project.swatches = swatches
-            current.project.swatchCount = swatches.length
-            current.project.updatedAt = ctx.clock.now().toISOString()
-            return current
-          })
+        const fromMade = await made.store.get(colors.projectId)
+        if (!fromMade.ok)
+          return {
+            status: 'failed',
+            projectId: colors.projectId,
+            why: 'error',
+            message: NOT_SAVED
+          }
+        const saved = await oneAtATime(projectLock(colors.projectId), (): Promise<InstallableCreation | null> =>
+          fromMade.stored !== null ? saveColors(made.store, colors.projectId, colors.swatches) : saveColors(store, colors.projectId, colors.swatches)
         )
-        if (saved === null) return { status: 'failed', projectId: colors.projectId, why: 'error', message: NOT_SAVED }
+        if (saved === null)
+          return {
+            status: 'failed',
+            projectId: colors.projectId,
+            why: 'error',
+            message: NOT_SAVED
+          }
         return { status: 'ready', project: saved.project }
       }
       const item = pending.get(previewId)
@@ -307,62 +399,97 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       let fitted
       try {
         const image = decodePng(item.imagePng)
-        fitted = { aspect: { width: image.width, height: image.height }, texture: fitTexture(image) }
+        fitted = {
+          aspect: { width: image.width, height: image.height },
+          texture: fitTexture(image)
+        }
       } catch {
-        return { status: 'failed', projectId: item.projectId, why: 'invalid-output', message: UNREADABLE_PICTURE }
+        return {
+          status: 'failed',
+          projectId: item.projectId,
+          why: 'invalid-output',
+          message: UNREADABLE_PICTURE
+        }
       }
       const texturePng = encodePng(fitted.texture)
       const textureSha256 = sha256Hex(texturePng)
       const nowIso = ctx.clock.now().toISOString()
       const geom = buildPictureGeometry(item.archetype, fitted.aspect)
-      const swatch = { index: 0, name: 'Original', colorHex: hexOf(averageArgb(fitted.texture)) }
+      const swatch = {
+        index: 0,
+        name: 'Original',
+        colorHex: hexOf(averageArgb(fitted.texture))
+      }
 
-      const build = (previous: StoredStudio3dProject | null, id: string): StoredStudio3dProject => ({
-        project: {
-          id,
-          createdAt: previous?.project.createdAt ?? nowIso,
-          updatedAt: nowIso,
-          title: item.title,
-          mode: 'picture',
+      const build = (previous: StoredStudio3dProject | null, id: string): StoredStudio3dProject => {
+        // Remaking keeps the colors she added (PR 3D-9's note): each is a tint of the new picture.
+        const swatches = keepColors(swatch, previous?.project.swatches)
+        return {
+          project: {
+            id,
+            createdAt: previous?.project.createdAt ?? nowIso,
+            updatedAt: nowIso,
+            title: item.title,
+            mode: 'picture',
+            archetype: item.archetype,
+            status: 'ready',
+            swatchCount: swatches.length,
+            swatches,
+            triangles: geom.indices.length / 3,
+            spentCents: previous?.project.spentCents ?? 0,
+            installedFolder: previous?.project.installedFolder ?? null,
+            installedGroupId: previous?.project.installedGroupId ?? null,
+            lastEntryId: previous?.project.lastEntryId ?? null,
+            lastError: installNote(item.archetype)
+          },
           archetype: item.archetype,
-          status: 'ready',
-          swatchCount: 1,
-          swatches: [swatch],
-          triangles: geom.indices.length / 3,
-          spentCents: previous?.project.spentCents ?? 0,
-          installedFolder: previous?.project.installedFolder ?? null,
-          installedGroupId: previous?.project.installedGroupId ?? null,
-          lastEntryId: previous?.project.lastEntryId ?? null,
-          lastError: installNote(item.archetype)
-        },
-        archetype: item.archetype,
-        aspect: fitted.aspect,
-        version: previous === null ? 1 : previous.version + 1,
-        textureSha256,
-        installed: previous?.installed ?? null
-      })
+          aspect: fitted.aspect,
+          version: previous === null ? 1 : previous.version + 1,
+          textureSha256,
+          installed: previous?.installed ?? null
+        }
+      }
 
       const id = item.projectId ?? `s3-${ctx.newId()}`
-      if (!STUDIO3D_PROJECT_ID.test(id)) return { status: 'failed', projectId: null, why: 'error', message: NOT_SAVED }
+      if (!STUDIO3D_PROJECT_ID.test(id))
+        return {
+          status: 'failed',
+          projectId: null,
+          why: 'error',
+          message: NOT_SAVED
+        }
       return await oneAtATime(projectLock(id), async () => {
         let previous: StoredStudio3dProject | null = null
         if (item.projectId !== null) {
           const got = await store.get(item.projectId)
           if (!got.ok || got.stored === null || got.stored.archetype !== item.archetype) {
-            return { status: 'failed', projectId: item.projectId, why: 'error', message: NOT_SAVED }
+            return {
+              status: 'failed',
+              projectId: item.projectId,
+              why: 'error',
+              message: NOT_SAVED
+            }
           }
           previous = got.stored
         }
         const next = build(previous, id)
         const saved = await store.save(next, texturePng)
-        if (!saved) return { status: 'failed', projectId: item.projectId, why: 'error', message: NOT_SAVED }
+        if (!saved)
+          return {
+            status: 'failed',
+            projectId: item.projectId,
+            why: 'error',
+            message: NOT_SAVED
+          }
         return { status: 'ready', project: next.project }
       })
     },
 
     async 'studio3d:job-cancel'(req) {
       if (!enabled) return { status: 'nothing-running' }
-      return await describe.cancel(req?.jobId) // Picture mode runs no jobs
+      const photo = made.cancel(req?.jobId)
+      if (photo.status === 'cancelled') return photo
+      return await describe.cancel(req?.jobId) // Picture mode and the builder run no jobs
     },
 
     async 'studio3d:qa-sheet'(req) {
@@ -374,8 +501,11 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
       // Describe it creations have no measured donor yet, so they never go into her game in this version.
-      const made = await describeStore.get(projectId)
-      if (!made.ok || made.stored !== null) return NOT_STARTED
+      const described = await describeStore.get(projectId)
+      if (!described.ok || described.stored !== null) return NOT_STARTED
+      const fromMade = await made.store.get(projectId)
+      if (!fromMade.ok) return NOT_STARTED
+      if (fromMade.stored !== null) return made.isActive(projectId) ? NOT_STARTED : await installCreation(ctx, made.installSource, req)
       return await installStudio3dProject(ctx, { store, donorFor }, req)
     },
 
@@ -383,13 +513,16 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     async 'studio3d:delete-project'(req) {
       if (!enabled) return NOT_STARTED
       const projectId = req && typeof req.projectId === 'string' ? req.projectId : ''
-      const made = await describeStore.get(projectId)
-      if (!made.ok) return NOT_STARTED
-      if (made.stored !== null) {
+      const described = await describeStore.get(projectId)
+      if (!described.ok) return NOT_STARTED
+      if (described.stored !== null) {
         // Never installed (see install above), so only Sims Helper's own copy goes.
-        if (describe.isActive(projectId) || made.stored.project.installedFolder !== null) return NOT_STARTED
+        if (describe.isActive(projectId) || described.stored.project.installedFolder !== null) return NOT_STARTED
         return (await describeStore.remove(projectId)) ? NOTHING_TO_DO : NOT_STARTED
       }
+      const fromMade = await made.store.get(projectId)
+      if (!fromMade.ok) return NOT_STARTED
+      if (fromMade.stored !== null) return made.isActive(projectId) ? NOT_STARTED : await deleteStudio3dProject(ctx, made.store, projectId)
       return await deleteStudio3dProject(ctx, store, projectId)
     }
   }
