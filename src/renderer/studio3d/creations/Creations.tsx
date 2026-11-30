@@ -101,7 +101,7 @@ function CreationCard({
         {open && mesh === 'loading' && <p className="text-sm text-muted-foreground">Getting the 3D view ready…</p>}
         {open && mesh === 'missing' && <p className="text-sm text-muted-foreground">Sims Helper couldn’t show this one in 3D right now.</p>}
         {open && mesh !== null && typeof mesh === 'object' && <Viewer mesh={mesh} label={project.title} />}
-        {open && <SwatchPicker project={project} selected={swatchIndex} onSelect={setSwatchIndex} onSaved={onChanged} />}
+        {open && project.mode !== 'describe' && <SwatchPicker project={project} selected={swatchIndex} onSelect={setSwatchIndex} onSaved={onChanged} />}
 
         {outcome !== null && (
           <Alert variant={outcome.tone}>

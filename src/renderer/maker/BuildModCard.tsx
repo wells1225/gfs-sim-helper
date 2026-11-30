@@ -11,7 +11,8 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
-  Wand2
+  Wand2,
+  Box
 } from 'lucide-react'
 import type { FormEvent } from 'react'
 import type {
@@ -69,6 +70,8 @@ export interface BuildModCardProps {
   onInstall(project: MakerProject): void
   onOpenKeySetup(): void
   onAskTyler(): void
+  /** v0.6.0 (PR 3D-8): open the 3D Creator with her words when the idea is an object it makes. */
+  onOpen3dCreator?(): void
 }
 
 export function BuildModCard({
@@ -91,7 +94,8 @@ export function BuildModCard({
   onMakeAnother,
   onInstall,
   onOpenKeySetup,
-  onAskTyler
+  onAskTyler,
+  onOpen3dCreator
 }: BuildModCardProps) {
   const charLength = countChars(prompt)
   const overLimit = charLength > MAX_MOD_PROMPT_CHARS
@@ -301,10 +305,21 @@ export function BuildModCard({
               <div className="flex items-start gap-2.5">
                 <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <div className="flex flex-1 flex-col gap-2">
-                  <AlertTitle>Ask Tyler for this one</AlertTitle>
+                  <AlertTitle>{buildStep.preview.eligibility.why === 'use-3d-creator' ? 'Make this in the 3D Creator' : 'Ask Tyler for this one'}</AlertTitle>
                   <AlertDescription>{buildStep.preview.eligibility.message}</AlertDescription>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <Button size="sm" onClick={onAskTyler}>
+                    {buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator && (
+                      <Button size="sm" onClick={onOpen3dCreator}>
+                        <Box className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                        Open the 3D Creator
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator ? 'outline' : 'default'}
+                      className={buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator ? 'bg-card text-foreground' : undefined}
+                      onClick={onAskTyler}
+                    >
                       <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                       Ask Tyler instead
                     </Button>
@@ -406,9 +421,15 @@ export function BuildModCard({
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div className="flex flex-1 flex-col gap-2">
-              <AlertTitle>Send this idea to Tyler instead</AlertTitle>
+              <AlertTitle>{buildStep.why === 'use-3d-creator' ? 'Make this in the 3D Creator' : 'Send this idea to Tyler instead'}</AlertTitle>
               <AlertDescription>{buildStep.message}</AlertDescription>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {buildStep.why === 'use-3d-creator' && onOpen3dCreator && (
+                  <Button size="sm" onClick={onOpen3dCreator}>
+                    <Box className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                    Open the 3D Creator
+                  </Button>
+                )}
                 <Button size="sm" onClick={onAskTyler}>
                   <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Ask Tyler instead

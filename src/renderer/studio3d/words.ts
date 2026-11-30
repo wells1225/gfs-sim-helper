@@ -1,5 +1,6 @@
 import type { FixOutcome, Studio3dArchetype, Studio3dPickedImage, Studio3dProject } from '../../shared/model.ts'
 import { refusalMessage, type RefusalCopy } from '../fixes/words.ts'
+import { DESCRIBE_KINDS } from './describe/words.ts'
 
 export const PICTURE_KINDS = [
   { archetype: 'wall-painting', name: 'Wall painting', detail: 'Hang your picture on a wall, in a thin frame.' },
@@ -11,7 +12,7 @@ export type PictureKind = (typeof PICTURE_KINDS)[number]['archetype']
 export const TITLE_CHARS_AT_MOST = 60
 
 export function kindName(archetype: Studio3dArchetype): string {
-  return PICTURE_KINDS.find((kind) => kind.archetype === archetype)?.name ?? 'Creation'
+  return [...PICTURE_KINDS, ...DESCRIBE_KINDS].find((kind) => kind.archetype === archetype)?.name ?? 'Creation'
 }
 
 export function pickedProblem(picked: Exclude<Studio3dPickedImage, { status: 'picked' } | { status: 'cancelled' }>): string {

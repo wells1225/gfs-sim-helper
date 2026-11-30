@@ -1,0 +1,79 @@
+// Describe it's way into the sandbox (PR 3D-8): the real job manager, admit.ts and the launcher, made only when
+// first needed. Fail closed (Tyler, 2026-11-28): no Windows, no sandbox-run.exe beside the app, or no pinned
+// Blender answers "off" and nothing starts. launch.ts reads process.resourcesPath when it loads, so it is loaded
+// here on first use only, never in tests.
+import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { studio3dPaths } from '../../app-paths.ts'
+import type { AppContext } from '../../ports.ts'
+import { readInstalled } from '../addon/state.ts'
+import { resolvePinnedBlender, runBlenderPipeline } from '../blender/pipeline.ts'
+import type { BlenderPipelineRequest, BlenderPipelineResult } from '../blender/types.ts'
+import { admitStart } from '../run/admit.ts'
+import { readFileFacts } from '../run/facts.ts'
+import { createJobManager, type JobManager } from '../run/jobs.ts'
+import type { SandboxLauncher } from '../run/protocol.ts'
+import { probeVram } from '../run/vram.ts'
+import type { SandboxState } from './describe.ts'
+
+export interface DescribeSandbox {
+  state(): Promise<SandboxState>
+  run(request: BlenderPipelineRequest): Promise<BlenderPipelineResult>
+  cancel(): boolean
+}
+
+async function isPlainFile(path: string): Promise<boolean> {
+  try {
+    const info = await lstat(path)
+    return info.isFile() && !info.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
+  const paths = studio3dPaths(ctx.paths)
+  let jobs: JobManager | null = null
+
+  async function jobManager(): Promise<JobManager> {
+    if (jobs !== null) return jobs
+    const { sandboxLauncher } = (await import('../run/launch.ts')) as { sandboxLauncher: SandboxLauncher }
+    jobs = createJobManager({
+      gate: ctx.gate,
+      paths: { toolsDir: paths.toolsDir, outboxDir: paths.outboxDir, workDir: paths.workDir },
+      newId: () => `d${ctx.newId()}`,
+      gameState: () => ctx.gameState(),
+      holdGpuJob: () => ctx.holdGpuJob(),
+      launcher: sandboxLauncher,
+      admit: (request) => admitStart(request, { gameState: () => ctx.gameState(), fileFacts: readFileFacts, probeVram: () => probeVram(sandboxLauncher) })
+    })
+    return jobs
+  }
+
+  async function blender(): Promise<ReturnType<typeof resolvePinnedBlender>> {
+    try {
+      return resolvePinnedBlender(paths.toolsDir, await readInstalled(paths))
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    async state() {
+      const resources = (process as { resourcesPath?: unknown }).resourcesPath
+      if (process.platform !== 'win32' || typeof resources !== 'string' || resources === '') return { kind: 'sandbox-off' }
+      if (!(await isPlainFile(join(resources, 'sandbox-run.exe')))) return { kind: 'sandbox-off' }
+      return (await blender()) === null ? { kind: 'needs-blender' } : { kind: 'ok' }
+    },
+
+    async run(request) {
+      const pinned = await blender()
+      if (pinned === null) {
+        return { status: 'failed', jobId: null, why: 'error', message: 'The 3D tools need to be set up first.', detail: 'blender not installed' }
+      }
+      return runBlenderPipeline(request, { jobs: await jobManager(), blenderToolDir: pinned.toolDir, blenderExe: pinned.exe })
+    },
+
+    cancel: () => jobs?.cancel() ?? false
+  }
+}

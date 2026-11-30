@@ -10,13 +10,25 @@ import type {
   Gate,
   GateResult,
   KeyStoreDeps,
+  MakerImageBlock,
   MakerMessage,
   MakerReply,
   MakerUsage,
+  MakerVisionMessage,
   SafeStorageLike,
   WriteRequest
 } from '../ports.ts'
-import { clearKey, generateWithKey, guardedFetch, keyStatus, sendWithKey, setKey } from './key-store.ts'
+import { encodePng } from '../studio3d/package/png.ts'
+import {
+  MAKER_IMAGE_BYTES_AT_MOST,
+  clearKey,
+  generateVisionWithKey,
+  generateWithKey,
+  guardedFetch,
+  keyStatus,
+  sendWithKey,
+  setKey
+} from './key-store.ts'
 
 // The real reader, with a note of every file opened and how many bytes were read from it.
 const reads = vi.hoisted(() => ({ opened: [] as { file: string; size: number; bytesRead: number; closed: boolean }[] }))
@@ -1482,5 +1494,556 @@ describe('the built-in maker transport (the real SDK on a fake fetch)', () => {
     answerWith(() => json(200, { hello: 'world' }))
     expect(await generateWithKey(await stored(), MAKER_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
     expect(output).toEqual([])
+  })
+})
+
+// ── The 3D Creator, "Describe it" (v0.6.0): generateVisionWithKey
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+/** One PNG chunk. The check sum is left at zero: the key store reads the structure, the API reads the pixels. */
+function pngChunk(type: string, data: Uint8Array | number[] = []): Uint8Array {
+  const body = Uint8Array.from(data)
+  const chunk = new Uint8Array(12 + body.length)
+  new DataView(chunk.buffer).setUint32(0, body.length, false)
+  for (let i = 0; i < 4; i += 1) chunk[4 + i] = type.charCodeAt(i)
+  chunk.set(body, 8)
+  return chunk
+}
+
+function ihdr(width: number, height: number, rest: number[] = [8, 6, 0, 0, 0]): Uint8Array {
+  const data = new Uint8Array(13)
+  const view = new DataView(data.buffer)
+  view.setUint32(0, width, false)
+  view.setUint32(4, height, false)
+  data.set(rest, 8)
+  return pngChunk('IHDR', data)
+}
+
+function pngOf(...chunks: Uint8Array[]): Uint8Array {
+  const parts = [Uint8Array.from(PNG_SIGNATURE), ...chunks]
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
+}
+
+/** A PNG of this size as far as its structure says, with made-up pixel bytes. */
+function shapedPng(width: number, height: number, ...between: Uint8Array[]): Uint8Array {
+  return pngOf(ihdr(width, height), ...between, pngChunk('IDAT', [1, 2, 3]), pngChunk('IEND'))
+}
+
+const SHEET_PNG = encodePng({ width: 4, height: 2, rgba: new Uint8Array(4 * 2 * 4).fill(200) })
+const imageBlock = (data: Uint8Array = SHEET_PNG, width = 4, height = 2): MakerImageBlock => ({
+  type: 'image',
+  mediaType: 'image/png',
+  data,
+  width,
+  height
+})
+const VISION_MESSAGE: MakerVisionMessage = {
+  model: 'claude-sonnet-5-5',
+  system: 'Say whether the picture looks like what was asked for.',
+  messages: [{ role: 'user', content: [imageBlock(), 'She asked for a small round vase.'] }],
+  maxTokens: 1500,
+  effort: 'low'
+}
+const VISION_TEXT: MakerReply = { status: 'text', text: '{"looksRight":true}', usage: USAGE }
+
+type VisionTransport = NonNullable<KeyStoreDeps['visionTransport']>
+
+async function visionRig(...given: [reply?: unknown, storeKey?: boolean]) {
+  const reply = given.length === 0 ? VISION_TEXT : given[0]
+  const storeKey = given[1] ?? true
+  const base = rig()
+  const makerTransport = vi.fn<NonNullable<KeyStoreDeps['makerTransport']>>(async () => MAKER_TEXT)
+  const visionTransport = vi.fn<VisionTransport>(async () => reply as MakerReply)
+  const deps: KeyStoreDeps = { ...base.deps, makerTransport, visionTransport }
+  if (storeKey) await setKey(deps, KEY)
+  return { ...base, deps, makerTransport, visionTransport }
+}
+
+describe('asking about a picture with the key (3D Creator, "Describe it")', () => {
+  it('answers no-key, with no usage, and calls nothing when no key is stored', async () => {
+    const { deps, visionTransport, makerTransport, transport } = await visionRig(VISION_TEXT, false)
+    expect(await generateVisionWithKey(deps, VISION_MESSAGE)).toEqual({ status: 'failed', why: 'no-key' })
+    expect(visionTransport).not.toHaveBeenCalled()
+    expect(makerTransport).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('answers no-key when encryption is not available', async () => {
+    const { deps, safeStorage, visionTransport } = await visionRig()
+    safeStorage.available = false
+    expect(await generateVisionWithKey(deps, VISION_MESSAGE)).toEqual({ status: 'failed', why: 'no-key' })
+    expect(visionTransport).not.toHaveBeenCalled()
+  })
+
+  it('hands the vision transport the key and the message once, and returns the text with its usage', async () => {
+    const { deps, visionTransport, makerTransport, transport, gate } = await visionRig()
+    const writes = gate.requests.length
+    expect(await generateVisionWithKey(deps, VISION_MESSAGE)).toEqual(VISION_TEXT)
+    expect(visionTransport).toHaveBeenCalledTimes(1)
+    expect(visionTransport).toHaveBeenCalledWith(KEY, VISION_MESSAGE)
+    expect(makerTransport).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+    expect(gate.requests).toHaveLength(writes) // asking writes nothing
+    expect(output).toEqual([])
+  })
+
+  it('uses medium effort when none is given, and allows a request of words alone', async () => {
+    const { deps, visionTransport } = await visionRig()
+    const words: MakerVisionMessage = {
+      model: 'claude-haiku-5-5',
+      system: '',
+      messages: [
+        { role: 'user', content: ['First'] },
+        { role: 'assistant', content: ['Second'] },
+        { role: 'user', content: ['Third', 'and more'] }
+      ],
+      maxTokens: 16_384
+    }
+    expect(await generateVisionWithKey(deps, words)).toEqual(VISION_TEXT)
+    expect(visionTransport.mock.calls[0]![1]).toEqual({ ...words, effort: 'medium' })
+  })
+
+  it('passes on only the fields the contract names, with bytes of its own', async () => {
+    const { deps, visionTransport } = await visionRig()
+    const bytes = Uint8Array.from(SHEET_PNG)
+    const block = { ...imageBlock(bytes), cache_control: { type: 'ephemeral' }, source: { type: 'url', url: 'https://elsewhere.example/a.png' } }
+    const turns = [{ role: 'user', content: [block, 'She asked for a small round vase.'], name: 'x' }]
+    const noisy = { ...VISION_MESSAGE, messages: turns, tools: [{ name: 'run' }], stream: true }
+    await generateVisionWithKey(deps, noisy as unknown as MakerVisionMessage)
+    const sent = visionTransport.mock.calls[0]![1]
+    expect(sent).toEqual(VISION_MESSAGE)
+    expect(sent).not.toBe(noisy)
+    const sentBlock = sent.messages[0]!.content[0] as MakerImageBlock
+    expect(Object.keys(sentBlock).sort()).toEqual(['data', 'height', 'mediaType', 'type', 'width'])
+    // The bytes checked are the bytes sent: a caller that changes its own copy afterwards changes nothing.
+    expect(sentBlock.data).not.toBe(bytes)
+    bytes.fill(0)
+    expect([...sentBlock.data]).toEqual([...SHEET_PNG])
+  })
+
+  it.each(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])('allows the model %s', async (model) => {
+    const { deps, visionTransport } = await visionRig()
+    expect(await generateVisionWithKey(deps, { ...VISION_MESSAGE, model })).toEqual(VISION_TEXT)
+    expect(visionTransport.mock.calls[0]![1].model).toBe(model)
+  })
+
+  it('takes a picture of exactly 1568 px a side and of exactly the most bytes allowed', async () => {
+    const { deps, visionTransport } = await visionRig()
+    const widest = shapedPng(1568, 1568)
+    const one = (data: Uint8Array, width: number, height: number): MakerVisionMessage => ({
+      ...VISION_MESSAGE,
+      messages: [{ role: 'user', content: [imageBlock(data, width, height)] }]
+    })
+    expect(await generateVisionWithKey(deps, one(widest, 1568, 1568))).toEqual(VISION_TEXT)
+    expect(MAKER_IMAGE_BYTES_AT_MOST).toBe(2 * 1024 * 1024)
+    const fixed = pngOf(ihdr(8, 8), pngChunk('IEND')).length + 12
+    const heaviest = pngOf(ihdr(8, 8), pngChunk('IDAT', new Uint8Array(MAKER_IMAGE_BYTES_AT_MOST - fixed)), pngChunk('IEND'))
+    expect(heaviest.length).toBe(MAKER_IMAGE_BYTES_AT_MOST)
+    expect(await generateVisionWithKey(deps, one(heaviest, 8, 8))).toEqual(VISION_TEXT)
+    const tooHeavy = pngOf(ihdr(8, 8), pngChunk('IDAT', new Uint8Array(MAKER_IMAGE_BYTES_AT_MOST - fixed + 1)), pngChunk('IEND'))
+    expect(await generateVisionWithKey(deps, one(tooHeavy, 8, 8))).toEqual({ status: 'failed', why: 'error' })
+    expect(visionTransport).toHaveBeenCalledTimes(2)
+    // The colour kinds and the plain extra chunks a PNG writer may add are fine.
+    const extras = pngOf(
+      ihdr(4, 2, [8, 3, 0, 0, 1]),
+      pngChunk('sRGB', [0]),
+      pngChunk('gAMA', [0, 0, 0xb1, 0x8f]),
+      pngChunk('pHYs', [0, 0, 0x0e, 0xc3, 0, 0, 0x0e, 0xc3, 1]),
+      pngChunk('PLTE', [0, 0, 0, 255, 255, 255]),
+      pngChunk('tRNS', [0, 255]),
+      pngChunk('IDAT', [1]),
+      pngChunk('IDAT', [2]),
+      pngChunk('IEND')
+    )
+    expect(await generateVisionWithKey(deps, one(extras, 4, 2))).toEqual(VISION_TEXT)
+  })
+
+  const turn = (...content: unknown[]): unknown => ({ role: 'user', content })
+  const withTurns = (...messages: unknown[]): unknown => ({ ...VISION_MESSAGE, messages })
+  const withBlock = (block: unknown): unknown => withTurns(turn(block, 'Look.'))
+  const withPng = (data: unknown, width = 4, height = 2): unknown => withBlock({ ...imageBlock(), data, width, height })
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9])
+  const pastTheEnd = shapedPng(4, 2)
+  new DataView(pastTheEnd.buffer).setUint32(8 + 25, 4_000, false) // the IDAT chunk says it is longer than the file
+
+  it.each<[string, unknown]>([
+    ['two pictures in one turn', withTurns(turn(imageBlock(), imageBlock(), 'Look.'))],
+    ['two pictures in two turns', withTurns(turn(imageBlock(), 'One.'), { role: 'assistant', content: ['Seen.'] }, turn(imageBlock(), 'Two.'))],
+    ['a picture in a turn that is not hers', withTurns(turn('One.'), { role: 'assistant', content: [imageBlock()] }, turn('Two.'))],
+    ['a JPEG media type', withBlock({ ...imageBlock(), mediaType: 'image/jpeg' })],
+    ['no media type', withBlock({ type: 'image', data: SHEET_PNG, width: 4, height: 2 })],
+    ['a block of another type', withBlock({ ...imageBlock(), type: 'document' })],
+    ['a block that is a web address', withBlock({ type: 'image', source: { type: 'url', url: 'https://elsewhere.example/a.png' } })],
+    ['bytes that are a plain list', withPng([...SHEET_PNG])],
+    ['bytes that are text', withPng(Buffer.from(SHEET_PNG).toString('base64'))],
+    ['bytes that are an ArrayBuffer', withPng(SHEET_PNG.buffer.slice(SHEET_PNG.byteOffset, SHEET_PNG.byteOffset + SHEET_PNG.byteLength))],
+    ['bytes of another width', withPng(new Uint16Array(64))],
+    ['no bytes', withPng(new Uint8Array(0))],
+    ['bytes that are not there', withPng(undefined)],
+    ['a JPEG called a PNG', withPng(jpeg)],
+    ['a signature and nothing else', withPng(Uint8Array.from(PNG_SIGNATURE))],
+    ['a PNG cut short', withPng(SHEET_PNG.subarray(0, SHEET_PNG.length - 5))],
+    ['a PNG with bytes after its end', withPng(pngOf(SHEET_PNG.subarray(8), Uint8Array.from([0])))],
+    ['a PNG with a second PNG after its end', withPng(pngOf(SHEET_PNG.subarray(8), SHEET_PNG))],
+    ['a chunk longer than the file', withPng(pastTheEnd)],
+    ['a width that is not the picture\'s', withPng(SHEET_PNG, 5, 2)],
+    ['a height that is not the picture\'s', withPng(SHEET_PNG, 4, 3)],
+    ['width and height swapped', withPng(SHEET_PNG, 2, 4)],
+    ['a picture 1569 px wide', withPng(shapedPng(1569, 8), 1569, 8)],
+    ['a picture 1569 px high', withPng(shapedPng(8, 1569), 8, 1569)],
+    ['a picture with no width', withPng(shapedPng(0, 8), 0, 8)],
+    ['a width that is not a whole number', withPng(SHEET_PNG, 4.5, 2)],
+    ['a width that is text', withBlock({ ...imageBlock(), width: '4' })],
+    ['a height that is missing', withBlock({ type: 'image', mediaType: 'image/png', data: SHEET_PNG, width: 4 })],
+    ['a PNG with no pixel data', withPng(pngOf(ihdr(4, 2), pngChunk('IEND')))],
+    ['a PNG with no end', withPng(pngOf(ihdr(4, 2), pngChunk('IDAT', [1])))],
+    ['a PNG whose header is not first', withPng(pngOf(pngChunk('sRGB', [0]), ihdr(4, 2), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['a PNG with two headers', withPng(pngOf(ihdr(4, 2), ihdr(4, 2), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['a header of the wrong length', withPng(pngOf(pngChunk('IHDR', new Uint8Array(14)), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['a header with a bit depth PNG does not have', withPng(pngOf(ihdr(4, 2, [7, 6, 0, 0, 0]), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['a header with a colour kind PNG does not have', withPng(pngOf(ihdr(4, 2, [8, 5, 0, 0, 0]), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['a header with another way to pack', withPng(pngOf(ihdr(4, 2, [8, 6, 1, 0, 0]), pngChunk('IDAT', [1]), pngChunk('IEND')))],
+    ['an end chunk that holds bytes', withPng(pngOf(ihdr(4, 2), pngChunk('IDAT', [1]), pngChunk('IEND', [1])))],
+    ['a text chunk, which could carry anything', withPng(shapedPng(4, 2, pngChunk('tEXt', [0x41, 0, 0x42])))],
+    ['a compressed text chunk', withPng(shapedPng(4, 2, pngChunk('zTXt', [0x41, 0, 0, 0x42])))],
+    ['an international text chunk', withPng(shapedPng(4, 2, pngChunk('iTXt', [0x41, 0, 0, 0, 0, 0, 0x42])))],
+    ['a camera data chunk', withPng(shapedPng(4, 2, pngChunk('eXIf', [0x4d, 0x4d, 0, 0x2a])))],
+    ['a colour profile chunk', withPng(shapedPng(4, 2, pngChunk('iCCP', [0x41, 0, 0, 1])))],
+    ['a time chunk', withPng(shapedPng(4, 2, pngChunk('tIME', [7, 0xea, 11, 29, 12, 0, 0])))],
+    ['an animation chunk', withPng(shapedPng(4, 2, pngChunk('acTL', [0, 0, 0, 2, 0, 0, 0, 0])))],
+    ['a chunk nobody knows', withPng(shapedPng(4, 2, pngChunk('prVt', [1, 2, 3])))],
+    ['a chunk type that is not letters', withPng(shapedPng(4, 2, pngChunk('sRG1', [0])))],
+    ['content that is text, not a list', withTurns({ role: 'user', content: 'Look.' })],
+    ['content that is an empty list', withTurns(turn())],
+    ['content that is missing', withTurns({ role: 'user' })],
+    ['a part that is empty text', withTurns(turn(imageBlock(), ''))],
+    ['a part that is a number', withTurns(turn(imageBlock(), 5))],
+    ['a part that is null', withTurns(turn(null))],
+    ['a part that is a list', withTurns(turn(['Look.']))],
+    ['more parts in a turn than a request may carry', withTurns(turn(...Array.from({ length: 9 }, () => 'again')))],
+    ['no turns', withTurns()],
+    ['eleven turns', withTurns(...Array.from({ length: 11 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content: ['x'] })))],
+    ['two turns of hers in a row', withTurns(turn('One.'), turn('Two.'))],
+    ['a first turn that is not hers', withTurns({ role: 'assistant', content: ['One.'] }, turn('Two.'))],
+    ['a last turn that is not hers', withTurns(turn('One.'), { role: 'assistant', content: ['Two.'] })],
+    ['a turn that is null', withTurns(null)],
+    ['turns that are not a list', { ...VISION_MESSAGE, messages: 'Look.' }],
+    ['a model that is not allowed', { ...VISION_MESSAGE, model: 'claude-fable-5-2' }],
+    ['no model', { ...VISION_MESSAGE, model: undefined }],
+    ['a system prompt that is not text', { ...VISION_MESSAGE, system: ['x'] }],
+    ['no output tokens', { ...VISION_MESSAGE, maxTokens: 0 }],
+    ['more output tokens than the budget reserves', { ...VISION_MESSAGE, maxTokens: 16_385 }],
+    ['output tokens that are not a whole number', { ...VISION_MESSAGE, maxTokens: 10.5 }],
+    ['an effort the contract does not name', { ...VISION_MESSAGE, effort: 'max' }],
+    ['a message that is null', null],
+    ['a message that is text', 'Look.'],
+    ['no message', undefined]
+  ])('refuses %s before the key is read or anything is sent', async (_name, message) => {
+    const { deps, visionTransport, makerTransport, transport } = await visionRig()
+    const opened = reads.opened.length
+    expect(await generateVisionWithKey(deps, message as MakerVisionMessage)).toEqual({ status: 'failed', why: 'error' })
+    expect(visionTransport).not.toHaveBeenCalled()
+    expect(makerTransport).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+    expect(reads.opened).toHaveLength(opened) // the key file was not opened
+    expect(output).toEqual([])
+  })
+
+  it('refuses a message that throws when it is read, and does not reject', async () => {
+    const { deps, visionTransport } = await visionRig()
+    const trap = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error(`a trap holding ${KEY}`)
+        }
+      }
+    )
+    const reply = await generateVisionWithKey(deps, trap as MakerVisionMessage)
+    expect(reply).toEqual({ status: 'failed', why: 'error' })
+    expect(visionTransport).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, unknown, MakerReply]>([
+    ['cut-off with its usage', { status: 'failed', why: 'cut-off', usage: USAGE }, { status: 'failed', why: 'cut-off', usage: USAGE }],
+    ['declined with its usage', { status: 'failed', why: 'declined', usage: USAGE }, { status: 'failed', why: 'declined', usage: USAGE }],
+    ['key-rejected', { status: 'failed', why: 'key-rejected' }, { status: 'failed', why: 'key-rejected' }],
+    ['offline', { status: 'failed', why: 'offline' }, { status: 'failed', why: 'offline' }],
+    ['limit-reached', { status: 'failed', why: 'limit-reached' }, { status: 'failed', why: 'limit-reached' }],
+    ['a reason nobody knows', { status: 'failed', why: 'tired', usage: USAGE }, { status: 'failed', why: 'error', usage: USAGE }],
+    ['text with no usage', { status: 'text', text: 'fine' }, { status: 'failed', why: 'error' }],
+    ['text with usage it cannot trust', { status: 'text', text: 'fine', usage: { ...USAGE, inputTokens: -1 } }, { status: 'failed', why: 'error' }],
+    ['empty text', { status: 'text', text: '', usage: USAGE }, { status: 'failed', why: 'error', usage: USAGE }],
+    ['text that holds the key', { status: 'text', text: `the key is ${KEY}`, usage: USAGE }, { status: 'failed', why: 'error', usage: USAGE }],
+    ['nothing', undefined, { status: 'failed', why: 'error' }],
+    ['a status nobody knows', { status: 'done', text: 'fine', usage: USAGE }, { status: 'failed', why: 'error', usage: USAGE }]
+  ])('answers as the Mod Maker does when the transport returns %s', async (_name, given, expected) => {
+    const { deps } = await visionRig(given)
+    const reply = await generateVisionWithKey(deps, VISION_MESSAGE)
+    expect(reply).toEqual(expected)
+    expectNoKey(reply)
+  })
+
+  it('hands on only the fields of a reply the contract names', async () => {
+    const { deps } = await visionRig({ ...VISION_TEXT, id: 'msg', headers: { authorization: `Bearer ${KEY}` } })
+    const reply = await generateVisionWithKey(deps, VISION_MESSAGE)
+    expect(reply).toEqual(VISION_TEXT)
+    expectNoKey(reply)
+  })
+
+  it('answers error, without the key, when the transport throws', async () => {
+    const { deps, visionTransport } = await visionRig()
+    visionTransport.mockRejectedValueOnce(new Error(`could not send with ${KEY}`))
+    const reply = await generateVisionWithKey(deps, VISION_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error' })
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it('leaves the Mod Maker call as it was: text alone, through its own transport', async () => {
+    const { deps, visionTransport, makerTransport } = await visionRig()
+    expect(await generateWithKey(deps, MAKER_MESSAGE)).toEqual(MAKER_TEXT)
+    expect(makerTransport).toHaveBeenCalledWith(KEY, { ...MAKER_MESSAGE, effort: 'medium' })
+    expect(visionTransport).not.toHaveBeenCalled()
+    // A picture can not ride along on the text call.
+    const sneaky = { ...MAKER_MESSAGE, messages: VISION_MESSAGE.messages }
+    expect(await generateWithKey(deps, sneaky as unknown as MakerMessage)).toEqual({ status: 'failed', why: 'error' })
+    expect(makerTransport).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the built-in vision transport (the real SDK on a fake fetch)', () => {
+  interface Call {
+    url: string
+    method: string | undefined
+    redirect: RequestInit['redirect']
+    headers: Headers
+    body: string
+  }
+
+  function answerWith(respond: (call: Call) => Response | Promise<Response>): Call[] {
+    const calls: Call[] = []
+    vi.stubGlobal('fetch', async (input: unknown, init?: RequestInit) => {
+      const call: Call = {
+        url: typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
+        method: init?.method,
+        redirect: init?.redirect,
+        headers: new Headers(init?.headers),
+        body: String(init?.body)
+      }
+      calls.push(call)
+      return respond(call)
+    })
+    return calls
+  }
+
+  function json(status: number, body: unknown, retry = false): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json', 'x-should-retry': String(retry), 'request-id': 'req_fake' }
+    })
+  }
+
+  const API_USAGE = { input_tokens: 900, output_tokens: 210, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+  const SEEN_USAGE: MakerUsage = { inputTokens: 900, outputTokens: 210, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
+
+  function message(content: unknown, stopReason: string | null = 'end_turn', usage: unknown = API_USAGE): unknown {
+    return {
+      id: 'msg_fake',
+      type: 'message',
+      role: 'assistant',
+      model: VISION_MESSAGE.model,
+      content,
+      stop_reason: stopReason,
+      stop_sequence: null,
+      stop_details: stopReason === 'refusal' ? { type: 'refusal', category: null, explanation: 'declined' } : null,
+      usage
+    }
+  }
+
+  const verdict = [{ type: 'text', text: '{"looksRight":true}\n' }]
+
+  async function stored(): Promise<KeyStoreDeps> {
+    const { deps } = rig()
+    await setKey(deps, KEY)
+    return { gate: deps.gate, paths: deps.paths, safeStorage: deps.safeStorage } // no transports: the built-in ones
+  }
+
+  it('sends one guarded request: the fixed address, the four headers, and the picture as one base64 PNG block', async () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://elsewhere.example')
+    vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'authorization: Bearer other\nx-extra: 1')
+    const calls = answerWith(() => json(200, message(verdict)))
+
+    const reply = await generateVisionWithKey(await stored(), VISION_MESSAGE)
+
+    expect(reply).toEqual({ status: 'text', text: '{"looksRight":true}', usage: SEEN_USAGE })
+    expect(calls).toHaveLength(1)
+    const call = calls[0]!
+    expect(call.url).toBe('https://api.anthropic.com/v1/messages')
+    expect(call.method).toBe('POST')
+    expect(call.redirect).toBe('manual')
+    expect([...call.headers.keys()].sort()).toEqual(['accept', 'anthropic-version', 'authorization', 'content-type'])
+    expect(call.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(call.headers.get('anthropic-version')).toBe('2026-10-21')
+    expect(call.url).not.toContain(KEY)
+    expect(call.body).not.toContain(KEY)
+    expect(JSON.parse(call.body)).toEqual({
+      model: VISION_MESSAGE.model,
+      max_tokens: 1500,
+      output_config: { effort: 'low' },
+      system: VISION_MESSAGE.system,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(SHEET_PNG).toString('base64') } },
+            { type: 'text', text: 'She asked for a small round vase.' }
+          ]
+        }
+      ]
+    })
+    expect(output).toEqual([])
+  })
+
+  it('sends every turn as blocks, in order, and the bytes of a view exactly', async () => {
+    const calls = answerWith(() => json(200, message(verdict)))
+    // The picture sits in the middle of a larger buffer: only its own bytes may go.
+    const wide = new Uint8Array(SHEET_PNG.length + 32).fill(0x41)
+    wide.set(SHEET_PNG, 16)
+    const view = wide.subarray(16, 16 + SHEET_PNG.length)
+    const asked: MakerVisionMessage = {
+      model: 'claude-opus-5-5',
+      system: 'Check it.',
+      messages: [
+        { role: 'user', content: ['Make a vase.'] },
+        { role: 'assistant', content: ['Here it is.', 'Anything else?'] },
+        { role: 'user', content: ['Does it look right?', imageBlock(view)] }
+      ],
+      maxTokens: 16_384
+    }
+    expect((await generateVisionWithKey(await stored(), asked)).status).toBe('text')
+    const body = JSON.parse(calls[0]!.body) as Record<string, unknown>
+    expect(body).toEqual({
+      model: 'claude-opus-5-5',
+      max_tokens: 16_384,
+      output_config: { effort: 'medium' },
+      system: 'Check it.',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Make a vase.' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Here it is.' }, { type: 'text', text: 'Anything else?' }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Does it look right?' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(SHEET_PNG).toString('base64') } }
+          ]
+        }
+      ]
+    })
+    expect(body['stream']).toBeUndefined()
+  })
+
+  it('sends nothing for a picture it refuses, whatever is stored', async () => {
+    const calls = answerWith(() => json(200, message(verdict)))
+    const deps = await stored()
+    const two: MakerVisionMessage = { ...VISION_MESSAGE, messages: [{ role: 'user', content: [imageBlock(), imageBlock()] }] }
+    const wrongSize: MakerVisionMessage = { ...VISION_MESSAGE, messages: [{ role: 'user', content: [imageBlock(SHEET_PNG, 8, 8)] }] }
+    for (const bad of [two, wrongSize, { ...VISION_MESSAGE, model: 'claude-fable-5-2' }]) {
+      expect(await generateVisionWithKey(deps, bad)).toEqual({ status: 'failed', why: 'error' })
+    }
+    expect(calls).toEqual([])
+  })
+
+  it('joins the text blocks and leaves the thinking out', async () => {
+    answerWith(() => json(200, message([{ type: 'thinking', thinking: 'plan', signature: 'sig' }, { type: 'text', text: 'yes\n' }, { type: 'text', text: 'it does\n' }])))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'text', text: 'yes\nit does', usage: SEEN_USAGE })
+  })
+
+  it.each(['max_tokens', 'model_context_window_exceeded'])('answers cut-off with the usage when the reply stops at %s', async (stopReason) => {
+    answerWith(() => json(200, message(verdict, stopReason)))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'failed', why: 'cut-off', usage: SEEN_USAGE })
+  })
+
+  it('answers declined with the usage when the model refuses', async () => {
+    answerWith(() => json(200, message([], 'refusal')))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'failed', why: 'declined', usage: SEEN_USAGE })
+  })
+
+  it.each(['pause_turn', 'tool_use', 'stop_sequence', 'something_new', null])('answers error with the usage when the reply stops at %s', async (stopReason) => {
+    answerWith(() => json(200, message(verdict, stopReason)))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+  })
+
+  it.each<[string, unknown]>([
+    ['no text at all', []],
+    ['only white space', [{ type: 'text', text: ' \n' }]],
+    ['a text block with no text', [{ type: 'text' }]],
+    ['a null block', [null]],
+    ['content that is not a list', {}]
+  ])('answers error and keeps the usage for a finished reply with %s', async (_name, content) => {
+    answerWith(() => json(200, message(content)))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+  })
+
+  it('answers error, with no usage, for a finished reply whose token counts cannot be trusted', async () => {
+    answerWith(() => json(200, message(verdict, 'end_turn', { input_tokens: -5, output_tokens: 210 })))
+    expect(await generateVisionWithKey(await stored(), VISION_MESSAGE)).toEqual({ status: 'failed', why: 'error' })
+  })
+
+  it('drops a reply whose text holds the key, and keeps the usage', async () => {
+    answerWith(() => json(200, message([{ type: 'text', text: `the key is ${KEY}` }])))
+    const reply = await generateVisionWithKey(await stored(), VISION_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'error', usage: SEEN_USAGE })
+    expectNoKey(reply)
+  })
+
+  it.each<[number, string, string]>([
+    [401, 'authentication_error', 'key-rejected'],
+    [429, 'rate_limit_error', 'limit-reached'],
+    [402, 'billing_error', 'limit-reached'],
+    [400, 'invalid_request_error', 'error'],
+    [413, 'request_too_large', 'error'],
+    [500, 'api_error', 'error']
+  ])('answers the plain reason for HTTP %i (%s), without the key', async (status, type, why) => {
+    const calls = answerWith((call) =>
+      json(status, { type: 'error', error: { type, message: `bad ${call.headers.get('authorization')}` }, request_id: 'r' })
+    )
+    const reply = await generateVisionWithKey(await stored(), VISION_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why })
+    expect(calls).toHaveLength(1)
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it('answers offline when the network fails, after exactly one attempt: a paid request is never sent twice', async () => {
+    const calls = answerWith((call) => {
+      throw new TypeError(`fetch failed with header ${call.headers.get('authorization')}`)
+    })
+    const reply = await generateVisionWithKey(await stored(), VISION_MESSAGE)
+    expect(reply).toEqual({ status: 'failed', why: 'offline' })
+    expect(calls).toHaveLength(1)
+    expectNoKey(reply)
+    expect(output).toEqual([])
+  })
+
+  it.each([408, 409, 429, 500, 503, 529])('sends nothing a second time when the API answers %i and asks for a retry', async (status) => {
+    const calls = answerWith(() => json(status, { type: 'error', error: { type: 'api_error', message: 'try again' }, request_id: 'r' }, true))
+    expect((await generateVisionWithKey(await stored(), VISION_MESSAGE)).status).toBe('failed')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('does not follow a redirect, so the key and the picture go to no other address', async () => {
+    const calls = answerWith(() => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/v1/messages' } }))
+    const reply = await generateVisionWithKey(await stored(), VISION_MESSAGE)
+    expect(reply.status).toBe('failed')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('https://api.anthropic.com/v1/messages')
   })
 })

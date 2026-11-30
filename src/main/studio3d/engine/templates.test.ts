@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+import { DESCRIBE_ARCHETYPES, DESCRIBE_DONORS } from './templates.ts'
+
+describe('Describe it donors', () => {
+  it('holds the measured base-game object for every kind, from game 1.128.90.1030, still a placeholder', () => {
+    for (const archetype of DESCRIBE_ARCHETYPES) {
+      const donor = DESCRIBE_DONORS[archetype]
+      expect(donor.gameVersion).toBe('1.128.90.1030')
+      expect(donor.isPlaceholder).toBe(true)
+      expect(donor.rigKey).toMatchObject({ type: 0x8eaf13de, group: 0 })
+      expect(donor.slotKey).toMatchObject({ type: 0xd3044521, group: 0 })
+      expect(donor.footprintKey).toMatchObject({ type: 0xd382bf57, group: 0 })
+      expect(donor.slotKey.instance).toBe(donor.rigKey.instance)
+      expect(donor.envelopeModl.min[1]).toBe(0)
+    }
+  })
+
+  it('pins each donor as measured', () => {
+    expect(DESCRIBE_DONORS['tabletop-decor']).toMatchObject({
+      donor: 'sculptTableFCHenBasket_01_set1',
+      objdInstance: 0x61c3,
+      tuningName: 'object_sculpture',
+      tuningId: 0x3a71n,
+      rigKey: { instance: 0x6c9487841902a79fn },
+      footprintKey: { instance: 0x8393f4f7827b522en },
+      envelopeModl: { min: [-0.268, 0, -0.217], max: [0.268, 0.436, 0.217] },
+      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 2 }
+    })
+    expect(DESCRIBE_DONORS['table-plant']).toMatchObject({
+      donor: 'plantPotTableSC_03_set1',
+      objdInstance: 0x61af,
+      tuningName: 'object_plant_non_gardening_generic',
+      tuningId: 0x12ea3n,
+      rigKey: { instance: 0x0b23ee142879798cn },
+      footprintKey: { instance: 0xf7207370e5a89cfbn },
+      envelopeModl: { min: [-0.19, 0, -0.19], max: [0.19, 0.455, 0.19] },
+      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 1 }
+    })
+    expect(DESCRIBE_DONORS['floor-plant']).toMatchObject({
+      donor: 'plantPotFloorSC_01_set1',
+      objdInstance: 0x4fb8,
+      tuningName: 'object_plant_non_gardening_generic',
+      tuningId: 0x12ea3n,
+      rigKey: { instance: 0xf81ed3845ff2286fn },
+      footprintKey: { instance: 0xf81ed3845ff2286fn },
+      envelopeModl: { min: [-0.389, 0, -0.372], max: [0.372, 1.319, 0.372] },
+      cobj: { placementFlagsLow: 0, slotTypeSet: 0n, slotDecoSize: 0 }
+    })
+  })
+})

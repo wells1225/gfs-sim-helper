@@ -413,7 +413,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const classified = classifyMakerPrompt(request)
       const eligibility: MakerEligibility = classified.supported
         ? await eligibilityFor(projectId, estimatedMaxCents)
-        : { kind: 'ask-tyler', why: 'needs-3d-or-cas', message: classified.message }
+        : { kind: 'ask-tyler', why: classified.why, message: classified.message }
 
       const id = ctx.newId()
       buildPreviews.put(id, { projectId, request, system, userText, eligibility })
@@ -427,8 +427,8 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       if (held.request.trim() === '') {
         return { status: 'failed', projectId, why: 'error', detail: 'Describe what you want the mod to do first.', budget: await budgetNow() }
       }
-      if (held.eligibility.kind === 'ask-tyler' && held.eligibility.why === 'needs-3d-or-cas') {
-        return { status: 'ask-tyler', projectId, why: 'needs-3d-or-cas', message: held.eligibility.message, budget: await budgetNow() }
+      if (held.eligibility.kind === 'ask-tyler' && (held.eligibility.why === 'needs-3d-or-cas' || held.eligibility.why === 'use-3d-creator')) {
+        return { status: 'ask-tyler', projectId, why: held.eligibility.why, message: held.eligibility.message, budget: await budgetNow() }
       }
 
       // One build, fix or install of a project at a time: a second build of the same draft waits, then sees the

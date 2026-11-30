@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { Creations } from './creations/Creations.tsx'
+import { DescribeMode } from './describe/DescribeMode.tsx'
 import { PhotoMode } from './photo/PhotoMode.tsx'
 import { PictureMode } from './picture/PictureMode.tsx'
 import { AddonSetup } from './setup/AddonSetup.tsx'
 
 /** The 3D Creator: Picture mode works with no download; the add-on card sets up the other ways to make things. */
-export function Studio3dScreen(_props: { initialPrompt?: string }) {
+export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const api = useApi()
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -38,6 +39,13 @@ export function Studio3dScreen(_props: { initialPrompt?: string }) {
       <PictureMode
         onCreated={(project) => {
           setOpenId(project.id)
+          void refresh()
+        }}
+      />
+      <DescribeMode
+        initialPrompt={initialPrompt}
+        onCreated={(projectId) => {
+          setOpenId(projectId)
           void refresh()
         }}
       />

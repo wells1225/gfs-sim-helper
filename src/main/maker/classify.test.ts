@@ -25,7 +25,6 @@ describe('classifyMakerPrompt', () => {
     'Add cute floral tattoos and long acrylic nails',
     'Make a custom CAS preset for nose and eyes',
     // Build/buy furniture, decor, recolors, textures
-    'Build a cozy wooden dining table and matching chairs',
     'Create a boho bedroom furniture set with a canopy bed and rug',
     'Recolor the base game sofa into pastel colors',
     'Add new swatches for the kitchen counters',
@@ -81,6 +80,48 @@ describe('classifyMakerPrompt', () => {
       expect(result.message).toMatch(/Tyler/i)
     }
   })
+
+  // v0.6.0 (PR 3D-8): decor, plants, flowers and furniture go to the 3D Creator instead of Ask Tyler.
+  const creatorPrompts = [
+    'Build a cozy wooden dining table and matching chairs',
+    'A tall blue vase with a gold rim',
+    'Make a pot of pink tulips for my kitchen table',
+    'I want a big leafy floor plant in a woven basket',
+    'Create a little cactus in a terracotta pot',
+    'Make some candles and a ceramic bowl for the shelf',
+    'a 3d model of a cute cat figurine',
+    'Make a cozy armchair'
+  ]
+
+  it.each(creatorPrompts)('routes decor, plant and furniture prompt to the 3D Creator: %s', (prompt) => {
+    const result = classifyMakerPrompt(prompt)
+    expect(result.supported).toBe(false)
+    if (!result.supported) {
+      expect(result.why).toBe('use-3d-creator')
+      expect(result.message).toMatch(/3D Creator/)
+    }
+  })
+
+  it.each([
+    'Make a 3D mesh of a cat lamp in Blender',
+    'Create a boho bedroom furniture set with a canopy bed and rug',
+    'Recolor the base game sofa into pastel colors',
+    'Make a flower crown hairstyle',
+    'A pink flower dress'
+  ])('keeps CAS, recolors, pro tools and objects the Creator cannot make with Tyler: %s', (prompt) => {
+    const result = classifyMakerPrompt(prompt)
+    expect(result.supported).toBe(false)
+    if (!result.supported) expect(result.why).toBe('needs-3d-or-cas')
+  })
+
+  it.each(['Make plants grow faster',
+    'Let Sims harvest roses in winter',
+    'Let Sims sell bouquets from their inventory', 'Make chairs more comfortable for reading', 'Sims get a happy moodlet near flowers'])(
+    'never sends a gameplay idea about an object to the 3D Creator: %s',
+    (prompt) => {
+      expect(classifyMakerPrompt(prompt)).not.toMatchObject({ why: 'use-3d-creator' })
+    }
+  )
 
   it.each(supportedPrompts)('allows gameplay/script/tuning prompt: %s', (prompt) => {
     expect(classifyMakerPrompt(prompt)).toEqual({ supported: true })
