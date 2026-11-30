@@ -15,6 +15,7 @@ import { shareHandlers } from './share/handlers.ts'
 import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
 import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
 import { studio3dHandlers } from './studio3d/handlers.ts'
+import { themePackHandlers } from './themepack/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 
 export type IpcMainLike = Pick<IpcMain, 'handle'>
@@ -36,7 +37,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     modStatusHandlers(ctx),
     studio3dHandlers(ctx),
     studio3dAddonHandlers(ctx),
-    studio3dCreatorHandlers(ctx)
+    studio3dCreatorHandlers(ctx),
+    themePackHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -160,7 +162,14 @@ export const CHANGING_CHANNELS = {
   'studio3d:job-cancel': true,
   'studio3d:qa-sheet': true,
   'studio3d:install': true,
-  'studio3d:delete-project': true
+  'studio3d:delete-project': true,
+  'themepack:status': false,
+  'themepack:list': false,
+  'themepack:preview': false, // reads the budget only; the plan step spends
+  'themepack:plan': true,
+  'themepack:cancel': true,
+  'themepack:install': true,
+  'themepack:delete': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

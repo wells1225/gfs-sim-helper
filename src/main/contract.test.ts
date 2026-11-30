@@ -82,6 +82,7 @@ import { shareHandlers } from './share/handlers.ts'
 import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
 import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
 import { studio3dHandlers } from './studio3d/handlers.ts'
+import { themePackHandlers } from './themepack/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 import { createUpdater } from './update/updater.ts'
 import { launchEnv, shoot } from '../../test/e2e/support/app.ts'
@@ -155,7 +156,8 @@ describe('contract', () => {
       modStatusHandlers(ctx),
       studio3dHandlers(ctx),
       studio3dAddonHandlers(ctx),
-      studio3dCreatorHandlers(ctx)
+      studio3dCreatorHandlers(ctx),
+      themePackHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -579,7 +581,11 @@ describe('auto-update contract (PR 13)', () => {
         'studio3d:job-cancel',
         'studio3d:qa-sheet',
         'studio3d:install',
-        'studio3d:delete-project'
+        'studio3d:delete-project',
+        'themepack:plan',
+        'themepack:cancel',
+        'themepack:install',
+        'themepack:delete'
       ])
     })
 

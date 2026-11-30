@@ -1,0 +1,301 @@
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { FixOutcome, ThemePackPlanOutcome, ThemePackPreview, ThemePackView } from '../../shared/model.ts'
+import { THEMEPACK_READY } from '../../shared/model.ts'
+import { sampleJournalEntry } from '../../shared/testing/sample.ts'
+import { THEMEPACK_IDEA_CHARS_AT_MOST } from '../../main/themepack/planner/classify.ts'
+import { ApiProvider } from '../api.tsx'
+import { App } from '../App.tsx'
+import { NavProvider, useNav } from '../nav.tsx'
+import { SessionProvider } from '../session.tsx'
+import { fakeApi, sampleMakerBudget, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { ThemePackScreen } from './ThemePackScreen.tsx'
+import { MAX_PACK_IDEA_CHARS, PACK_EXAMPLE_IDEAS, itemName, packContents, packCounts } from './words.ts'
+
+afterEach(() => {
+  cleanup()
+})
+
+// What she must never read: file formats, hashes, tuning words or internal action names, and no em or en dashes.
+const FORBIDDEN_JARGON = /\b(?:DBPF|STBL|SimData|FNV|tuning|XML|schema|install-mod|relbit|buff|IPC|JSON|SHA-256)\b|[—–]/i
+
+const PACK_ID = 'tp-20261130-120000-abcd'
+const IDEA = PACK_EXAMPLE_IDEAS[0]!.idea
+
+function pack(overrides: Partial<ThemePackView> = {}): ThemePackView {
+  return {
+    packId: PACK_ID,
+    title: 'Reading Nook',
+    status: 'ready',
+    objectCount: 0,
+    tuningCount: 2,
+    hasScript: false,
+    installedFolder: null,
+    lastEntryId: null,
+    updatedAt: '2026-11-30T12:00:00.000Z',
+    items: [
+      { kind: 'gameplay', tuningType: 'trait' },
+      { kind: 'gameplay', tuningType: 'buff' }
+    ],
+    ...overrides
+  }
+}
+
+function preview(overrides: Partial<ThemePackPreview> = {}): ThemePackPreview {
+  return {
+    id: 'tpp-1',
+    packId: PACK_ID,
+    text: IDEA,
+    eligibility: { kind: 'ok' },
+    firstStepMaxCents: 35,
+    packCapCents: 400,
+    packSpentCents: 0,
+    monthlyRemainingCents: 9_640,
+    ...overrides
+  }
+}
+
+function RouteSpy() {
+  const { route } = useNav()
+  return <output data-testid="route">{JSON.stringify(route)}</output>
+}
+
+function renderScreen(answers: FakeApiAnswers = {}) {
+  const api = fakeApi({
+    'themepack:status': { ready: true, hasKey: true, budget: sampleMakerBudget() },
+    'themepack:list': [],
+    ...answers
+  })
+  render(
+    <ApiProvider value={api}>
+      <SessionProvider>
+        <NavProvider initial={{ screen: 'theme-packs' }}>
+          <ThemePackScreen />
+          <RouteSpy />
+        </NavProvider>
+      </SessionProvider>
+    </ApiProvider>
+  )
+  return api
+}
+
+const callsTo = (api: ReturnType<typeof fakeApi>, channel: string) => api.calls.filter((c) => c.channel === channel)
+
+describe('ThemePackScreen', () => {
+  it('starts with the idea box, examples, the budget and an empty list, in plain words', async () => {
+    renderScreen()
+    expect(await screen.findByText('$96.40 of $100.00 left this month')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Theme Packs' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Check my idea' })).toBeDisabled()
+    expect(screen.getByText(/No theme packs yet/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('checks the idea for free, shows what is sent and what it costs, then plans the pack', async () => {
+    const user = userEvent.setup()
+    const planned: ThemePackPlanOutcome = { status: 'ready', pack: pack(), spentCents: 12, leftOut: 1 }
+    const api = renderScreen({ 'themepack:preview': preview(), 'themepack:plan': planned })
+    await screen.findByText('$96.40 of $100.00 left this month')
+
+    await user.click(screen.getByRole('button', { name: 'Cozy reading nook' }))
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue(IDEA)
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+
+    expect(await screen.findByText('This is what will be sent to Claude to plan your pack:')).toBeInTheDocument()
+    expect(screen.getByText(/The first step costs up to \$0\.35, and the whole pack can cost up to \$4\.00/)).toBeInTheDocument()
+    expect(callsTo(api, 'themepack:preview')).toEqual([{ channel: 'themepack:preview', req: { idea: IDEA } }])
+    expect(callsTo(api, 'themepack:plan')).toEqual([])
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+
+    await user.click(screen.getByRole('button', { name: 'Plan my pack' }))
+    expect(await screen.findByText('Reading Nook is ready')).toBeInTheDocument()
+    expect(screen.getByText(/A few small details were left out/)).toBeInTheDocument()
+    expect(callsTo(api, 'themepack:plan')).toEqual([{ channel: 'themepack:plan', req: { previewId: 'tpp-1' } }])
+  })
+
+  it('shows Cancel while planning and asks main to stop that pack', async () => {
+    const user = userEvent.setup()
+    let finish!: (outcome: ThemePackPlanOutcome) => void
+    const api = renderScreen({
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finish = resolve)),
+      'themepack:cancel': { status: 'cancelled' }
+    })
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    expect(await screen.findByText(/Planning your pack/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(callsTo(api, 'themepack:cancel')).toEqual([{ channel: 'themepack:cancel', req: { packId: PACK_ID } }])
+    finish({ status: 'cancelled', spentCents: 5 })
+    expect(await screen.findByText('Planning stopped')).toBeInTheDocument()
+  })
+
+  it('sends a refused idea to Tyler with her words', async () => {
+    const user = userEvent.setup()
+    renderScreen({
+      'themepack:preview': preview({
+        id: '',
+        eligibility: { kind: 'refused', message: 'A Theme Pack cannot make clothes. You can send this idea to Tyler instead.' }
+      })
+    })
+    await user.type(await screen.findByLabelText('Your pack idea'), 'New hairstyles')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    expect(await screen.findByText('This idea doesn’t fit a theme pack')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Plan my pack' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Send idea to Tyler' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"ask-tyler"')
+    expect(screen.getByTestId('route')).toHaveTextContent('New hairstyles')
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('offers Tyler when the plan runs out of budget', async () => {
+    const user = userEvent.setup()
+    renderScreen({
+      'themepack:preview': preview(),
+      'themepack:plan': { status: 'ask-tyler', message: "This month's mod-making budget is used up.", spentCents: 0 }
+    })
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    expect(await screen.findByText("This month's mod-making budget is used up.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send idea to Tyler' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('adds a ready pack to her game and then points her to Undo in History', async () => {
+    const user = userEvent.setup()
+    const done: FixOutcome = { status: 'done', entry: sampleJournalEntry({ id: 'entry-1', action: 'install-mod' }) }
+    let listed: ThemePackView[] = [pack()]
+    const api = renderScreen({
+      'themepack:list': () => listed,
+      'themepack:install': () => {
+        listed = [pack({ status: 'installed', installedFolder: 'Sims Helper - Reading Nook', lastEntryId: 'entry-1' })]
+        return done
+      }
+    })
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    expect(within(card).getByText('Ready')).toBeInTheDocument()
+    expect(within(card).getByText('2 gameplay tweaks')).toBeInTheDocument()
+    expect(within(card).getByText(/Inside: a trait and a moodlet\./)).toBeInTheDocument()
+    expect(card.textContent).not.toMatch(FORBIDDEN_JARGON)
+
+    await user.click(within(card).getByRole('button', { name: 'Add to my game' }))
+    expect(await screen.findByText('Added to your game')).toBeInTheDocument()
+    expect(callsTo(api, 'themepack:install')).toEqual([{ channel: 'themepack:install', req: { packId: PACK_ID } }])
+    await waitFor(() => expect(within(screen.getByTestId(`themepack-${PACK_ID}`)).getByText('In your game')).toBeInTheDocument())
+    const installed = screen.getByTestId(`themepack-${PACK_ID}`)
+    expect(within(installed).getAllByText('Find it in your game. To take it out, use Undo in History.').length).toBeGreaterThan(0)
+    expect(within(installed).queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(within(installed).queryByRole('button', { name: 'Add to my game' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+    await user.click(within(installed).getByRole('button', { name: 'Open History' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"history"')
+  })
+
+  it('never offers Delete while an older version is in her game', async () => {
+    renderScreen({ 'themepack:list': [pack({ status: 'ready', installedFolder: 'Sims Helper - Reading Nook', lastEntryId: 'entry-1' })] })
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    expect(within(card).getByRole('button', { name: 'Add to my game' })).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(card.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('asks before deleting, and Keep it changes nothing', async () => {
+    const user = userEvent.setup()
+    let listed: ThemePackView[] = [pack({ status: 'draft', objectCount: 1, items: [{ kind: 'object', template: 'lamp', isLamp: true }] })]
+    const api = renderScreen({
+      'themepack:list': () => listed,
+      'themepack:delete': () => {
+        listed = []
+        return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
+      }
+    })
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    expect(within(card).getByText('Plan saved')).toBeInTheDocument()
+    expect(card.textContent).not.toMatch(FORBIDDEN_JARGON)
+    expect(within(card).queryByRole('button', { name: 'Add to my game' })).toBeNull()
+
+    await user.click(within(card).getByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Keep it' }))
+    expect(callsTo(api, 'themepack:delete')).toEqual([])
+
+    await user.click(within(screen.getByTestId(`themepack-${PACK_ID}`)).getByRole('button', { name: 'Delete' }))
+    expect(screen.getByText(/the pack can’t be brought back/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Yes, delete it' }))
+    expect(await screen.findByText('Deleted')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+    expect(callsTo(api, 'themepack:delete')).toEqual([{ channel: 'themepack:delete', req: { packId: PACK_ID } }])
+    await waitFor(() => expect(screen.queryByTestId(`themepack-${PACK_ID}`)).toBeNull())
+  })
+
+  it('sends one check, one plan and one install however fast she clicks', async () => {
+    const user = userEvent.setup()
+    let finishPlan!: (outcome: ThemePackPlanOutcome) => void
+    let finishInstall!: (outcome: FixOutcome) => void
+    const api = renderScreen({
+      'themepack:list': [pack()],
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finishPlan = resolve)),
+      'themepack:install': () => new Promise<FixOutcome>((resolve) => (finishInstall = resolve))
+    })
+    // Both clicks land inside one act(), before React re-renders: only the guard taken before the first await stops
+    // the second one, since the button is still there and still enabled.
+    const twice = (button: HTMLElement) =>
+      act(() => {
+        button.click()
+        button.click()
+      })
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await twice(screen.getByRole('button', { name: 'Check my idea' }))
+    expect(callsTo(api, 'themepack:preview')).toHaveLength(1)
+
+    await twice(await screen.findByRole('button', { name: 'Plan my pack' }))
+    expect(callsTo(api, 'themepack:plan')).toHaveLength(1)
+
+    await twice(within(screen.getByTestId(`themepack-${PACK_ID}`)).getByRole('button', { name: 'Add to my game' }))
+    expect(callsTo(api, 'themepack:install')).toHaveLength(1)
+    finishInstall({ status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } })
+    finishPlan({ status: 'cancelled', spentCents: 0 })
+    expect(await screen.findByText('Planning stopped')).toBeInTheDocument()
+  })
+
+  it('tells her plainly when pack making is not set up', async () => {
+    renderScreen({ 'themepack:status': { ready: true, hasKey: false, budget: sampleMakerBudget() } })
+    expect(await screen.findByText('Pack making isn’t set up on this PC yet')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check my idea' })).toBeDisabled()
+  })
+})
+
+describe('Theme Packs in the app', () => {
+  it('stays out of the nav until Gate 3 passes, and the screen still opens by its route', () => {
+    render(<App initialRoute={{ screen: 'theme-packs' }} />)
+    expect(screen.queryAllByRole('button', { name: 'Theme Packs' })).toHaveLength(THEMEPACK_READY ? 1 : 0)
+    expect(screen.getByRole('heading', { name: 'Theme Packs' })).toBeInTheDocument()
+  })
+})
+
+describe('Theme Pack words', () => {
+  it('caps her idea where main does', () => {
+    expect(MAX_PACK_IDEA_CHARS).toBe(THEMEPACK_IDEA_CHARS_AT_MOST)
+  })
+
+  it('names every pack part in everyday words, with a safe default', () => {
+    expect(itemName({ kind: 'gameplay', tuningType: 'buff' })).toBe('moodlet')
+    expect(itemName({ kind: 'gameplay', tuningType: 'relbit' })).toBe('relationship type')
+    expect(itemName({ kind: 'gameplay', tuningType: 'something_new' })).toBe('gameplay tweak')
+    expect(itemName({ kind: 'object', template: 'dining-chair', isLamp: false })).toBe('dining chair')
+    expect(itemName({ kind: 'object', template: 'mystery', isLamp: true })).toBe('lamp')
+    expect(packCounts({ objectCount: 2, tuningCount: 3, hasScript: true })).toBe('2 objects, 3 gameplay tweaks, plus a script')
+    expect(packCounts({ objectCount: 1, tuningCount: 1, hasScript: false })).toBe('1 object, 1 gameplay tweak')
+    expect(
+      packContents([
+        { kind: 'object', template: 'armchair', isLamp: false },
+        { kind: 'gameplay', tuningType: 'trait' },
+        { kind: 'gameplay', tuningType: 'trait' }
+      ])
+    ).toBe('Inside: an armchair and 2 traits.')
+  })
+})
