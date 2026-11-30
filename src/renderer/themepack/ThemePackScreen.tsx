@@ -8,6 +8,16 @@ import { useOptionalApi } from '../fixes/optional-api.ts'
 import { LOAD_FAILED_COPY, refusalMessage } from '../fixes/words.ts'
 import { formatDollars } from '../maker/words.ts'
 import { useNav } from '../nav.tsx'
+import {
+  activeThemePackPlan,
+  cancelThemePackPlan,
+  clearThemePackPlanDone,
+  onThemePackPlanDone,
+  startThemePackPlan,
+  takeThemePackPlanDone,
+  type ActiveThemePackPlan,
+  type ThemePackPlanDone
+} from './active-call.ts'
 import { IdeaCard, type IdeaStep } from './IdeaCard.tsx'
 import { PackList } from './PackList.tsx'
 
@@ -46,8 +56,12 @@ export function ThemePackScreen() {
   const [status, setStatus] = useState<ThemePackStatus | null>(null)
   const [packs, setPacks] = useState<ThemePackView[]>([])
   const [loadFailed, setLoadFailed] = useState(false)
-  const [idea, setIdea] = useState('')
-  const [step, setStep] = useState<IdeaStep>({ phase: 'compose' })
+  // A plan still running from an earlier visit comes back with her idea, its progress and its Cancel button.
+  const [idea, setIdea] = useState(() => activeThemePackPlan(api)?.idea ?? '')
+  const [step, setStep] = useState<IdeaStep>(() => {
+    const running = activeThemePackPlan(api)
+    return running ? { phase: 'planning', preview: running.preview } : { phase: 'compose' }
+  })
   const [checkError, setCheckError] = useState(false)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -82,6 +96,29 @@ export function ThemePackScreen() {
     void refresh()
   }, [refresh])
 
+  const handlePlanDone = useCallback(
+    (done: ThemePackPlanDone) => {
+      const outcome = done.outcome.ok ? done.outcome.result : { status: 'failed' as const, message: UNEXPECTED.detail, spentCents: 0 }
+      setStep({ phase: 'done', outcome })
+      if (outcome.status === 'ready' || outcome.status === 'draft') setIdea('')
+      void refresh()
+    },
+    [refresh]
+  )
+  const handlePlanDoneRef = useRef(handlePlanDone)
+  handlePlanDoneRef.current = handlePlanDone
+
+  useEffect(() => {
+    if (!api) return
+    const stop = onThemePackPlanDone(api, (done) => {
+      if (mounted.current) handlePlanDoneRef.current(done)
+    })
+    // A plan that ended before this screen listened: while she was away, or between the first render and now.
+    const missed = takeThemePackPlanDone(api)
+    if (missed) handlePlanDoneRef.current(missed)
+    return stop
+  }, [api])
+
   const askTyler = useCallback(() => {
     const text = idea.trim()
     go(text ? { screen: 'ask-tyler', initialText: text } : { screen: 'ask-tyler' })
@@ -94,8 +131,10 @@ export function ThemePackScreen() {
   }
 
   const onCheck = async () => {
-    if (!api || ideaBusy.current) return
+    if (!api || ideaBusy.current || activeThemePackPlan(api)) return
     ideaBusy.current = true
+    // A newer idea: a finished plan nobody saw must not show up later over it.
+    clearThemePackPlanDone(api)
     setCheckError(false)
     setStep({ phase: 'checking' })
     try {
@@ -111,27 +150,19 @@ export function ThemePackScreen() {
     }
   }
 
-  const onPlan = async () => {
+  // The plan is claimed for this api before anything is sent, so a double click, or a click on a screen opened again,
+  // never starts a second paid plan. Its result comes back through handlePlanDone, or as a toast if she has left.
+  const onPlan = () => {
     if (!api || ideaBusy.current || step.phase !== 'confirm') return
-    ideaBusy.current = true
     const { preview } = step
+    const plan: ActiveThemePackPlan = { previewId: preview.id, packId: preview.packId, idea, preview }
+    if (!startThemePackPlan(api, plan, () => api.invoke('themepack:plan', { previewId: preview.id }))) return
     setStep({ phase: 'planning', preview })
-    try {
-      const outcome = await api.invoke('themepack:plan', { previewId: preview.id })
-      if (!mounted.current) return
-      setStep({ phase: 'done', outcome })
-      if (outcome.status === 'ready' || outcome.status === 'draft') setIdea('')
-      await refresh()
-    } catch {
-      if (mounted.current) setStep({ phase: 'done', outcome: { status: 'failed', message: UNEXPECTED.detail, spentCents: 0 } })
-    } finally {
-      ideaBusy.current = false
-    }
   }
 
   const onCancelPlan = () => {
     if (!api || step.phase !== 'planning') return
-    void api.invoke('themepack:cancel', { packId: step.preview.packId }).catch(() => undefined)
+    cancelThemePackPlan(api)
   }
 
   const onInstall = async (pack: ThemePackView) => {
@@ -252,7 +283,7 @@ export function ThemePackScreen() {
         checkError={checkError}
         onIdeaChange={onIdeaChange}
         onCheck={() => void onCheck()}
-        onPlan={() => void onPlan()}
+        onPlan={onPlan}
         onCancelPlan={onCancelPlan}
         onChangeIdea={() => setStep({ phase: 'compose' })}
         onAskTyler={askTyler}

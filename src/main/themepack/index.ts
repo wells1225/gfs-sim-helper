@@ -1,4 +1,5 @@
 // Theme Pack build, store and install (TP-5): what the screens (TP-6) and handlers use.
+export { completeDraftBuild, type ThemePackDraftBuild } from './handlers.ts'
 export {
   buildThemePack,
   themePackStblSeed,
@@ -30,6 +31,9 @@ export {
   type StoredThemePack,
   type ThemePackArtifact,
   type ThemePackArtifactsRead,
+  type ThemePackDraftPayload,
+  type ThemePackDraftRead,
+  type ThemePackDraftRecord,
   type ThemePackFileSpec,
   type ThemePackInstalled,
   type ThemePackManifest,

@@ -16,10 +16,10 @@ import { readHistory } from '../maker/install.ts'
 import { resolveSimsFolder, userNamesOf } from '../maker/sims.ts'
 import type { AppContext, MakerMessage, MakerReply } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
-import { buildThemePack } from './build.ts'
+import { buildThemePack, type ThemePackObjectSource } from './build.ts'
 import { deleteThemePack, installThemePack, reconcileThemePackInstall, type ThemePackInstallOnDisk } from './install.ts'
 import { createThemePackPlanner, newThemePackId, type ThemePackPlan, type ThemePackPlanner } from './planner/index.ts'
-import { createThemePackStore, themePackLock, type StoredThemePack } from './store.ts'
+import { createThemePackStore, themePackLock, type StoredThemePack, type ThemePackStore } from './store.ts'
 
 export type ThemePackChannel =
   | 'themepack:status'
@@ -121,6 +121,38 @@ function viewOf(stored: StoredThemePack, onDisk: ThemePackInstallOnDisk | null):
   return view
 }
 
+export type ThemePackDraftBuild =
+  | { ok: true; stored: StoredThemePack; leftOut: number }
+  | { ok: false; why: 'missing' | 'tampered' | 'damaged' | 'already-made' | 'not-built' | 'not-allowed' | 'not-saved' }
+
+/**
+ * Builds a pack from its saved draft plan once its 3D objects are made: the tunings and script Claude was paid for
+ * come from the verified draft, the objects from the caller, and nothing is asked of Claude again. The pack is built,
+ * admitted and saved as its first version. Callers hold the pack's lock (themePackLock), as install and delete do.
+ */
+export async function completeDraftBuild(
+  store: ThemePackStore,
+  packId: string,
+  objects: readonly ThemePackObjectSource[]
+): Promise<ThemePackDraftBuild> {
+  const got = await store.get(packId)
+  if (!got.ok) return { ok: false, why: 'damaged' }
+  if (got.stored !== null && got.stored.version > 0) return { ok: false, why: 'already-made' }
+  const read = await store.readDraft(packId)
+  if (!read.ok) return { ok: false, why: read.why }
+  const { manifest, draft } = read
+  const built = buildThemePack({
+    manifest,
+    objects,
+    tunings: draft.tunings,
+    ...(draft.script === undefined ? {} : { scriptFiles: [{ path: draft.script.path, source: draft.script.source }] })
+  })
+  if (!built.ok) return { ok: false, why: built.why === 'script-unsafe' ? 'not-allowed' : 'not-built' }
+  const saved = await store.saveBuild(built.manifest, built.artifacts)
+  if (!saved.ok) return { ok: false, why: 'not-saved' }
+  return { ok: true, stored: saved.stored, leftOut: built.warnings.length }
+}
+
 export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOptions = {}): Handlers<ThemePackChannel> {
   const enabled = options.enabled ?? THEMEPACK_READY
   const callModel = options.callModel ?? ((message: MakerMessage) => ctx.keyStore.generate(message))
@@ -157,13 +189,16 @@ export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOpti
         return { status: 'ready', pack: viewOf(saved.stored, null), spentCents, leftOut: built.warnings.length }
       }
 
-      // Objects still have to be made: the plan is kept as a draft that cannot go into her game yet.
-      const now = ctx.clock.now().toISOString()
-      const saved = await store.update(packId, (current) =>
-        current !== null && current.version > 0
-          ? null
-          : { manifest, createdAt: current?.createdAt ?? now, updatedAt: now, version: 0, versionFiles: {}, installed: null }
-      )
+      // Objects still have to be made: the paid plan is kept whole as a draft that cannot go into her game yet, so
+      // completeDraftBuild can build it later without paying Claude again.
+      const saved = await store.saveDraft(manifest, {
+        format: 1,
+        packId,
+        tunings: plan.tunings.map((t) => ({ id: t.id, xml: t.xml })),
+        objectSpecs: plan.objectSpecs,
+        ...(plan.script === undefined ? {} : { script: { path: plan.script.path, file: plan.script.file, source: plan.script.source } }),
+        spentCents
+      })
       if (!saved.ok) return { status: 'failed', message: NOT_SAVED, spentCents }
       return { status: 'draft', pack: viewOf(saved.stored, null), spentCents, leftOut: plan.warnings.length }
     })

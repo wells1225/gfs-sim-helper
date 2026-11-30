@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The Theme Pack store against the real gate, in a temp app-data folder.
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,7 +8,14 @@ import { appPaths } from '../app-paths.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext } from '../ports.ts'
 import { createContext } from '../services.ts'
-import { checkThemePackManifest, createThemePackStore, sha256Hex, type ThemePackManifest, type ThemePackStore } from './store.ts'
+import {
+  checkThemePackManifest,
+  createThemePackStore,
+  sha256Hex,
+  type ThemePackDraftPayload,
+  type ThemePackManifest,
+  type ThemePackStore
+} from './store.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -161,5 +168,163 @@ describe('createThemePackStore', () => {
     expect(await store.remove('cozy-cabin')).toBe(true)
     expect(await store.list()).toEqual({ ok: true, packs: [] })
     await expect(readFile(join(stateDir, 'themepack-artifacts', 'cozy-cabin', 'v1', 'cozy-cabin.package'))).rejects.toThrow()
+  })
+})
+
+const DRAFT: ThemePackDraftPayload = {
+  format: 1,
+  packId: 'cozy-cabin',
+  tunings: [{ id: 'cozy', xml: '<I c="Trait" i="trait" m="traits.traits" n="cozy_cabin:trait_cozy" s="0"></I>' }],
+  objectSpecs: [
+    {
+      id: 'lamp',
+      template: 'lamp',
+      category: 'decor',
+      isLamp: true,
+      swatches: 1,
+      title: 'Lantern Lamp',
+      description: 'A warm lantern-style table lamp.',
+      price: 120,
+      prompt: 'A small iron lantern with a warm glow.'
+    }
+  ],
+  spentCents: 42
+}
+const SCRIPTED_MANIFEST: ThemePackManifest = { ...MANIFEST, script: { file: 'cozy.ts4script' } }
+const SCRIPTED_DRAFT: ThemePackDraftPayload = {
+  ...DRAFT,
+  script: { path: 'sims_helper_cozy/__init__.py', file: 'cozy.ts4script', source: 'GREETING = "cozy"\n' }
+}
+
+const draftPath = (stateDir: string, packId = 'cozy-cabin'): string => join(stateDir, 'themepack-artifacts', packId, 'draft', 'plan.json')
+
+describe('Theme Pack draft plans', () => {
+  it('round-trips the paid plan, recording its exact size and SHA-256', async () => {
+    const { store, stateDir } = await makeStore()
+    const saved = await store.saveDraft(SCRIPTED_MANIFEST, SCRIPTED_DRAFT)
+    if (!saved.ok) throw new Error(JSON.stringify(saved))
+    expect(saved.stored).toMatchObject({ manifest: SCRIPTED_MANIFEST, version: 0, versionFiles: {}, installed: null })
+    const bytes = new Uint8Array(await readFile(draftPath(stateDir)))
+    expect(saved.stored.draft).toEqual({ bytes: bytes.byteLength, sha256: sha256Hex(bytes) })
+    expect(JSON.parse(Buffer.from(bytes).toString('utf8'))).toEqual(SCRIPTED_DRAFT)
+
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: true, manifest: SCRIPTED_MANIFEST, draft: SCRIPTED_DRAFT })
+    const got = await store.get('cozy-cabin')
+    expect(got).toEqual({ ok: true, stored: saved.stored })
+
+    // Planned again while still a draft: the new plan replaces the old one.
+    const again = await store.saveDraft(MANIFEST, { ...DRAFT, spentCents: 7 })
+    if (!again.ok) throw new Error(JSON.stringify(again))
+    expect(again.stored.createdAt).toBe(saved.stored.createdAt)
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: true, manifest: MANIFEST, draft: { ...DRAFT, spentCents: 7 } })
+  })
+
+  it('refuses a draft file that changed, went missing or was swapped for a link', async () => {
+    const { store, stateDir } = await makeStore()
+    const saved = await store.saveDraft(MANIFEST, DRAFT)
+    if (!saved.ok) throw new Error(JSON.stringify(saved))
+    const path = draftPath(stateDir)
+    const original = await readFile(path)
+
+    // Same size, one byte different: only the SHA-256 tells.
+    const tampered = Buffer.from(original)
+    tampered[tampered.indexOf('42')] = '9'.charCodeAt(0)
+    expect(tampered.byteLength).toBe(original.byteLength)
+    await writeFile(path, tampered)
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'tampered' })
+
+    await writeFile(path, Buffer.concat([original, Buffer.from(' ')]))
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'tampered' })
+
+    await rm(path)
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'missing' })
+
+    const elsewhere = join(stateDir, 'elsewhere.json')
+    await writeFile(elsewhere, original)
+    await symlink(elsewhere, path)
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'tampered' })
+
+    expect(await store.readDraft('no-such-pack')).toEqual({ ok: false, why: 'missing' })
+    expect(await store.readDraft('Not An Id')).toEqual({ ok: false, why: 'missing' })
+  })
+
+  it('answers damaged for a recorded draft that no longer fits its manifest, and for a packs file it cannot trust', async () => {
+    const { store, stateDir } = await makeStore()
+    await store.saveDraft(MANIFEST, DRAFT)
+    // A file that matches its record but is not a plan for this manifest: the record is rewritten to fit the junk.
+    const junk = Buffer.from(JSON.stringify({ ...DRAFT, tunings: [{ id: 'someone-else', xml: '<I/>' }] }))
+    await writeFile(draftPath(stateDir), junk)
+    const packsFile = join(stateDir, 'themepacks.json')
+    const packs = JSON.parse(await readFile(packsFile, 'utf8'))
+    packs.packs[0].draft = { bytes: junk.byteLength, sha256: sha256Hex(junk) }
+    await writeFile(packsFile, JSON.stringify(packs))
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'damaged' })
+
+    await writeFile(packsFile, '{not json')
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'damaged' })
+    expect(await store.saveDraft(MANIFEST, DRAFT)).toEqual({ ok: false, why: 'damaged' })
+  })
+
+  it('reads a packs file saved before drafts were kept, and writes it back with no draft', async () => {
+    const { store, stateDir } = await makeStore()
+    await mkdir(stateDir, { recursive: true })
+    const older = {
+      manifest: MANIFEST,
+      createdAt: '2026-11-29T12:00:00.000Z',
+      updatedAt: '2026-11-29T12:00:00.000Z',
+      version: 0,
+      versionFiles: {},
+      installed: null
+    }
+    await writeFile(join(stateDir, 'themepacks.json'), JSON.stringify({ version: 1, packs: [older] }))
+    expect(await store.list()).toEqual({ ok: true, packs: [{ ...older, draft: null }] })
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'missing' })
+    const changed = await store.update('cozy-cabin', (current) => (current === null ? null : { ...current, updatedAt: '2026-11-30T12:00:00.000Z' }))
+    expect(changed).toMatchObject({ ok: true, stored: { draft: null } })
+    // A draft record of the wrong shape is a record the store cannot trust.
+    await writeFile(join(stateDir, 'themepacks.json'), JSON.stringify({ version: 1, packs: [{ ...older, draft: { bytes: 0, sha256: 'x' } }] }))
+    expect(await store.list()).toEqual({ ok: false, damaged: true })
+  })
+
+  it('refuses a draft that does not fit its manifest, and never plans over a made pack', async () => {
+    const { store, stateDir } = await makeStore()
+    const refusals: [ThemePackManifest, unknown][] = [
+      [MANIFEST, { ...DRAFT, packId: 'other-pack' }],
+      [MANIFEST, { ...DRAFT, tunings: [] }],
+      [MANIFEST, { ...DRAFT, tunings: [{ id: 'cozy', xml: '' }] }],
+      [MANIFEST, { ...DRAFT, objectSpecs: [{ ...DRAFT.objectSpecs[0]!, template: 'armchair' }] }],
+      [MANIFEST, { ...DRAFT, objectSpecs: [{ ...DRAFT.objectSpecs[0]!, price: -1 }] }],
+      [MANIFEST, { ...DRAFT, spentCents: 1.5 }],
+      [MANIFEST, { ...DRAFT, extra: true }],
+      [MANIFEST, SCRIPTED_DRAFT],
+      [SCRIPTED_MANIFEST, DRAFT],
+      [SCRIPTED_MANIFEST, { ...SCRIPTED_DRAFT, script: { ...SCRIPTED_DRAFT.script!, file: 'other.ts4script' } }],
+      [{ ...MANIFEST, objects: [] }, { ...DRAFT, objectSpecs: [] }]
+    ]
+    for (const [manifest, draft] of refusals) {
+      expect(await store.saveDraft(manifest, draft as ThemePackDraftPayload)).toEqual({ ok: false, why: 'invalid' })
+    }
+    expect(await store.list()).toEqual({ ok: true, packs: [] })
+    await expect(readFile(draftPath(stateDir))).rejects.toThrow()
+
+    const built = await store.saveBuild(MANIFEST, [{ name: 'cozy-cabin.package', bytes: PACKAGE }])
+    expect(built).toMatchObject({ ok: true, stored: { version: 1, draft: null } })
+    expect(await store.saveDraft(MANIFEST, DRAFT)).toEqual({ ok: false, why: 'rejected' })
+    await expect(readFile(draftPath(stateDir))).rejects.toThrow()
+  })
+
+  it('drops the draft record once the pack is built, and removes the draft file with the pack', async () => {
+    const { store, stateDir } = await makeStore()
+    await store.saveDraft(MANIFEST, DRAFT)
+    expect(await store.remove('cozy-cabin')).toBe(true)
+    expect(await store.list()).toEqual({ ok: true, packs: [] })
+    await expect(readFile(draftPath(stateDir))).rejects.toThrow()
+
+    await store.saveDraft(MANIFEST, DRAFT)
+    const built = await store.saveBuild(MANIFEST, [{ name: 'cozy-cabin.package', bytes: PACKAGE }])
+    expect(built).toMatchObject({ ok: true, stored: { version: 1, draft: null } })
+    expect(await store.readDraft('cozy-cabin')).toEqual({ ok: false, why: 'missing' })
+    expect(await store.remove('cozy-cabin')).toBe(true)
+    await expect(readFile(draftPath(stateDir))).rejects.toThrow()
   })
 })
