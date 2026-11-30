@@ -804,7 +804,7 @@ const BUILDERS: Readonly<Record<ModularArchetype, Readonly<Record<string, Build>
         const lo = Math.min(side * inner, side * outer)
         const hi = Math.max(side * inner, side * outer)
         if (style === 'padded') {
-          m.box([lo + 0.01 * side, y0, -0.3], [hi - 0.01 * side, 0.5, 0.28], uv)
+          m.box([lo + 0.01, y0, -0.3], [hi - 0.01, 0.5, 0.28], uv)
           m.box([lo, 0.5, -0.3], [hi, 0.62, 0.3], uv)
         } else {
           m.box([lo, y0, -0.3], [hi, 0.62, 0.3], uv)

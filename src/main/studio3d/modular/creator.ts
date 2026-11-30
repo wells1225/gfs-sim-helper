@@ -142,7 +142,7 @@ export function createMadeCreator(ctx: AppContext, sandbox: () => DescribeSandbo
   const paths = studio3dPaths(ctx.paths)
   const modularPending = new Map<string, PendingModular>()
   const photoPending = new Map<string, PendingPhoto>()
-  const active = new Set<string>()
+  const active = new Map<string, number>() // runs per creation: two remakes of one can overlap in the queue
 
   /** Keeps at most a few previews, each for a while; answers the new one's id. */
   function hold<T extends { at: number }>(map: Map<string, T>, prefix: string, value: T): string {
@@ -334,11 +334,13 @@ export function createMadeCreator(ctx: AppContext, sandbox: () => DescribeSandbo
       const id = photo.item.projectId ?? `s3-${ctx.newId()}`
       if (!STUDIO3D_PROJECT_ID.test(id)) return { status: 'failed', projectId: photo.item.projectId, why: 'error', message: NOT_SAVED }
       pendingPhotoId.set(previewId, id)
-      active.add(id)
+      active.set(id, (active.get(id) ?? 0) + 1)
       try {
         return await oneAtATime(projectLock(id), () => handlePhotoCreate(photo.item, id, photoDeps, runs))
       } finally {
-        active.delete(id)
+        const left = (active.get(id) ?? 1) - 1
+        if (left > 0) active.set(id, left)
+        else active.delete(id)
         pendingPhotoId.delete(previewId)
       }
     },
@@ -376,6 +378,7 @@ export function createMadeCreator(ctx: AppContext, sandbox: () => DescribeSandbo
 
     installSource: {
       store,
+      installable: (stored) => donorFor(stored.archetype).isPlaceholder !== true,
       async compile(stored) {
         const donor = donorFor(stored.archetype)
         if (donor.isPlaceholder === true) return 'not-installable'

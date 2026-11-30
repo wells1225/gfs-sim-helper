@@ -20,6 +20,9 @@ import { shippedDonorFor } from '../projects/templates.ts'
 import type { LocalAiOutcome } from '../local/types.ts'
 import type { PhotoWorkflowDeps } from '../local/photo-workflow.ts'
 import { MADE_NOT_INSTALLABLE_YET, type MadeCreatorOptions } from './creator.ts'
+import { createMadeStore, parseStoredMade, serializeStoredMade } from './store.ts'
+import { installCreation } from '../install/install.ts'
+import { isModsRel, parseStoredProject } from '../projects/store.ts'
 import { modularDonor } from './templates.ts'
 
 const USER = 'LilaSecretUser'
@@ -36,6 +39,11 @@ interface World {
 }
 
 const measured = (archetype: ModularArchetype) => ({ ...modularDonor(archetype), isPlaceholder: false })
+
+const processes: string[] = []
+afterEach(() => {
+  processes.length = 0
+})
 
 async function makeWorld(made: MadeCreatorOptions = {}): Promise<World> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'sims-helper-made-')))
@@ -59,7 +67,7 @@ async function makeWorld(made: MadeCreatorOptions = {}): Promise<World> {
     documentsDir,
     env: { USERNAME: USER, USERPROFILE: userHome },
     readRegistry: async () => undefined,
-    listProcesses: async () => [],
+    listProcesses: async () => processes,
     fileVersion: async () => undefined
   }
   let seq = 0
@@ -301,5 +309,85 @@ describe('Photo to 3D, end to end through the handlers', () => {
     const preview = await w.handlers['studio3d:create-preview']({ mode: 'photo', archetype: 'lamp', title: 'Lamp', imagePng: png } as never)
     expect(preview.eligibility).toEqual({ kind: 'not-ready' })
     expect(deps.runLocal).not.toHaveBeenCalled()
+  })
+})
+
+describe('Neon review fixes', () => {
+  it('a photo whose saved colors file changed shows nothing, rather than the colors inside its shape file', async () => {
+    const w = await makeWorld({ photo: photoDeps() })
+    const png = encodePng({ width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4).fill(120) })
+    const preview = await w.handlers['studio3d:create-preview']({ mode: 'photo', archetype: 'tabletop-decor', title: 'Vase', imagePng: png } as never)
+    const result = await w.handlers['studio3d:create']({ previewId: preview.id })
+    if (result.status !== 'ready') throw new Error(JSON.stringify(result))
+    const dir = join(studio3dPaths({ dataDir: w.dataDir }).projectsDir, result.project.id)
+    await writeFile(join(dir, 'diffuse.png'), encodePng({ width: 2, height: 2, rgba: new Uint8Array(16).fill(9) }))
+    expect(await w.handlers['studio3d:preview-mesh']({ projectId: result.project.id })).toBeNull()
+  })
+
+  it('refuses a stored install place that is not exactly one folder inside Mods, in both stores', async () => {
+    for (const rel of ['Folder/file.package']) expect(isModsRel(rel)).toBe(true)
+    for (const rel of ['../Options.ini', '../x', '/x', './x', 'a/..', 'a\\b/c', '..\\Saves/x', 'a/', 'a/b/c', 'C:/x', 'a/b\u0000']) {
+      expect(isModsRel(rel), rel).toBe(false)
+    }
+    const w = await makeWorld()
+    const project = await makeModular(w, 'lamp')
+    const file = join(studio3dPaths({ dataDir: w.dataDir }).projectsDir, project.id, 'made.json')
+    const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    const installed = { simsFolder: w.simsFolder, rel: '../Options.ini', bytes: 1, sha256: 'a'.repeat(64), version: 1 }
+    expect(parseStoredMade(JSON.stringify({ ...raw, installed }), project.id)).toBeNull()
+    expect(parseStoredMade(JSON.stringify({ ...raw, installed: { ...installed, rel: 'Folder/file.package' } }), project.id)).not.toBeNull()
+    expect(serializeStoredMade).toBeTypeOf('function')
+    expect(parseStoredProject).toBeTypeOf('function')
+  })
+
+  it('checks the game and History before building the package, so a refusal costs nothing', async () => {
+    const w = await makeWorld({ donorFor: measured })
+    const project = await makeModular(w, 'lamp')
+    processes.push('TS4_x64.exe')
+    const store = createMadeStore({ gate: w.ctx.gate, paths: w.ctx.paths })
+    const compile = vi.fn(async () => 'not-installable' as const)
+    const outcome = await installCreation(w.ctx, { store, installable: () => true, compile }, { projectId: project.id })
+    expect(outcome).toEqual({ status: 'refused', refusal: { why: 'backup', reason: 'game-running' } })
+    expect(compile).not.toHaveBeenCalled()
+  })
+
+  it('keeps a creation busy while a second remake of it still runs', async () => {
+    const releases: (() => void)[] = []
+    const deps = photoDeps()
+    const real = deps.runLocal!
+    deps.runLocal = vi.fn(async (...args: Parameters<NonNullable<typeof real>>) => {
+      await new Promise<void>((resolve) => releases.push(resolve))
+      return real(...args)
+    })
+    const w = await makeWorld({ photo: deps })
+    const png = encodePng({ width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4).fill(120) })
+    const make = async (projectId?: string) => {
+      const preview = await w.handlers['studio3d:create-preview']({
+        mode: 'photo',
+        archetype: 'tabletop-decor',
+        title: 'Vase',
+        imagePng: png,
+        ...(projectId ? { projectId } : {})
+      } as never)
+      return w.handlers['studio3d:create']({ previewId: preview.id })
+    }
+    const firstMade = make()
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    releases.shift()!()
+    const first = await firstMade
+    if (first.status !== 'ready') throw new Error(JSON.stringify(first))
+    const id = first.project.id
+
+    const a = make(id)
+    const b = make(id)
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    releases.shift()!()
+    expect((await a).status).toBe('ready')
+    await vi.waitFor(() => expect(releases).toHaveLength(1)) // b now runs
+    const late = Symbol('queued')
+    const answer = await Promise.race([w.handlers['studio3d:delete-project']({ projectId: id }), new Promise((r) => setTimeout(() => r(late), 300))])
+    expect(answer).toEqual({ status: 'refused', refusal: { why: 'not-started' } })
+    releases.shift()!()
+    expect((await b).status).toBe('ready')
   })
 })

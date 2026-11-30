@@ -65,11 +65,17 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+/** Where a creation sits in Mods: exactly one plain folder and one file name, never a way out of Mods. */
+export function isModsRel(rel: string): boolean {
+  const parts = rel.split('/')
+  return parts.length === 2 && parts.every((part) => part !== '' && part !== '.' && part !== '..' && !/[\\:\u0000-\u001f\u007f]/.test(part))
+}
+
 function readInstalled(value: unknown): InstalledCopy | null | undefined {
   if (value === null) return null
   if (!isPlainObject(value)) return undefined
   const { simsFolder, rel, bytes, sha256, version } = value
-  if (!isText(simsFolder) || simsFolder === '' || !isText(rel) || rel.split('/').length !== 2) return undefined
+  if (!isText(simsFolder) || simsFolder === '' || !isText(rel) || !isModsRel(rel)) return undefined
   if (!isCount(bytes) || typeof sha256 !== 'string' || !SHA256.test(sha256) || !isCount(version) || version < 1) return undefined
   return { simsFolder, rel, bytes, sha256, version }
 }

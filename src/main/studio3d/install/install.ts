@@ -200,6 +200,8 @@ export interface InstallStore<T extends InstallableCreation> {
 /** One kind of creation's way into Mods: its store, and how this build of it compiles. */
 export interface InstallSource<T extends InstallableCreation> {
   store: InstallStore<T>
+  /** False while its donor is unmeasured: answered before anything else, and cheap. */
+  installable(stored: T): boolean
   /**
    * The package for this build: 'not-installable' while its donor is unmeasured (nothing reaches Mods),
    * 'file-changed' when Sims Helper's own copy no longer matches what was saved.
@@ -211,6 +213,7 @@ export interface InstallSource<T extends InstallableCreation> {
 export function pictureInstallSource(deps: InstallDeps): InstallSource<StoredStudio3dProject> {
   return {
     store: deps.store,
+    installable: (stored) => isInstallable(deps.donorFor(stored.archetype)),
     async compile(stored) {
       const donor = deps.donorFor(stored.archetype)
       if (!isInstallable(donor)) return 'not-installable'
@@ -306,8 +309,7 @@ async function installLocked<T extends InstallableCreation>(ctx: AppContext, dep
   const stored = got.stored
   if (stored === null) return NOTHING_TO_DO
   // A kind whose donor is not measured never reaches Mods: the project says so in plain words.
-  const ready = await deps.compile(stored)
-  if (ready === 'not-installable') return NOT_STARTED
+  if (!deps.installable(stored)) return NOT_STARTED
 
   if (await isFiftyFiftyRunning(ctx.paths.stateDir)) return { status: 'refused', refusal: { why: 'fifty-fifty-running' } }
   const simsFolderPath = await resolveSimsFolder(ctx)
@@ -340,8 +342,10 @@ async function installLocked<T extends InstallableCreation>(ctx: AppContext, dep
     }
   }
 
-  if (ready === 'file-changed') return FILE_CHANGED
-  const compiled = ready
+  // Built only once nothing above refuses, so a refusal never reads her files or builds a package.
+  const compiled = await deps.compile(stored)
+  if (compiled === 'not-installable') return NOT_STARTED
+  if (compiled === 'file-changed') return FILE_CHANGED
   if (!compiled.ok) return NOT_STARTED
 
   const onDisk = await reconcileInstall(simsFolderPath, journal, stored)

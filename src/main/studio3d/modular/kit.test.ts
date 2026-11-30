@@ -99,4 +99,13 @@ describe('modular kit', () => {
       expect(compiled.ok, compiled.ok ? '' : compiled.reasons.join('; ')).toBe(true)
     }
   })
+
+  it('builds furniture the same on both sides (Neon review: the left padded arm grew instead of shrinking)', () => {
+    for (const archetype of ['side-table', 'dining-chair', 'armchair'] as const) {
+      for (const design of everyDesign(archetype)) {
+        const { bounds } = buildModularMesh(design, 0)
+        expect(bounds.min[0], `${archetype} ${JSON.stringify(design.styles)}`).toBeCloseTo(-bounds.max[0], 6)
+      }
+    }
+  })
 })

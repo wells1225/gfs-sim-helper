@@ -13,7 +13,7 @@ import { fileRecord, type StoredFile } from '../engine/store.ts'
 import { parseGlb, type ParsedGlbMesh } from '../package/glb.ts'
 import { decodePng } from '../package/png.ts'
 import type { RgbaImage } from '../package/types.ts'
-import { sha256Hex, STUDIO3D_PROJECT_ID, type InstalledCopy } from '../projects/store.ts'
+import { isModsRel, sha256Hex, STUDIO3D_PROJECT_ID, type InstalledCopy } from '../projects/store.ts'
 import { designFromParts, isModularArchetype, partsFromDesign, type ModularArchetype } from '../../../renderer/studio3d/builder/kit.ts'
 
 const FORMAT = 1
@@ -79,7 +79,7 @@ function readInstalledCopy(value: unknown): InstalledCopy | null | undefined {
   if (value === null) return null
   if (!isPlainObject(value)) return undefined
   const { simsFolder, rel, bytes, sha256, version } = value
-  if (!isText(simsFolder) || simsFolder === '' || !isText(rel) || rel.split('/').length !== 2) return undefined
+  if (!isText(simsFolder) || simsFolder === '' || !isText(rel) || !isModsRel(rel)) return undefined
   if (!isCount(bytes) || typeof sha256 !== 'string' || !SHA256.test(sha256) || !isCount(version) || version < 1) return undefined
   return { simsFolder, rel, bytes, sha256, version }
 }
@@ -298,15 +298,15 @@ export function createMadeStore(deps: { gate: Gate; paths: Pick<AppPaths, 'dataD
         return null
       }
       const png = await readSmallFile(join(dir, DIFFUSE_FILE), PNG_BYTES_AT_MOST)
-      let texture: RgbaImage | null = null
-      if (typeof png !== 'string' && sha256Hex(png) === stored.source.files.diffuse.sha256) {
-        try {
-          texture = decodePng(view(png))
-        } catch {
-          texture = null
-        }
+      // Her saved colors or nothing: a changed or missing file never falls back to colors inside the shape file.
+      if (typeof png === 'string' || sha256Hex(png) !== stored.source.files.diffuse.sha256) return null
+      let texture: RgbaImage
+      try {
+        texture = decodePng(view(png))
+      } catch {
+        return null
       }
-      return { mesh, texture: texture ?? mesh.texture }
+      return { mesh, texture }
     },
 
     remove: (projectId) =>
