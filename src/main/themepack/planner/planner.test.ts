@@ -2,15 +2,30 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appPaths } from '../../app-paths.ts'
 import { MAKER_PER_MOD_CAP_CENTS, calculateUsageCostCents, reserveBudget, settleBudget, type BudgetDeps } from '../../maker/budget.ts'
 import type { AppPaths, Gate, MakerMessage, MakerReply, MakerUsage } from '../../ports.ts'
 import { compileThemePackTunings } from '../tuning/compile.ts'
+import { makeThemePackTuningSeed, themePackTuningInstance } from '../tuning/ids.ts'
 import { THEMEPACK_PACK_CAP_CENTS, THEMEPACK_PLANNER_MODEL, createThemePackPlanner, newThemePackId, type ThemePackPlannerDeps } from './planner.ts'
 import { buildOutlineSystemPrompt, buildTuningSystemPrompt, scriptFileOf } from './prompts.ts'
 import { PACK, TUNING_XML, outlineJson, scriptJson } from './test-fixtures.ts'
 import type { ThemePackPlanResult } from './types.ts'
+
+/** Lets one test make the next compile fail; every other compile runs the real TP-3 compiler. */
+const compileControl = vi.hoisted(() => ({ failNext: false }))
+vi.mock('../tuning/compile.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../tuning/compile.ts')>()
+  return {
+    ...real,
+    compileThemePackTunings: (input: Parameters<typeof real.compileThemePackTunings>[0]) => {
+      if (!compileControl.failNext) return real.compileThemePackTunings(input)
+      compileControl.failNext = false
+      return { ok: false as const, errors: [{ code: 'instance-collision' as const, at: 'tunings[0]', detail: 'made to fail' }] }
+    }
+  }
+})
 
 const IDEA = 'A cozy cabin theme pack with plaid armchairs, a lantern lamp, and a trait for sims who love cozy places'
 const USAGE: MakerUsage = { inputTokens: 1_000, outputTokens: 500, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
@@ -47,6 +62,7 @@ let budgetDeps: BudgetDeps
 let calls: { kind: Kind; message: MakerMessage; pendingDuringCall: Ledger['pending'] }[]
 
 beforeEach(async () => {
+  compileControl.failNext = false
   tmp = await mkdtemp(join(tmpdir(), 'sims-helper-planner-'))
   paths = appPaths({ localAppData: join(tmp, 'Local'), desktopDir: join(tmp, 'Desktop') })
   budgetDeps = { gate: fakeGate(), paths, clock: { now: () => new Date('2026-11-30T12:00:00.000Z') } }
@@ -174,6 +190,23 @@ describe('plan: happy path', () => {
     expect(plan.manifest.script).toEqual({ file: scriptFileOf(PACK) })
     expect(plan.spentCents).toBe(5 * USAGE_CENTS)
     expect((await ledger()).projects[PACK]).toBe(5 * USAGE_CENTS)
+  })
+})
+
+describe('plan: one tuning pointing at another', () => {
+  it("keeps a sibling's instance id in the XML through each tuning's own compile and the pack compile", async () => {
+    const glow = themePackTuningInstance(makeThemePackTuningSeed(PACK, 'warm-glow', 'cozy_cabin:buff_warm_glow'), 'buff', 'Buff').toString(10)
+    const sitXml = `<I c="SuperInteraction" i="interaction" m="interactions.base.super_interaction" n="cozy_cabin:si_sit_snug" s="0">\n  <T n="buff">${glow}</T>\n</I>`
+    const plan = planned(
+      await planner((kind, message, name) =>
+        kind === 'tuning' && name === 'cozy_cabin:si_sit_snug' ? text(sitXml) : wellBehaved(kind, message, name)
+      ).plan({ packId: PACK, idea: IDEA })
+    )
+    // It was told the id first, then wrote it, and the compiled pack keeps it.
+    expect(calls[3]!.message.messages[0]!.content).toContain(`id ${glow}`)
+    expect(plan.tunings[2]!.xml).toContain(`<T n="buff">${glow}</T>`)
+    const compiled = compileThemePackTunings({ packId: PACK, tunings: plan.tunings })
+    expect(compiled.ok).toBe(true)
   })
 })
 
@@ -323,6 +356,18 @@ describe('plan: failures settle every reservation', () => {
     const result = await planner(answer).plan({ packId: PACK, idea: IDEA })
     expect(result).toMatchObject({ status: 'failed', why: 'safety-blocked', stage: 'script', spentCents: 5 * USAGE_CENTS })
     expect((await ledger()).pending).toEqual([])
+  })
+})
+
+describe('plan: a tuning that does not compile', () => {
+  it('stops right after that tuning, before any later call is paid for', async () => {
+    compileControl.failNext = true
+    const result = await planner().plan({ packId: PACK, idea: IDEA })
+    expect(result).toMatchObject({ status: 'failed', why: 'invalid-output', stage: 'tuning:cozy', spentCents: 2 * USAGE_CENTS })
+    expect(calls.map((c) => c.kind)).toEqual(['outline', 'tuning'])
+    const after = await ledger()
+    expect(after.pending).toEqual([])
+    expect(after.projects).toEqual({ [PACK]: 2 * USAGE_CENTS })
   })
 })
 
