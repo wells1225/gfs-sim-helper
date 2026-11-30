@@ -23,6 +23,7 @@ export type Route =
   | { screen: 'ask-tyler-setup' }
   | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
   | { screen: 'studio3d'; initialPrompt?: string } // v0.6.0 3D Creator; initialPrompt: handed over from Mod Maker
+  | { screen: 'theme-packs' } // v0.7.0 Theme Packs; in the nav only once THEMEPACK_READY
 
 export interface NavContextValue {
   route: Route

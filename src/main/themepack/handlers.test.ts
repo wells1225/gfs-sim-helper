@@ -1,0 +1,333 @@
+// @vitest-environment node
+// The Theme Pack handlers against the real context: real gate, safety, journal, budget, planner, build, admission,
+// store and install, with only the paid call faked. A gameplay-only pack goes from her idea to her game and back out.
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { IpcInvoke } from '../../shared/ipc.ts'
+import { THEMEPACK_READY } from '../../shared/model.ts'
+import { appPaths } from '../app-paths.ts'
+import type { Host } from '../locate/host.ts'
+import type { AppContext, MakerMessage, MakerReply, MakerUsage } from '../ports.ts'
+import { createContext } from '../services.ts'
+import { themePackHandlers, type ThemePackChannel } from './handlers.ts'
+import { buildOutlineSystemPrompt, buildTuningSystemPrompt } from './planner/prompts.ts'
+import { OBJECTS, TUNINGS, TUNING_XML, outlineJson } from './planner/test-fixtures.ts'
+import { createThemePackStore } from './store.ts'
+
+const IDEA = 'A cozy cabin theme pack with a trait for sims who love cozy places and a warm glow moodlet'
+const USAGE: MakerUsage = { inputTokens: 1_000, outputTokens: 500, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 }
+const NOT_STARTED = { status: 'refused', refusal: { why: 'not-started' } }
+const NOTHING_TO_DO = { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
+const GAMEPLAY_ONLY = TUNINGS.filter((t) => t.id !== 'sit-snug')
+
+const roots: string[] = []
+afterEach(async () => {
+  while (roots.length > 0) await rm(roots.pop()!, { recursive: true, force: true })
+})
+
+type Answer = (kind: 'outline' | 'tuning' | 'script', name: string | undefined) => MakerReply | Promise<MakerReply>
+
+interface World {
+  simsFolder: string
+  stateDir: string
+  ctx: AppContext
+  calls: MakerMessage[]
+  handlers(answer?: Answer, enabled?: boolean): ReturnType<typeof themePackHandlers>
+}
+
+const text = (body: string): MakerReply => ({ status: 'text', text: body, usage: USAGE })
+
+/** A model that plans a pack of gameplay only: no objects, a trait and a moodlet. */
+const gameplayOnly: Answer = (kind, name) => {
+  if (kind === 'outline') return text(outlineJson({ objects: [], tunings: GAMEPLAY_ONLY }))
+  if (kind === 'tuning') return text(TUNING_XML[name!]!)
+  return { status: 'failed', why: 'error' }
+}
+
+async function makeWorld(key: 'set' | 'not-set' = 'set'): Promise<World> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sims-helper-tp-handlers-')))
+  roots.push(root)
+  const userHome = join(root, 'Users', 'Lila')
+  const documentsDir = join(userHome, 'Documents')
+  const simsFolder = join(documentsDir, 'Electronic Arts', 'The Sims 4')
+  await mkdir(join(simsFolder, 'Mods'), { recursive: true })
+  await mkdir(join(simsFolder, 'saves'), { recursive: true })
+  await writeFile(join(simsFolder, 'Options.ini'), '[options]\nmodsdisabled = 0\nscriptmodsenabled = 1\n')
+  await writeFile(join(simsFolder, 'saves', 'Slot_00000002.save'), 'precious save data')
+  const paths = appPaths({ localAppData: join(userHome, 'AppData', 'Local'), appData: join(userHome, 'AppData', 'Roaming'), desktopDir: join(userHome, 'Desktop'), env: {} })
+  const host: Host = {
+    documentsDir,
+    env: { USERNAME: 'Lila', USERPROFILE: userHome },
+    readRegistry: async () => undefined,
+    listProcesses: async () => [],
+    fileVersion: async () => undefined
+  }
+  let seq = 0
+  let tick = 0
+  const ctx = createContext({
+    host,
+    paths,
+    clock: { now: () => new Date(Date.UTC(2026, 10, 30, 12, 0, tick++)) },
+    newId: () => `20261130-120000-${String(++seq).padStart(4, '0')}`,
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: (t) => Buffer.from(t, 'utf8'), decryptString: (b) => Buffer.from(b).toString('utf8') },
+    emit: () => {},
+    reveal: () => {},
+    pickFolder: async () => null,
+    pickImage: async () => null
+  })
+  ctx.keyStore = { ...ctx.keyStore, status: async () => key }
+  const outlineSystem = buildOutlineSystemPrompt()
+  const tuningSystem = buildTuningSystemPrompt()
+  const calls: MakerMessage[] = []
+  return {
+    simsFolder,
+    stateDir: paths.stateDir,
+    ctx,
+    calls,
+    handlers: (answer = gameplayOnly, enabled = true) =>
+      themePackHandlers(ctx, {
+        enabled,
+        async callModel(message) {
+          calls.push(message)
+          const kind = message.system === outlineSystem ? 'outline' : message.system === tuningSystem ? 'tuning' : 'script'
+          const name = /Write this tuning: i="[^"]+" c="[^"]+" n="([^"]+)"/.exec(message.messages[0]!.content)?.[1]
+          return await answer(kind, name)
+        }
+      })
+  }
+}
+
+async function filesUnder(dir: string): Promise<string[]> {
+  const out: string[] = []
+  async function walk(at: string): Promise<void> {
+    for (const entry of await readdir(at, { withFileTypes: true }).catch(() => [])) {
+      const path = join(at, entry.name)
+      if (entry.isDirectory()) await walk(path)
+      else out.push(relative(dir, path).split('\\').join('/'))
+    }
+  }
+  await walk(dir)
+  return out.sort()
+}
+
+/** Previews and plans one idea; the preview must be eligible. */
+async function previewAndPlan(h: ReturnType<typeof themePackHandlers>, idea = IDEA) {
+  const preview = await h['themepack:preview']({ idea })
+  expect(preview.eligibility).toEqual({ kind: 'ok' })
+  return { preview, outcome: await h['themepack:plan']({ previewId: preview.id }) }
+}
+
+describe('themePackHandlers while THEMEPACK_READY is off', () => {
+  it('ships off until Gate 3 passes in the live game', () => {
+    expect(THEMEPACK_READY).toBe(false)
+  })
+
+  it('answers not-ready on every channel, sends nothing and writes nothing', async () => {
+    const w = await makeWorld()
+    const h = w.handlers(gameplayOnly, false)
+    const answers: { [C in ThemePackChannel]: IpcInvoke[C]['res'] } = {
+      'themepack:status': await h['themepack:status'](),
+      'themepack:list': await h['themepack:list'](),
+      'themepack:preview': await h['themepack:preview']({ idea: IDEA }),
+      'themepack:plan': await h['themepack:plan']({ previewId: 'tpp-anything' }),
+      'themepack:cancel': await h['themepack:cancel']({ packId: 'tp-20261130-120000-abcd' }),
+      'themepack:install': await h['themepack:install']({ packId: 'tp-20261130-120000-abcd' }),
+      'themepack:delete': await h['themepack:delete']({ packId: 'tp-20261130-120000-abcd' })
+    }
+    expect(answers['themepack:status']).toEqual({ ready: false, hasKey: false, budget: null })
+    expect(answers['themepack:list']).toEqual([])
+    expect(answers['themepack:preview']).toMatchObject({ id: '', eligibility: { kind: 'not-ready' } })
+    expect(answers['themepack:plan']).toEqual({ status: 'not-ready' })
+    expect(answers['themepack:cancel']).toEqual({ status: 'nothing-running' })
+    expect(answers['themepack:install']).toEqual(NOT_STARTED)
+    expect(answers['themepack:delete']).toEqual(NOT_STARTED)
+    expect(w.calls).toEqual([])
+    expect(await filesUnder(w.stateDir)).toEqual([])
+  })
+
+  it('is off by default', async () => {
+    const w = await makeWorld()
+    const h = themePackHandlers(w.ctx)
+    expect(await h['themepack:status']()).toEqual({ ready: false, hasKey: false, budget: null })
+  })
+})
+
+describe('themePackHandlers', () => {
+  it('reports the key and the monthly budget', async () => {
+    const w = await makeWorld()
+    const status = await w.handlers()['themepack:status']()
+    expect(status.ready).toBe(true)
+    expect(status.hasKey).toBe(true)
+    expect(status.budget).toMatchObject({ monthlyCapReached: false, damaged: false })
+    const noKey = await (await makeWorld('not-set')).handlers()['themepack:status']()
+    expect(noKey.hasKey).toBe(false)
+  })
+
+  it('previews without sending anything, and refuses ideas that do not fit or have no key', async () => {
+    const w = await makeWorld()
+    const h = w.handlers()
+    const ok = await h['themepack:preview']({ idea: IDEA })
+    expect(ok.id).toMatch(/^tpp-/)
+    expect(ok.packId).toMatch(/^tp-20261130-/)
+    expect(ok.text).toBe(IDEA)
+    expect(ok.firstStepMaxCents).toBeGreaterThan(0)
+    expect(ok.packCapCents).toBeGreaterThanOrEqual(ok.firstStepMaxCents)
+
+    const empty = await h['themepack:preview']({ idea: '   ' })
+    expect(empty.id).toBe('')
+    expect(empty.eligibility.kind).toBe('refused')
+
+    const noKey = await (await makeWorld('not-set')).handlers()['themepack:preview']({ idea: IDEA })
+    expect(noKey.id).toBe('')
+    expect(noKey.eligibility).toMatchObject({ kind: 'ask-tyler' })
+    expect(w.calls).toEqual([])
+  })
+
+  it('takes a preview once, and refuses one it never gave', async () => {
+    const w = await makeWorld()
+    const h = w.handlers()
+    expect(await h['themepack:plan']({ previewId: 'tpp-made-up' })).toEqual({ status: 'not-ready' })
+    const { preview, outcome } = await previewAndPlan(h)
+    expect(outcome.status).toBe('ready')
+    expect(await h['themepack:plan']({ previewId: preview.id })).toEqual({ status: 'not-ready' })
+  })
+
+  it('plans, builds, checks and saves a gameplay-only pack, which goes into her game and comes out with one Undo', async () => {
+    const w = await makeWorld()
+    const h = w.handlers()
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'ready') throw new Error(JSON.stringify(outcome))
+    expect(outcome.pack).toMatchObject({ title: 'Cozy Cabin', status: 'ready', objectCount: 0, tuningCount: 2, hasScript: false, installedFolder: null })
+    expect(outcome.pack.items).toEqual([
+      { kind: 'gameplay', tuningType: 'trait' },
+      { kind: 'gameplay', tuningType: 'buff' }
+    ])
+    expect(outcome.spentCents).toBeGreaterThan(0)
+    expect(w.calls).toHaveLength(3) // the outline, then one call per tuning
+    const packId = outcome.pack.packId
+
+    const listed = await h['themepack:list']()
+    expect(listed.map((p) => [p.packId, p.status])).toEqual([[packId, 'ready']])
+
+    const installed = await h['themepack:install']({ packId })
+    if (installed.status !== 'done') throw new Error(JSON.stringify(installed))
+    expect(installed.entry.action).toBe('install-mod')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([`Sims Helper - Cozy Cabin/${packId}.package`])
+    const inGame = (await h['themepack:list']())[0]!
+    expect(inGame).toMatchObject({ status: 'installed', installedFolder: 'Sims Helper - Cozy Cabin', lastEntryId: installed.entry.id })
+    // Never deleted while it is in her game.
+    expect(await h['themepack:delete']({ packId })).toEqual(NOT_STARTED)
+
+    const undone = await w.ctx.safety.undo(installed.entry.id, () => {})
+    expect(undone.status).toBe('done')
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+    expect((await h['themepack:list']())[0]).toMatchObject({ status: 'ready', installedFolder: null, lastEntryId: null })
+
+    expect(await h['themepack:delete']({ packId })).toEqual(NOTHING_TO_DO)
+    expect(await h['themepack:list']()).toEqual([])
+  })
+
+  it('saves a pack with objects as a plan that cannot go into her game yet', async () => {
+    const w = await makeWorld()
+    const h = w.handlers((kind, name) => {
+      if (kind === 'outline') return text(outlineJson({ objects: OBJECTS, tunings: GAMEPLAY_ONLY }))
+      if (kind === 'tuning') return text(TUNING_XML[name!]!)
+      return { status: 'failed', why: 'error' }
+    })
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
+    expect(outcome.pack).toMatchObject({ status: 'draft', objectCount: 2, tuningCount: 2 })
+    expect(outcome.pack.items.slice(0, 2)).toEqual([
+      { kind: 'object', template: 'armchair', isLamp: false },
+      { kind: 'object', template: 'lamp', isLamp: true }
+    ])
+    const packId = outcome.pack.packId
+    expect((await h['themepack:list']()).map((p) => p.status)).toEqual(['draft'])
+    expect(await h['themepack:install']({ packId })).toEqual(NOTHING_TO_DO)
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+
+    // An object's own tuning counts as that object, never as a gameplay tweak: the count matches the items she sees.
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    const seeded = await store.update(packId, (current) =>
+      current === null
+        ? null
+        : {
+            ...current,
+            manifest: {
+              ...current.manifest,
+              objects: current.manifest.objects.map((o, i) => (i === 0 ? { ...o, tuningId: 'armchair-object' } : o)),
+              tunings: [...current.manifest.tunings, { id: 'armchair-object', tuningType: 'object', tuningClass: 'Object', name: 'cozy_cabin:object_armchair' }]
+            }
+          }
+    )
+    expect(seeded).toMatchObject({ ok: true })
+    const [listed] = await h['themepack:list']()
+    expect(listed).toMatchObject({ objectCount: 2, tuningCount: 2 })
+    expect(listed!.items.filter((item) => item.kind === 'gameplay')).toHaveLength(listed!.tuningCount)
+
+    // A draft can be planned again under the same pack; a built pack cannot.
+    const again = await h['themepack:preview']({ idea: IDEA, packId })
+    expect(again).toMatchObject({ packId, eligibility: { kind: 'ok' } })
+  })
+
+  it('never plans again over a pack that is already made', async () => {
+    const w = await makeWorld()
+    const h = w.handlers()
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'ready') throw new Error(JSON.stringify(outcome))
+    const again = await h['themepack:preview']({ idea: IDEA, packId: outcome.pack.packId })
+    expect(again).toMatchObject({ id: '', eligibility: { kind: 'not-ready' } })
+    expect(await h['themepack:preview']({ idea: IDEA, packId: 'Not An Id' })).toMatchObject({ id: '', eligibility: { kind: 'not-ready' } })
+  })
+
+  it('cancels a running plan, and refuses a second plan, install or delete of that pack while it runs', async () => {
+    const w = await makeWorld()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let started!: () => void
+    const running = new Promise<void>((resolve) => (started = resolve))
+    const h = w.handlers(async (kind, name) => {
+      if (kind === 'outline') {
+        started()
+        await held
+      }
+      return gameplayOnly(kind, name)
+    })
+    const first = await h['themepack:preview']({ idea: IDEA })
+    const plan = h['themepack:plan']({ previewId: first.id })
+    await running
+    const packId = first.packId
+
+    const second = await h['themepack:preview']({ idea: IDEA, packId })
+    expect(await h['themepack:plan']({ previewId: second.id })).toEqual({ status: 'busy' })
+    expect(await h['themepack:install']({ packId })).toEqual(NOT_STARTED)
+    expect(await h['themepack:delete']({ packId })).toEqual(NOT_STARTED)
+
+    expect(await h['themepack:cancel']({ packId })).toEqual({ status: 'cancelled' })
+    release()
+    const outcome = await plan
+    expect(outcome.status).toBe('cancelled')
+    expect(w.calls).toHaveLength(1) // no tuning call after the cancel
+    expect(await h['themepack:cancel']({ packId })).toEqual({ status: 'nothing-running' })
+    expect(await h['themepack:list']()).toEqual([])
+  })
+
+  it('tells her plainly when Claude sends back something unreadable, and saves nothing', async () => {
+    const w = await makeWorld()
+    const h = w.handlers((kind) => (kind === 'outline' ? text('not a pack at all') : { status: 'failed', why: 'error' }))
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'failed') throw new Error(JSON.stringify(outcome))
+    expect(outcome.message).toBe('Claude did not send back a pack Sims Helper could read, so nothing was made.')
+    expect(Object.keys(outcome).sort()).toEqual(['message', 'spentCents', 'status'])
+    expect(await h['themepack:list']()).toEqual([])
+  })
+
+  it('sends a no-key answer from the model to Tyler', async () => {
+    const w = await makeWorld()
+    const h = w.handlers(() => ({ status: 'failed', why: 'no-key' }))
+    const { outcome } = await previewAndPlan(h)
+    expect(outcome).toMatchObject({ status: 'ask-tyler', spentCents: 0 })
+  })
+})

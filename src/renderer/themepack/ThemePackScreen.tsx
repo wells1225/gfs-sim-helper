@@ -1,0 +1,294 @@
+import { AlertTriangle, Info, RefreshCw, Send, Wallet } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FixOutcome, ThemePackStatus, ThemePackView } from '../../shared/model.ts'
+import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
+import { Button } from '../components/ui/button.tsx'
+import { Card } from '../components/ui/card.tsx'
+import { useOptionalApi } from '../fixes/optional-api.ts'
+import { LOAD_FAILED_COPY, refusalMessage } from '../fixes/words.ts'
+import { formatDollars } from '../maker/words.ts'
+import { useNav } from '../nav.tsx'
+import { IdeaCard, type IdeaStep } from './IdeaCard.tsx'
+import { PackList } from './PackList.tsx'
+
+interface Notice {
+  tone: 'ok' | 'info' | 'warn'
+  title: string
+  detail: string
+  history?: boolean
+}
+
+const ADDED: Notice = {
+  tone: 'ok',
+  title: 'Added to your game',
+  detail: 'Find it in your game. To take it out, use Undo in History.'
+}
+const DELETED: Notice = { tone: 'info', title: 'Deleted', detail: 'The pack is gone from Sims Helper. Your game and saves were not touched.' }
+const NOT_DELETED: Notice = {
+  tone: 'warn',
+  title: 'That pack wasn’t deleted',
+  detail: 'If it’s in your game, take it out with Undo in History first, then try again.',
+  history: true
+}
+const UNEXPECTED: Notice = { tone: 'warn', title: 'Something went wrong', detail: 'Nothing was changed. Try again in a moment.' }
+
+function installNotice(outcome: FixOutcome): Notice {
+  if (outcome.status === 'done') return ADDED
+  if (outcome.status === 'stopped-part-way') return { tone: 'warn', title: 'Adding the pack stopped partway', detail: outcome.detail, history: true }
+  const copy = refusalMessage(outcome.refusal)
+  return { tone: copy.tone === 'info' ? 'info' : 'warn', title: copy.title, detail: copy.detail }
+}
+
+export function ThemePackScreen() {
+  const api = useOptionalApi()
+  const { go } = useNav()
+
+  const [status, setStatus] = useState<ThemePackStatus | null>(null)
+  const [packs, setPacks] = useState<ThemePackView[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [idea, setIdea] = useState('')
+  const [step, setStep] = useState<IdeaStep>({ phase: 'compose' })
+  const [checkError, setCheckError] = useState(false)
+  const [installingId, setInstallingId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+
+  // Claimed before the first await, so a double click never sends twice.
+  const ideaBusy = useRef(false)
+  const fileBusy = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    if (!api) return
+    try {
+      const [nextStatus, nextPacks] = await Promise.all([api.invoke('themepack:status'), api.invoke('themepack:list')])
+      if (!mounted.current) return
+      setStatus(nextStatus)
+      setPacks(nextPacks)
+      setLoadFailed(false)
+    } catch {
+      if (mounted.current) setLoadFailed(true)
+    }
+  }, [api])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const askTyler = useCallback(() => {
+    const text = idea.trim()
+    go(text ? { screen: 'ask-tyler', initialText: text } : { screen: 'ask-tyler' })
+  }, [go, idea])
+
+  const onIdeaChange = (text: string) => {
+    setIdea(text)
+    setCheckError(false)
+    if (step.phase === 'done') setStep({ phase: 'compose' })
+  }
+
+  const onCheck = async () => {
+    if (!api || ideaBusy.current) return
+    ideaBusy.current = true
+    setCheckError(false)
+    setStep({ phase: 'checking' })
+    try {
+      const preview = await api.invoke('themepack:preview', { idea })
+      if (mounted.current) setStep({ phase: 'confirm', preview })
+    } catch {
+      if (mounted.current) {
+        setCheckError(true)
+        setStep({ phase: 'compose' })
+      }
+    } finally {
+      ideaBusy.current = false
+    }
+  }
+
+  const onPlan = async () => {
+    if (!api || ideaBusy.current || step.phase !== 'confirm') return
+    ideaBusy.current = true
+    const { preview } = step
+    setStep({ phase: 'planning', preview })
+    try {
+      const outcome = await api.invoke('themepack:plan', { previewId: preview.id })
+      if (!mounted.current) return
+      setStep({ phase: 'done', outcome })
+      if (outcome.status === 'ready' || outcome.status === 'draft') setIdea('')
+      await refresh()
+    } catch {
+      if (mounted.current) setStep({ phase: 'done', outcome: { status: 'failed', message: UNEXPECTED.detail, spentCents: 0 } })
+    } finally {
+      ideaBusy.current = false
+    }
+  }
+
+  const onCancelPlan = () => {
+    if (!api || step.phase !== 'planning') return
+    void api.invoke('themepack:cancel', { packId: step.preview.packId }).catch(() => undefined)
+  }
+
+  const onInstall = async (pack: ThemePackView) => {
+    if (!api || fileBusy.current) return
+    fileBusy.current = true
+    setInstallingId(pack.packId)
+    setNotice(null)
+    try {
+      const outcome = await api.invoke('themepack:install', { packId: pack.packId })
+      if (mounted.current) setNotice(installNotice(outcome))
+    } catch {
+      if (mounted.current) setNotice(UNEXPECTED)
+    } finally {
+      fileBusy.current = false
+      if (mounted.current) setInstallingId(null)
+      await refresh()
+    }
+  }
+
+  const onConfirmDelete = async (pack: ThemePackView) => {
+    if (!api || fileBusy.current) return
+    fileBusy.current = true
+    setDeletingId(pack.packId)
+    setNotice(null)
+    try {
+      const outcome = await api.invoke('themepack:delete', { packId: pack.packId })
+      // Sims Helper's own copy is gone when there is nothing left to do: nothing in her game changed.
+      const gone = outcome.status === 'refused' && outcome.refusal.why === 'out-of-date' && outcome.refusal.detail === 'nothing-to-do'
+      if (mounted.current) setNotice(gone ? DELETED : NOT_DELETED)
+    } catch {
+      if (mounted.current) setNotice(UNEXPECTED)
+    } finally {
+      fileBusy.current = false
+      if (mounted.current) {
+        setDeletingId(null)
+        setConfirmDeleteId(null)
+      }
+      await refresh()
+    }
+  }
+
+  const budget = status?.budget ?? null
+  const ideaRunning = step.phase === 'checking' || step.phase === 'planning'
+  const canUse = api !== null && status !== null && status.ready && status.hasKey && !(budget?.damaged ?? false)
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Theme Packs</h1>
+          <p className="text-[0.9375rem] text-muted-foreground">
+            Make your own little pack: a few pieces of furniture or decor, and the gameplay that goes with them. Sims Helper
+            checks every pack for safety and makes a backup before adding it to your game.
+          </p>
+        </div>
+        <Button variant="outline" size="sm" disabled={api === null || ideaRunning} onClick={() => void refresh()} className="shrink-0">
+          <RefreshCw className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          Refresh
+        </Button>
+      </div>
+
+      {budget && !budget.damaged && (
+        <Card className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground tabular-nums">
+            <Wallet className="size-4 text-primary" strokeWidth={1.75} aria-hidden="true" />
+            {formatDollars(budget.monthlyRemainingCents)} of {formatDollars(budget.monthlyCapCents)} left this month
+          </span>
+          <span className="text-xs text-muted-foreground tabular-nums">Up to {formatDollars(budget.perModCapCents)} per pack</span>
+        </Card>
+      )}
+
+      {budget?.damaged && (
+        <Alert variant="warn">
+          <AlertTitle>Pack making is paused for safety</AlertTitle>
+          <AlertDescription>
+            Sims Helper couldn’t read its monthly budget, so it won’t spend anything. Ask Tyler to check it, or send your idea to
+            him instead.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {status !== null && !status.ready && (
+        <Alert variant="info">
+          <AlertTitle>Theme Packs aren’t ready on this PC yet</AlertTitle>
+          <AlertDescription>Tyler is still checking them in the game. You can send your idea to him instead.</AlertDescription>
+        </Alert>
+      )}
+
+      {status !== null && status.ready && !status.hasKey && (
+        <Alert variant="info">
+          <AlertTitle>Pack making isn’t set up on this PC yet</AlertTitle>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>Tyler needs to set it up first. You can send your idea to him in the meantime.</span>
+            <div>
+              <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={askTyler}>
+                <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                Send idea to Tyler
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {loadFailed && (
+        <Alert variant="warn">
+          <AlertTitle className="flex items-center gap-2">
+            <AlertTriangle className="size-4" aria-hidden="true" />
+            {LOAD_FAILED_COPY.title}
+          </AlertTitle>
+          <AlertDescription>{LOAD_FAILED_COPY.detail}</AlertDescription>
+        </Alert>
+      )}
+
+      <IdeaCard
+        idea={idea}
+        step={step}
+        canUse={canUse}
+        checkError={checkError}
+        onIdeaChange={onIdeaChange}
+        onCheck={() => void onCheck()}
+        onPlan={() => void onPlan()}
+        onCancelPlan={onCancelPlan}
+        onChangeIdea={() => setStep({ phase: 'compose' })}
+        onAskTyler={askTyler}
+      />
+
+      {notice && (
+        <Alert variant={notice.tone}>
+          <AlertTitle className="flex items-center gap-2">
+            <Info className="size-4" aria-hidden="true" />
+            {notice.title}
+          </AlertTitle>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>{notice.detail}</span>
+            {notice.history && (
+              <div>
+                <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={() => go({ screen: 'history' })}>
+                  Open History
+                </Button>
+              </div>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <PackList
+        packs={packs}
+        busy={api === null || installingId !== null || deletingId !== null}
+        installingId={installingId}
+        deletingId={deletingId}
+        confirmDeleteId={confirmDeleteId}
+        onInstall={(pack) => void onInstall(pack)}
+        onAskDelete={(pack) => setConfirmDeleteId(pack.packId)}
+        onConfirmDelete={(pack) => void onConfirmDelete(pack)}
+        onKeep={() => setConfirmDeleteId(null)}
+        onOpenHistory={() => go({ screen: 'history' })}
+      />
+    </div>
+  )
+}

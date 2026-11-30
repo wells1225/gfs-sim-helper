@@ -63,6 +63,11 @@ import type {
   Studio3dPreviewMesh,
   Studio3dProject,
   Symptom,
+  ThemePackCancel,
+  ThemePackPlanOutcome,
+  ThemePackPreview,
+  ThemePackStatus,
+  ThemePackView,
   UpdateInstall,
   UpdateState,
   WaitingOnMod
@@ -168,6 +173,14 @@ export interface IpcInvoke {
   'studio3d:qa-sheet': { req: { jobId: string; round: 1 | 2; png: Uint8Array }; res: Studio3dCreateResult }
   'studio3d:install': { req: { projectId: string }; res: FixOutcome } // backup first, Undo in History
   'studio3d:delete-project': { req: { projectId: string }; res: FixOutcome }
+  // v0.7.0 Theme Packs (TP-6). Every channel answers not-ready while THEMEPACK_READY is false.
+  'themepack:status': { req: void; res: ThemePackStatus }
+  'themepack:list': { req: void; res: ThemePackView[] } // newest first; what is in Mods read from History and the disk
+  'themepack:preview': { req: { idea: string; packId?: string }; res: ThemePackPreview } // sends nothing; packId: retry a pack not built yet
+  'themepack:plan': { req: { previewId: string }; res: ThemePackPlanOutcome } // the paid calls; one plan per pack at a time
+  'themepack:cancel': { req: { packId: string }; res: ThemePackCancel }
+  'themepack:install': { req: { packId: string }; res: FixOutcome } // backup first, Undo in History
+  'themepack:delete': { req: { packId: string }; res: FixOutcome } // Sims Helper's own copy; refused while in her game
 }
 
 export interface IpcEvents {
@@ -260,7 +273,14 @@ export const INVOKE_CHANNELS = [
   'studio3d:job-cancel',
   'studio3d:qa-sheet',
   'studio3d:install',
-  'studio3d:delete-project'
+  'studio3d:delete-project',
+  'themepack:status',
+  'themepack:list',
+  'themepack:preview',
+  'themepack:plan',
+  'themepack:cancel',
+  'themepack:install',
+  'themepack:delete'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

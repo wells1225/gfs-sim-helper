@@ -1165,3 +1165,67 @@ export type Studio3dCreateResult =
   | { status: 'not-ready' }
 
 export type Studio3dJobCancel = { status: 'cancelled' } | { status: 'nothing-running' }
+
+// ── v0.7.0 Theme Packs (TP-6). Plan: docs/plan/v0.7.0-theme-pack.md
+
+/**
+ * Off until Gate 3 passes in the live game (plan §1). While false, every themepack:* channel answers a clean
+ * not-ready shape and changes nothing, and the nav hides Theme Packs. Shared so main and the renderer read one flag.
+ */
+export const THEMEPACK_READY: boolean = false
+
+export interface ThemePackStatus {
+  ready: boolean // THEMEPACK_READY
+  hasKey: boolean // the mod-making key is set on this PC
+  budget: MakerBudgetSummary | null // null while not ready or when the budget cannot be read
+}
+
+/** 'draft': planned, its objects not made yet. 'ready': built, not in her game. 'installed': in her game now. */
+export type ThemePackViewStatus = 'draft' | 'ready' | 'installed'
+
+/** One thing in a pack. Raw ids only: the renderer turns them into plain words. */
+export type ThemePackItem =
+  | { kind: 'object'; template: string; isLamp: boolean }
+  | { kind: 'gameplay'; tuningType: string }
+
+export interface ThemePackView {
+  packId: string
+  title: string
+  status: ThemePackViewStatus
+  objectCount: number
+  tuningCount: number
+  hasScript: boolean
+  installedFolder: string | null // one folder inside Mods/, set while any of it is in her game
+  lastEntryId: string | null // the History entry that put it there
+  updatedAt: IsoTime
+  items: ThemePackItem[]
+}
+
+export type ThemePackPreviewEligibility =
+  | { kind: 'ok' }
+  | { kind: 'refused'; message: string } // nothing is sent; the idea does not fit a Theme Pack
+  | { kind: 'ask-tyler'; message: string } // the budget is used up; send the idea to Tyler
+  | { kind: 'not-ready' }
+
+export interface ThemePackPreview {
+  id: string // '' unless eligibility is ok; themepack:plan takes it once
+  packId: string
+  text: string // her idea as it will be sent: redacted and shortened
+  eligibility: ThemePackPreviewEligibility
+  firstStepMaxCents: number // the most the first (outline) call can cost
+  packCapCents: number // the most the whole pack may cost
+  packSpentCents: number
+  monthlyRemainingCents: number
+}
+
+export type ThemePackPlanOutcome =
+  | { status: 'ready'; pack: ThemePackView; spentCents: number; leftOut: number } // built, ready to add to her game
+  | { status: 'draft'; pack: ThemePackView; spentCents: number; leftOut: number } // plan saved; its objects are not made yet
+  | { status: 'refused'; message: string }
+  | { status: 'ask-tyler'; message: string; spentCents: number }
+  | { status: 'failed'; message: string; spentCents: number }
+  | { status: 'cancelled'; spentCents: number }
+  | { status: 'busy' } // this pack is already being planned
+  | { status: 'not-ready' } // the flag is off, or the preview is unknown or too old
+
+export type ThemePackCancel = { status: 'cancelled' } | { status: 'nothing-running' }
