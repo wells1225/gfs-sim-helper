@@ -89,14 +89,14 @@ def add_box(name, cx, cy, cz, sx, sy, sz):
     obj.scale = (sx, sy, sz)
 
 # Blender Z-up, +Y back / -Y front (maps to Sims 4 Y-up, -Z back / +Z front).
-# Seat pan top at z = 0.432 (4% below 0.45 target -> within 10% uniform correction!).
+# Seat pan top at z = 0.462 (4% below the measured 0.481 target -> within 10% uniform correction!).
 # Floating +0.20 m above floor to verify grounding.
 z_off = 0.20
-add_box("seat", 0.0, 0.0, z_off + 0.407, 0.44, 0.44, 0.05)
+add_box("seat", 0.0, 0.0, z_off + 0.437, 0.44, 0.44, 0.05)
 add_box("back", 0.0, 0.19, z_off + 0.67, 0.44, 0.06, 0.48)
 for lx in (-0.18, 0.18):
     for ly in (-0.18, 0.18):
-        add_box(f"leg_{lx}_{ly}", lx, ly, z_off + 0.191, 0.04, 0.04, 0.382)
+        add_box(f"leg_{lx}_{ly}", lx, ly, z_off + 0.206, 0.04, 0.04, 0.412)
 
 mat = bpy.data.materials.new("Oak")
 bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -116,7 +116,7 @@ def add_box(name, cx, cy, cz, sx, sy, sz):
     obj.name = name
     obj.scale = (sx, sy, sz)
 
-# Barstool seat at z = 0.58 m -> needs 22.4% reduction (> 10% cap) -> must refuse!
+# Barstool seat at z = 0.58 m -> needs 17.1% reduction to 0.481 (> 10% cap) -> must refuse!
 add_box("seat", 0.0, 0.0, 0.555, 0.44, 0.44, 0.05)
 add_box("back", 0.0, 0.19, 0.80, 0.44, 0.06, 0.44)
 for lx in (-0.18, 0.18):
@@ -133,13 +133,13 @@ def add_box(name, cx, cy, cz, sx, sy, sz):
     obj.name = name
     obj.scale = (sx, sy, sz)
 
-# Valid 0.45 m seat, plus a giant spike right in the sitting keep-out box!
-add_box("seat", 0.0, 0.0, 0.425, 0.44, 0.44, 0.05)
-add_box("back", 0.0, 0.19, 0.68, 0.44, 0.06, 0.46)
-add_box("blocker", 0.0, -0.05, 0.68, 0.14, 0.14, 0.42)
+# Valid 0.481 m seat, plus a giant spike right in the sitting keep-out box!
+add_box("seat", 0.0, 0.0, 0.456, 0.44, 0.44, 0.05)
+add_box("back", 0.0, 0.19, 0.70, 0.44, 0.06, 0.44)
+add_box("blocker", 0.0, -0.05, 0.70, 0.14, 0.14, 0.42)
 for lx in (-0.18, 0.18):
     for ly in (-0.18, 0.18):
-        add_box(f"leg_{lx}_{ly}", lx, ly, 0.20, 0.04, 0.04, 0.40)
+        add_box(f"leg_{lx}_{ly}", lx, ly, 0.2155, 0.04, 0.04, 0.431)
 `
 
 const SIDE_TABLE_BPY = `
@@ -151,11 +151,12 @@ def add_box(name, cx, cy, cz, sx, sy, sz):
     obj.name = name
     obj.scale = (sx, sy, sz)
 
-# Side table top at z = 0.635 (within 10% of 0.65 target) covering center slot (0, 0.65, 0).
-add_box("top", 0.0, 0.0, 0.615, 0.56, 0.56, 0.04)
+# Side table top at z = 0.72 (within 10% of the measured 0.741 target) covering center slot (0, 0.741, 0).
+# Legs sit outside the front knee-room box (|x| <= 0.2).
+add_box("top", 0.0, 0.0, 0.70, 0.56, 0.56, 0.04)
 for lx in (-0.23, 0.23):
     for ly in (-0.23, 0.23):
-        add_box(f"leg_{lx}_{ly}", lx, ly, 0.2975, 0.04, 0.04, 0.595)
+        add_box(f"leg_{lx}_{ly}", lx, ly, 0.34, 0.04, 0.04, 0.68)
 `
 
 describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (Windows)', () => {
@@ -195,7 +196,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     }
   }
 
-  it('fits a Mode B dining chair within 1 cm of 0.45 m, bakes diffuse PNG, exports 3 LODs, and cleans up', async () => {
+  it('fits a Mode B dining chair within 1 cm of 0.481 m, bakes diffuse PNG, exports 3 LODs, and cleans up', async () => {
     const { paths, deps } = await makeDeps()
     const res = await runBlenderPipeline(
       {
@@ -209,7 +210,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     expect(res.status, res.status !== 'ok' ? JSON.stringify(res) : '').toBe('ok')
     if (res.status !== 'ok') return
     expect(res.output.bounds.min[1]).toBeCloseTo(0, 2)
-    expect(res.output.fit.measuredContactHeight).toBeCloseTo(0.45, 2)
+    expect(res.output.fit.measuredContactHeight).toBeCloseTo(0.481, 2)
     expect(res.output.fit.correctionRatio!).toBeLessThanOrEqual(0.1)
     expect(res.output.diffuse.width).toBe(256)
     expect(res.output.diffuse.height).toBe(256)
@@ -319,7 +320,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     )
     expect(res.status, res.status !== 'ok' ? JSON.stringify(res) : '').toBe('ok')
     if (res.status !== 'ok') return
-    expect(res.output.fit.measuredContactHeight).toBeCloseTo(0.65, 2)
+    expect(res.output.fit.measuredContactHeight).toBeCloseTo(0.741, 2)
   }, 240_000)
 
   it('fails closed when a guardModule does not define install() (B1)', async () => {
