@@ -2,13 +2,12 @@
 // The physical envelope and its checks come from blender/archetypes.ts (one home for sizes); this file adds the
 // anchor constants Claude builds on, the words she reads, and the prompt hints. DESCRIBE_DONORS below holds the
 // base-game object each kind will borrow from, read from the one table of live donors (package/templates/donors-1128.ts,
-// game 1.128.90.1030, ClientDeltaBuild0, numbers only). They are no longer placeholders since v0.6.0, but Describe it
-// has no install path yet, so these kinds still cannot go into her game; install refuses them with
-// DESCRIBE_NOT_INSTALLABLE_YET.
+// game 1.128.90.1030, ClientDeltaBuild0, numbers only). Since v0.6.1 a Describe creation goes into her game like a
+// Photo one: the size limits Claude builds to, and the envelope Blender checks, are the donor's own model bounds, which
+// is what the compiler checks at install.
 import type { Studio3dArchetype, Vec3 } from '../../../shared/model.ts'
 import type { DonorProfile } from '../package/index.ts'
 import { DONOR_GAME_VERSION, MEASURED_DONORS, shippedDonorProfile } from '../package/templates/donors-1128.ts'
-import { resolveArchetypeSpec } from '../blender/archetypes.ts'
 
 export type DescribeArchetype = Extract<Studio3dArchetype, 'tabletop-decor' | 'table-plant' | 'floor-plant'>
 
@@ -46,13 +45,20 @@ export interface DescribeTemplate {
   promptBrief: string
 }
 
+/** The donor a Describe kind compiles with, and the envelope its build is fitted to (the same profile Photo uses). */
+export function describeDonorProfile(archetype: DescribeArchetype): DonorProfile {
+  return shippedDonorProfile(archetype)
+}
+
 function envelopeOf(archetype: DescribeArchetype): { width: number; depth: number; height: number } {
-  const { envelope } = resolveArchetypeSpec(archetype)
-  // The archetype envelope is Y-up (Sims 4 / glTF): x is width, z is depth, y is height.
+  const { envelope } = describeDonorProfile(archetype)
+  // The envelope is Y-up (Sims 4 / glTF): x is width, z is depth, y is height. Claude centres the thing on the origin,
+  // so each side gets twice the nearer bound (a donor's bounds need not be symmetric).
+  const centred = (axis: 0 | 2): number => 2 * Math.min(-envelope.min[axis]!, envelope.max[axis]!)
   return {
-    width: round3(envelope.max[0] - envelope.min[0]),
-    depth: round3(envelope.max[2] - envelope.min[2]),
-    height: round3(envelope.max[1] - envelope.min[1])
+    width: round3(centred(0)),
+    depth: round3(centred(2)),
+    height: round3(envelope.max[1]! - envelope.min[1]!)
   }
 }
 
@@ -125,7 +131,7 @@ export interface DescribeDonor {
 
 function describeDonor(archetype: DescribeArchetype): DescribeDonor {
   const measured = MEASURED_DONORS[archetype]
-  const profile = shippedDonorProfile(archetype)
+  const profile = describeDonorProfile(archetype)
   return {
     donor: measured.name,
     gameVersion: DONOR_GAME_VERSION,
