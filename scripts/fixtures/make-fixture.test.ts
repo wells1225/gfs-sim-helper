@@ -377,9 +377,9 @@ describe('fixture generator', () => {
 
   afterAll(async () => {
     if (workDir) {
-      await rm(workDir, { recursive: true, force: true })
+      await rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
     }
-  })
+  }, 30_000)
 
   it('generates byte-identical trees with identical timestamps when run twice', async () => {
     const specNames = ['clean', 'patch-day', 'nested-scripts', 'duplicates', 'broken-packages', 'onedrive', 'exceptions']
