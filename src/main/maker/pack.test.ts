@@ -798,8 +798,8 @@ describe('companion SimData in packTuningPackage (docs/research/v070-spikes.md Â
     expect(packed.simData?.skipped).toEqual([{ path: 'h.xml', reason: expect.stringMatching(/no measured SimData schema/) }])
   })
 
-  it('maps an alias i= to its canonical SimData type (commodity -> statistic)', () => {
-    const packed = packTuningPackage({ tuningFiles: [{ path: 'c.xml', xml: '<I c="Commodity" i="commodity" n="sims_helper_energy" />' }] })
+  it('maps an alias i= to its canonical SimData type (commodity -> statistic group)', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'c.xml', xml: '<I c="Statistic" i="commodity" n="sims_helper_energy" />' }] })
     expect(packed.ok).toBe(true)
     if (packed.ok) expect(packed.simData?.companions[0]?.group).toBe(0x009bc58e)
   })

@@ -47,7 +47,15 @@ export interface MeasuredSchema {
   /** How many live base-game instances use this schema as their top-level row. */
   liveCount: number
   /** Columns in layout order (ascending name for every measured schema). */
-  columns: SimDataColumn[]
+  columns: MeasuredColumn[]
+}
+
+export interface MeasuredColumn extends SimDataColumn {
+  /**
+   * VARIANT only: the type hash live rows write when the variant is unset. Absent when no live row leaves this column
+   * unset, so the empty encoding is unknown.
+   */
+  emptyVariantHash?: number
 }
 
 function schema(name: string, hash: number, size: number, liveCount: number, columns: readonly string[]): MeasuredSchema {
@@ -56,9 +64,12 @@ function schema(name: string, hash: number, size: number, liveCount: number, col
     hash,
     size,
     liveCount,
-    columns: columns.map((spec) => {
-      const [column, type] = spec.split(':') as [string, DataTypeName]
-      return { name: column, type: DataType[type] }
+    columns: columns.map((spec): MeasuredColumn => {
+      const [column, typeAndHash] = spec.split(':') as [string, string]
+      const [type, emptyHash] = typeAndHash.split('=') as [DataTypeName, string | undefined]
+      return emptyHash === undefined
+        ? { name: column, type: DataType[type] }
+        : { name: column, type: DataType[type], emptyVariantHash: Number(emptyHash) }
     })
   }
 }
@@ -67,8 +78,8 @@ function schema(name: string, hash: number, size: number, liveCount: number, col
  * Top-level SimData schemas measured read-only from the base game on Tylers_PC (game 1.128.90.1030,
  * `SimulationFullBuild0` + `SimulationDeltaBuild0`): names, column names, types and the live schema hash and size
  * only, no EA rows. Column flags were 0 everywhere. A schema is used only for a tuning whose `c=` equals its name.
- * Child schemas are left out: they appear only when a list, tuple or variant column is filled, and this generator
- * always writes those empty.
+ * `name:VARIANT=0x...` is the measured unset type hash of that variant column. Child schemas are left out: they
+ * appear only when a list, tuple or variant column is filled, and this generator always writes those empty.
  */
 export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, readonly MeasuredSchema[]>> = {
   trait: [
@@ -79,7 +90,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'display_name:LOCKEY', 'display_name_gender_neutral:LOCKEY', 'display_overrides:VECTOR', 'genders:VECTOR',
       'icon:RESOURCEKEY', 'occults:VECTOR', 'refresh_sim_thumbnail:BOOL', 'species:VECTOR', 'tags:VECTOR',
       'thumbnail_type_asm_param:STRING8', 'trait_description:LOCKEY', 'trait_origin_description:LOCKEY',
-      'trait_type:INT64', 'ui_category:VARIANT',
+      'trait_type:INT64', 'ui_category:VARIANT=0xc1a03855',
     ]),
     schema('Preference', 0xfbc3829f, 192, 92, [
       'ages:VECTOR', 'bb_filter_styles:VECTOR', 'bb_filter_tags:VECTOR', 'cas_allowed_pack:INT64',
@@ -88,7 +99,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'display_name:LOCKEY', 'display_name_gender_neutral:LOCKEY', 'display_overrides:VECTOR', 'genders:VECTOR',
       'icon:RESOURCEKEY', 'occults:VECTOR', 'refresh_sim_thumbnail:BOOL', 'species:VECTOR', 'tags:VECTOR',
       'thumbnail_type_asm_param:STRING8', 'trait_description:LOCKEY', 'trait_origin_description:LOCKEY',
-      'trait_type:INT64', 'ui_category:VARIANT',
+      'trait_type:INT64', 'ui_category:VARIANT=0xc1a03855',
     ]),
     schema('GameplayObjectPreference', 0x05aac0a0, 192, 18, [
       'ages:VECTOR', 'bb_filter_styles:VECTOR', 'bb_filter_tags:VECTOR', 'cas_allowed_pack:INT64',
@@ -97,7 +108,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'display_name:LOCKEY', 'display_name_gender_neutral:LOCKEY', 'display_overrides:VECTOR', 'genders:VECTOR',
       'icon:RESOURCEKEY', 'occults:VECTOR', 'refresh_sim_thumbnail:BOOL', 'species:VECTOR', 'tags:VECTOR',
       'thumbnail_type_asm_param:STRING8', 'trait_description:LOCKEY', 'trait_origin_description:LOCKEY',
-      'trait_type:INT64', 'ui_category:VARIANT',
+      'trait_type:INT64', 'ui_category:VARIANT=0xc1a03855',
     ]),
   ],
   buff: [
@@ -114,10 +125,11 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
   ],
   career: [
     schema('Career', 0xc80851a2, 88, 46, [
-      'build_buy_info:VARIANT', 'call_costar_interaction:VARIANT', 'cancel_audition_interaction:VARIANT',
-      'cancel_gig_interaction:VARIANT', 'career_category:INT64', 'career_panel_type:INT64',
-      'find_audition_interaction:VARIANT', 'hire_agent_interaction:VARIANT', 'reputation_stat:VARIANT',
-      'show_ideal_mood:BOOL', 'start_track:TABLESETREFERENCE',
+      'build_buy_info:VARIANT=0xc1a03855', 'call_costar_interaction:VARIANT=0xc1a03855',
+      'cancel_audition_interaction:VARIANT=0xc1a03855', 'cancel_gig_interaction:VARIANT=0xc1a03855',
+      'career_category:INT64', 'career_panel_type:INT64', 'find_audition_interaction:VARIANT=0xc1a03855',
+      'hire_agent_interaction:VARIANT=0xc1a03855', 'reputation_stat:VARIANT=0xc1a03855', 'show_ideal_mood:BOOL',
+      'start_track:TABLESETREFERENCE',
     ]),
   ],
   career_level: [
@@ -136,7 +148,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
   ],
   zone_modifier: [
     schema('ZoneModifier', 0xbf95b197, 20, 18, [
-      'conflicting_zone_modifiers:VECTOR', 'venue_requirements:VARIANT', 'zone_modifier_locked:BOOL',
+      'conflicting_zone_modifiers:VECTOR', 'venue_requirements:VARIANT=0x2ca33bdb', 'zone_modifier_locked:BOOL',
     ]),
   ],
   object: [
@@ -222,10 +234,10 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'skill_level_type:INT64', 'stat_name:LOCKEY', 'tooltip_icon_list:VECTOR',
     ]),
     schema('RelationshipTrack', 0x0071484d, 12, 8, [
-      'display_in_sim_profile:BOOL', 'display_priority:VARIANT',
+      'display_in_sim_profile:BOOL', 'display_priority:VARIANT=0xc1a03855',
     ]),
     schema('ShortTermContextRelationshipTrack', 0x87b473cc, 12, 4, [
-      'display_in_sim_profile:BOOL', 'display_priority:VARIANT',
+      'display_in_sim_profile:BOOL', 'display_priority:VARIANT=0xc1a03855',
     ]),
     schema('ObjectRelationshipTrack', 0xf56d4314, 12, 1, [
       'display_in_sim_profile:BOOL', 'display_priority:VARIANT',
@@ -238,7 +250,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
   ],
   reward: [
     schema('SimReward', 0xeeed38ef, 32, 298, [
-      'icon:RESOURCEKEY', 'name:LOCKEY', 'reward_description:VARIANT',
+      'icon:RESOURCEKEY', 'name:LOCKEY', 'reward_description:VARIANT=0xc1a03855',
     ]),
     schema('HouseholdReward', 0xc8a8c045, 32, 86, [
       'icon:RESOURCEKEY', 'name:LOCKEY', 'reward_description:VARIANT',
@@ -285,29 +297,29 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'edge_color:OBJECT', 'filter_param_desaturation:FLOAT', 'filter_param_lens_distortion:FLOAT',
       'filter_param_noise_distortion:FLOAT', 'filter_param_noise_jumpiness:FLOAT', 'filter_param_noise_scale_x:FLOAT',
       'filter_param_noise_scale_y:FLOAT', 'filter_param_noise_scroll_y:FLOAT', 'filter_param_opacity_offset:FLOAT',
-      'icons:VECTOR', 'mood_colors:VECTOR', 'mood_frequencies:VECTOR', 'mood_names:VECTOR', 'mood_text_color:VARIANT',
-      'noise_texture:RESOURCEKEY', 'portrait_frames:VECTOR', 'portrait_pose_indexes:VECTOR',
-      'thumbnail_vfx_list:VECTOR',
+      'icons:VECTOR', 'mood_colors:VECTOR', 'mood_frequencies:VECTOR', 'mood_names:VECTOR',
+      'mood_text_color:VARIANT=0xe987a736', 'noise_texture:RESOURCEKEY', 'portrait_frames:VECTOR',
+      'portrait_pose_indexes:VECTOR', 'thumbnail_vfx_list:VECTOR',
     ]),
   ],
   relbit: [
     schema('RelationshipBit', 0xf94b8fe1, 72, 218, [
       'bit_description:LOCKEY', 'collection_ids:VECTOR', 'directionality:UINT32', 'display_name:LOCKEY',
-      'display_priority:INT32', 'group_id:UINT32', 'icon:RESOURCEKEY', 'sim_profile_background:VARIANT',
-      'small_icon:VARIANT', 'visible:BOOL',
+      'display_priority:INT32', 'group_id:UINT32', 'icon:RESOURCEKEY', 'sim_profile_background:VARIANT=0xc1a03855',
+      'small_icon:VARIANT=0xc1a03855', 'visible:BOOL',
     ]),
     schema('RelationshipBitCollection', 0x383a9544, 32, 21, [
       'collection_id:INT64', 'icon:RESOURCEKEY', 'name:LOCKEY',
     ]),
     schema('SocialContextBit', 0x0bcd0123, 72, 18, [
       'bit_description:LOCKEY', 'collection_ids:VECTOR', 'directionality:UINT32', 'display_name:LOCKEY',
-      'display_priority:INT32', 'group_id:UINT32', 'icon:RESOURCEKEY', 'sim_profile_background:VARIANT',
-      'small_icon:VARIANT', 'visible:BOOL',
+      'display_priority:INT32', 'group_id:UINT32', 'icon:RESOURCEKEY', 'sim_profile_background:VARIANT=0xc1a03855',
+      'small_icon:VARIANT=0xc1a03855', 'visible:BOOL',
     ]),
   ],
   objective: [
     schema('Objective', 0x484467e3, 24, 982, [
-      'display_age_list:VARIANT', 'display_text:LOCKEY', 'satisfaction_points:INT32', 'show_progress:BOOL',
+      'display_age_list:VARIANT=0xc1a03855', 'display_text:LOCKEY', 'satisfaction_points:INT32', 'show_progress:BOOL',
       'tooltip:LOCKEY',
     ]),
   ],
@@ -325,7 +337,7 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'new_venue_type_button_headline_text:LOCKEY', 'new_venue_type_buttons:VECTOR',
       'new_venue_type_dialog_description:LOCKEY', 'new_venue_type_dialog_example_item:RESOURCEKEY',
       'new_venue_type_dialog_image:RESOURCEKEY', 'new_venue_type_headline_text:LOCKEY', 'required_objects:VECTOR',
-      'tier_banner_max_fail_text:LOCKEY', 'tier_banner_min_fail_text:LOCKEY', 'variable_venues:VARIANT',
+      'tier_banner_max_fail_text:LOCKEY', 'tier_banner_min_fail_text:LOCKEY', 'variable_venues:VARIANT=0xc1a03855',
       'venue_description:LOCKEY', 'venue_flags:VECTOR', 'venue_icon:RESOURCEKEY', 'venue_thumbnail:RESOURCEKEY',
       'venue_tiers:VECTOR', 'venue_type:INT64',
     ]),
@@ -338,16 +350,8 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
   holiday_tradition: [],
 }
 
-/**
- * Type hash of an empty VARIANT cell: `fnv32` of the variant's unset option name. Measured on Tylers_PC, 2,386 of
- * 2,416 empty live VARIANT cells use `fnv32("disabled")`; the two columns below are the only exceptions.
- */
+/** `fnv32("disabled")`: the unset type hash of almost every live VARIANT column (2,386 of 2,416 unset cells). */
 export const EMPTY_VARIANT_TYPE_HASH = fnv32Utf8('disabled')
-const EMPTY_VARIANT_TYPE_HASH_BY_COLUMN: Readonly<Record<string, number>> = {
-  'ZoneModifier.venue_requirements': fnv32Utf8('none'),
-  /** Measured hash; its option name is not known. */
-  'Mood.mood_text_color': 0xe987a736
-}
 
 export interface DroppedTunable {
   column: string
@@ -449,8 +453,8 @@ const INT_RANGES: Partial<Record<DataTypeCode, readonly [bigint, bigint]>> = {
 const BIGINT_TYPES: ReadonlySet<DataTypeCode> = new Set([DataType.INT64, DataType.UINT64, DataType.TABLESETREFERENCE])
 
 /** The value a column gets when the tuning does not set it (or sets it in a form this generator cannot convert). */
-function emptyValue(type: DataTypeCode, schemaColumn: string): SimDataValue {
-  switch (type) {
+function emptyValue(column: MeasuredColumn): SimDataValue {
+  switch (column.type) {
     case DataType.BOOL:
       return false
     case DataType.INT64:
@@ -467,7 +471,7 @@ function emptyValue(type: DataTypeCode, schemaColumn: string): SimDataValue {
     case DataType.VECTOR:
       return { ref: null, count: 0 }
     case DataType.VARIANT:
-      return { ref: null, typeHash: EMPTY_VARIANT_TYPE_HASH_BY_COLUMN[schemaColumn] ?? EMPTY_VARIANT_TYPE_HASH }
+      return { ref: null, typeHash: column.emptyVariantHash! }
     case DataType.FLOAT2:
       return [0, 0]
     case DataType.FLOAT3:
@@ -557,10 +561,22 @@ export function buildCompanionSimData(input: { tuningType: CompanionTuningType; 
     }
   }
 
+  // Writing these empty would be an encoding no live row uses: every live row fills its OBJECT columns, and a VARIANT
+  // without a measured unset hash is never unset in the game.
+  const alwaysFilled = measured.columns.find(
+    (column) => column.type === DataType.OBJECT || (column.type === DataType.VARIANT && column.emptyVariantHash === undefined)
+  )
+  if (alwaysFilled !== undefined) {
+    return {
+      kind: 'skipped',
+      reason: `${measured.name}.${alwaysFilled.name} is always filled in the live game, and this generator cannot fill it`
+    }
+  }
+
   const dropped: DroppedTunable[] = []
   const row: Record<string, SimDataValue> = {}
   for (const column of measured.columns) {
-    row[column.name] = emptyValue(column.type, `${measured.name}.${column.name}`)
+    row[column.name] = emptyValue(column)
     const set = parsed.children.get(column.name)
     if (set === undefined) continue
     if (set.length > 1) {

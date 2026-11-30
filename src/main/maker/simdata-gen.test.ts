@@ -172,15 +172,28 @@ describe('buildCompanionSimData', () => {
     expect(result.kind === 'companion' && result.dropped.map((d) => d.column)).toEqual(['buff_name'])
   })
 
-  it('writes the measured empty-variant hashes', () => {
+  it('writes the measured empty-variant hash of each column', () => {
     expect(EMPTY_VARIANT_TYPE_HASH).toBe(0xc1a03855)
     const zone = buildCompanionSimData({
       tuningType: 'zone_modifier',
       xml: '<I c="ZoneModifier" i="zone_modifier" n="sims_helper_lot_none" s="1" />'
     })
     expect(zone.kind === 'companion' && decodeRow(zone.data).row['venue_requirements']).toEqual({ ref: null, typeHash: 0x2ca33bdb })
-    const mood = buildCompanionSimData({ tuningType: 'mood', xml: '<I c="Mood" i="mood" n="sims_helper_mood" s="1" />' })
-    expect(mood.kind === 'companion' && decodeRow(mood.data).row['mood_text_color']).toEqual({ ref: null, typeHash: 0xe987a736 })
+    const bit = buildCompanionSimData({ tuningType: 'relbit', xml: '<I c="RelationshipBit" i="relbit" n="sims_helper_bit" s="1" />' })
+    expect(bit.kind === 'companion' && decodeRow(bit.data).row['small_icon']).toEqual({ ref: null, typeHash: 0xc1a03855 })
+  })
+
+  it.each<[CompanionTuningType, string]>([
+    ['object', 'GameObject'],
+    ['statistic', 'Commodity'],
+    ['mood', 'Mood'],
+    ['career_level', 'CareerLevel'],
+    ['reward', 'HouseholdReward'],
+    ['statistic', 'ObjectRelationshipTrack']
+  ])('skips %s class %s: the live game always fills one of its object or variant columns', (tuningType, cls) => {
+    const result = buildCompanionSimData({ tuningType, xml: `<I c="${cls}" i="${tuningType}" n="sims_helper_x" s="1" />` })
+    expect(result.kind).toBe('skipped')
+    if (result.kind === 'skipped') expect(result.reason).toMatch(/always filled/)
   })
 
   it('writes STRING8 and BOOL columns', () => {
