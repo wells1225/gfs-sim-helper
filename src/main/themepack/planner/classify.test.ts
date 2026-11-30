@@ -1,0 +1,51 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { classifyMakerPrompt } from '../../maker/classify.ts'
+import { THEMEPACK_IDEA_CHARS_AT_MOST, THEMEPACK_REFUSAL_MESSAGES, classifyThemePackIdea } from './classify.ts'
+
+describe('classifyThemePackIdea', () => {
+  it.each([
+    'A cozy cabin theme pack with plaid armchairs, lamps, a rug and a trait that makes sims love the outdoors',
+    'a gothic pack with candles, paintings and a vampire-ish trait',
+    'a garden pack with potted plants and a gardening buff'
+  ])('takes a mixed decor and gameplay pack: %s', (idea) => {
+    expect(classifyThemePackIdea(idea)).toEqual({ supported: true })
+  })
+
+  it('takes pure decor, which the Mod Maker alone would send to the 3D Creator', () => {
+    const idea = 'a cottage set with a floor plant, a side table and some wall paintings'
+    expect(classifyMakerPrompt(idea)).toMatchObject({ supported: false, why: 'use-3d-creator' })
+    expect(classifyThemePackIdea(idea)).toEqual({ supported: true })
+  })
+
+  it('takes pure gameplay', () => {
+    expect(classifyThemePackIdea('a pack with a new career and a trait for bookworms')).toEqual({ supported: true })
+  })
+
+  it.each([
+    'a pack with new sweaters and hair for my sims',
+    'make clothes for a cozy winter pack',
+    'a pack with a custom dance animation',
+    'cozy cabin pack with a bed and a door',
+    'make new beds',
+    'a pack with a plant, a sink and a fridge'
+  ])('refuses CAS, animations and objects the Creator cannot make: %s', (idea) => {
+    const result = classifyThemePackIdea(idea)
+    expect(result).toEqual({ supported: false, why: 'needs-3d-or-cas', message: THEMEPACK_REFUSAL_MESSAGES['needs-3d-or-cas'] })
+  })
+
+  it('says it in warm, plain words with Tyler as the way forward', () => {
+    const message = THEMEPACK_REFUSAL_MESSAGES['needs-3d-or-cas']
+    expect(message).toMatch(/send this idea to Tyler/)
+    expect(message).not.toMatch(/CAS|mesh|tuning|SimData/)
+  })
+
+  it.each(['', '   \n\t ', undefined, 42])('refuses an empty idea: %j', (idea) => {
+    expect(classifyThemePackIdea(idea)).toMatchObject({ supported: false, why: 'empty' })
+  })
+
+  it('refuses an idea that is too long', () => {
+    expect(classifyThemePackIdea('a cozy trait. '.repeat(400))).toMatchObject({ supported: false, why: 'too-long' })
+    expect(classifyThemePackIdea('a'.repeat(THEMEPACK_IDEA_CHARS_AT_MOST))).toEqual({ supported: true })
+  })
+})
