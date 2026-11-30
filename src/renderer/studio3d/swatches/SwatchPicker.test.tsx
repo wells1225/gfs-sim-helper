@@ -6,7 +6,7 @@ import { ApiProvider } from '../../api.tsx'
 import { fakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
 import { Creations } from '../creations/Creations.tsx'
 import { COLORS_IN_GAME_YET, COZY_PALETTE, SWATCHES_AT_MOST } from './palette.ts'
-import { SwatchPicker } from './SwatchPicker.tsx'
+import { READD_FOR_NEW_COLOR, SwatchPicker } from './SwatchPicker.tsx'
 
 vi.mock('../viewer/scene.ts', () => ({
   createPreviewScene: () => ({ resetView: () => {}, resize: () => {}, dispose: () => {} })
@@ -175,6 +175,35 @@ describe('SwatchPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add this color' }))
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('after she adds a color to a creation already in her game, tells her to Undo it and add it again', async () => {
+    const answers = (status: Studio3dProject['status']) => {
+      let asked: Studio3dCreateRequest | null = null
+      return fakeApi({
+        'studio3d:create-preview': (req) => {
+          asked = req
+          return { id: 's3c-1', projectId: req.projectId ?? '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0 }
+        },
+        'studio3d:create': () => ({ status: 'ready', project: { ...savedFrom(asked!, '2026-11-29T12:00:01.000Z'), status } })
+      })
+    }
+    for (const status of ['installed', 'ready'] as const) {
+      renderPicker({ ...project(), status }, answers(status))
+      expect(screen.queryByText(READD_FOR_NEW_COLOR)).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Add a color' }))
+      await userEvent.click(screen.getByRole('button', { name: `Add ${COZY_PALETTE[0]!.name}` }))
+      await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Choose a color to look at' }).textContent).toContain(COZY_PALETTE[0]!.name))
+      if (status === 'installed') {
+        expect(screen.getByText(READD_FOR_NEW_COLOR)).toBeTruthy()
+        expect(READD_FOR_NEW_COLOR).toMatch(/Undo/)
+        expect(READD_FOR_NEW_COLOR).toContain('Add to my game')
+        expect(READD_FOR_NEW_COLOR).not.toMatch(FORBIDDEN_HER_JARGON)
+      } else {
+        expect(screen.queryByText(READD_FOR_NEW_COLOR)).toBeNull()
+      }
+      cleanup()
+    }
   })
 
   it('says nothing about colors waiting on a check, now that every color goes into her game', () => {

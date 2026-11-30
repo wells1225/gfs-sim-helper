@@ -48,8 +48,7 @@ const RUG = project({ id: 's3-20261129-120000-rug1', title: 'Sunny Rug', archety
 const PAINTING = project({
   id: 's3-20261129-110000-pnt1',
   title: 'Beach Day',
-  archetype: 'wall-painting',
-  lastError: 'Wall paintings can’t go into your game just yet. Tyler is checking them first, and then you’ll be able to add them.'
+  archetype: 'wall-painting'
 })
 const INSTALLED = project({
   id: 's3-20261128-090000-rug0',
@@ -118,7 +117,8 @@ test('shot: creations-with-3d-view', async () => {
     await expect(heading).toBeVisible()
     await running.page.getByRole('button', { name: 'See it in 3D' }).first().click()
     await expect(running.page.getByTestId('studio3d-viewer')).toBeAttached()
-    await expect(running.page.getByText(/can’t go into your game just yet/)).toBeVisible()
+    // Since v0.6.0 rugs and wall paintings both go into her game, so each card that isn't in it yet offers to add it.
+    await expect(running.page.getByRole('button', { name: 'Add to my game' })).toHaveCount(2)
     await expect(running.page.getByText('In your game', { exact: true })).toBeVisible()
     await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }))
     expect(running.consoleErrors).toEqual([])

@@ -335,7 +335,7 @@ test('shot: checkup-fix-this-mod', async () => {
           id: 'log-names-mod:dir:sims helper - fast homework',
           rule: 'log-names-mod',
           severity: 'warn',
-          certainty: 'likely',
+          certainty: 'worth-testing', // what rules.ts gives log-names-mod since #61
           title: 'Your last exception mentions Sims Helper - Fast Homework',
           detail:
             'Your newest error log points to a script inside Sims Helper - Fast Homework. You can ask Mod Maker to fix it, or set it aside for now.',

@@ -9,6 +9,9 @@ import { COLORS_IN_GAME_YET, COZY_PALETTE, extraSpecs, hasColor, nextFreeColor, 
 
 const NOT_SAVED = 'Sims Helper couldn’t save your colors. Nothing changed. Try again in a moment.'
 const ALREADY = 'You already have that color.'
+/** Her game keeps the copy she added before, so a color added since needs that copy taken out and put back. */
+export const READD_FOR_NEW_COLOR =
+  'Your new color is saved here. To see it in your game too, open History and click Undo for this creation, then come back and click “Add to my game” again.'
 
 /**
  * Her creation's colors: pick one to see it in 3D, add a cozy color or her own, or take one away. Each change is
@@ -34,6 +37,7 @@ export function SwatchPicker({
   const [ownName, setOwnName] = useState('')
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [addedWhileInGame, setAddedWhileInGame] = useState(false)
   // Set before the first await, so a second click that lands before the buttons grey out is ignored.
   const busy = useRef(false)
   const full = project.swatches.length >= SWATCHES_AT_MOST
@@ -82,6 +86,7 @@ export function SwatchPicker({
     if (done) {
       setAdding(false)
       setOwnName('')
+      if (project.status === 'installed') setAddedWhileInGame(true)
     }
   }
 
@@ -226,6 +231,11 @@ export function SwatchPicker({
       {problem !== null && (
         <p className="text-sm text-destructive" role="alert">
           {problem}
+        </p>
+      )}
+      {addedWhileInGame && project.status === 'installed' && (
+        <p className="text-sm text-muted-foreground" role="note">
+          {READD_FOR_NEW_COLOR}
         </p>
       )}
       {!COLORS_IN_GAME_YET && project.swatches.length > 1 && (
