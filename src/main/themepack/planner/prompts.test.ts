@@ -122,6 +122,16 @@ describe('parseOutlineResponse', () => {
     expect(codes).toEqual(['tuning-unbuildable'])
   })
 
+  it('offers object tunings only as GameObject or Rug, the classes of the measured donors', () => {
+    expect(isBuildableTuning('object', 'GameObject')).toBe(true)
+    expect(isBuildableTuning('object', 'Rug')).toBe(true)
+    for (const tuningClass of ['Door', 'Sim', 'SwimmingPool', 'Terrain']) {
+      expect(isBuildableTuning('object', tuningClass)).toBe(false)
+      const tuning = { id: 'odd-object', tuningType: 'object', tuningClass, name: 'cozy_cabin:object_odd', summary: 'Odd.' }
+      expect(codesOf({ tunings: [...TUNINGS, tuning] })).toEqual(['tuning-unbuildable'])
+    }
+  })
+
   it('refuses more than 24 objects or 50 tunings, without walking them', () => {
     const objects = Array.from({ length: 25 }, (_, i) => ({ ...OBJECTS[1], id: `lamp-${i}` }))
     expect(codesOf({ objects })).toEqual(['too-many-objects'])
@@ -214,7 +224,7 @@ describe('outline prompts', () => {
     const system = buildOutlineSystemPrompt()
     expect(system).toMatch(/- trait: c= one of Trait/)
     expect(system).toMatch(/- interaction: any game class/)
-    expect(system).toMatch(/- object: c= one of GameObject\b/)
+    expect(system).toMatch(/^  - object: c= one of GameObject, Rug$/m)
     expect(system).not.toMatch(/- mood: /)
     expect(system).not.toMatch(/- developmental_milestone/)
     expect(system).toMatch(/An object may name its own object tuning in "tuningId"/)

@@ -17,6 +17,7 @@
     "logs": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/main/logs/cli.ts",
     "findings": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/main/rules/cli.ts",
     "studio3d:compile": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/main/studio3d/package/cli.ts",
+    "gate3": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/themepack/write-gate3.ts",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:electron-node": "node scripts/electron-node/run.ts",

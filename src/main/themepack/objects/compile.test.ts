@@ -1,8 +1,17 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { fnv64HighBit } from '../../maker/pack.ts'
+import { fnv32, fnv64HighBit } from '../../maker/pack.ts'
 import { THEMEPACK_CAPS, THEMEPACK_OBJECT_TYPES as T } from '../../../shared/themepack.ts'
-import { decodeCobj, decodeObjd } from '../../studio3d/package/decode.ts'
+import {
+  decodeCobj,
+  decodeMatdChunk,
+  decodeMlodChunk,
+  decodeMtstChunk,
+  decodeObjd,
+  decodeRcol,
+  findRefChunk
+} from '../../studio3d/package/decode.ts'
+import { MTST_SWATCH_STATE } from '../../studio3d/package/swatch.ts'
 import { shippedDonorProfile } from '../../studio3d/package/templates/donors-1128.ts'
 import { compilePackObject, type CompiledPackObject, type PackObjectInput, type PackObjectIssueCode } from './compile.ts'
 import { packStringKey } from './seeds.ts'
@@ -98,6 +107,62 @@ describe('compilePackObject resources', () => {
     expect(lamp.donorKeys).toContainEqual(donor.footprintKey)
     expect(lamp.donorKeys).toContainEqual({ type: 0xb61de6b4, group: 0, instance: donor.tuningId })
     expect(lamp.donorKeys.some((k) => k.type === 0 && k.instance === 0n)).toBe(false)
+  })
+})
+
+describe('multi-color MLOD (swatch.ts encodeSwatchMlod)', () => {
+  // The game's own object MLOD layout (swatch.ts, live-checked 2026-11-29): [MLOD, VRTF, VBUF, IBUF, MTST, MATD 0..k-1].
+  it("points every LOD's mesh at one MTST whose entry i reaches color i's MATD, diffuse and normal", () => {
+    // Two colors share one normal map and the third has none, so each MATD carries only its own maps.
+    const shared = chairInput().swatches[0]!.normal!
+    const swatches = [
+      swatch('sage', [150, 180, 140, 255], { normal: shared }),
+      swatch('rose', [220, 160, 170, 255], { normal: shared }),
+      swatch('cream', [245, 235, 215, 255])
+    ]
+    const chair = compiled(chairInput({ swatches }))
+    const tgi = (k: { type: number; group: number; instance: bigint }): string => `${k.type >>> 0}:${k.group >>> 0}:${k.instance}`
+    const dsts = new Set(ofType(chair, T.DST).map((r) => tgi(r.entry)))
+    const variants = ofType(chair, T.OBJD).map((r) => {
+      const mv = decodeObjd(r.resource.data).byName.MaterialVariant
+      return mv?.kind === 'string' ? mv.text : ''
+    })
+    const diffuseOf = (name: string): string =>
+      tgi(ofType(chair, T.DST).find((r) => r.entry.nameSeed === `simshelper:pack:${PACK_ID}:chair:dst-diffuse:${name}`)!.entry)
+    const normal = ofType(chair, T.DST).find((r) => r.entry.nameSeed.includes(':dst-normal:'))!
+
+    const mlods = ofType(chair, T.MLOD)
+    expect(mlods).toHaveLength(3)
+    for (const mlod of mlods) {
+      const rcol = decodeRcol(mlod.resource.data)
+      expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', 'MATD', 'MATD', 'MATD'])
+      const mesh = decodeMlodChunk(rcol.chunks[0]!.data).meshes[0]!
+      const mtstHit = findRefChunk(rcol, mesh.material, 0, ['MTST'])
+      expect(mtstHit?.rule).toBe('both')
+      expect(mtstHit?.chunk.index).toBe(4)
+      const mtst = decodeMtstChunk(mtstHit!.chunk.data)
+      expect(mtst.defaultMaterial).toBe(0)
+      expect(mtst.trailingBytes).toBe(0)
+      expect(mtst.entries).toHaveLength(3)
+      mtst.entries.forEach((entry, i) => {
+        expect(entry.state).toBe(MTST_SWATCH_STATE)
+        expect(entry.materialVariant).toBe(fnv32(variants[i]!))
+        const hit = findRefChunk(rcol, entry.material, 4, ['MATD'])
+        expect(hit === null ? null : hit.chunk.index).toBe(5 + i)
+        expect(hit!.rule === 's4pi' || hit!.rule === 'ambiguous').toBe(true)
+        const matd = decodeMatdChunk(hit!.chunk.data)
+        expect(matd.diffuseMap !== null && tgi(matd.diffuseMap)).toBe(diffuseOf(swatches[i]!.name))
+        expect(matd.diffuseMap !== null && dsts.has(tgi(matd.diffuseMap))).toBe(true)
+        if (i < 2) expect(matd.normalMap !== null && tgi(matd.normalMap)).toBe(tgi(normal.entry))
+        else expect(matd.normalMap).toBeNull()
+        expect(matd.specularMap).toBeNull()
+      })
+    }
+  })
+
+  it('points a one-color object straight at its MATD, with no MTST', () => {
+    const lamp = compiled(lampInput())
+    for (const mlod of ofType(lamp, T.MLOD)) expect(decodeRcol(mlod.resource.data).chunks.some((c) => c.tag === 'MTST')).toBe(false)
   })
 })
 
