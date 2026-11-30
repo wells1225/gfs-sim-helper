@@ -57,7 +57,7 @@ export interface InstallerDeps {
   gpuJobRunning?(): boolean
   manifest?: AddonManifest // tests hand in their own; the app uses the compiled-in one
   /** The post-install smoke test (smoke-test.ts), run after a finished install. Absent: nothing is checked. */
-  smokeTest?(signal: AbortSignal): Promise<SmokeTestReport>
+  smokeTest?(signal: AbortSignal, onProbe?: (componentId: Studio3dComponentId) => void): Promise<SmokeTestReport>
 }
 
 /** An install's answer and what the smoke test after it found. Only a finished install is ever smoke tested. */
@@ -189,9 +189,10 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
         componentState = 'interrupted'
       }
       if (!isOffered(component) && record === undefined) detail = NOT_YET_DETAIL
-      if (detail === null && componentState === 'installed' && smokeFailed.has(component.id)) detail = SMOKE_FAILED_DETAIL
       const min = component.minNvidiaDriverMajor
       if (detail === null && min !== null && have !== null && !isDriverAtLeast(have, min, 0)) detail = DRIVER_DETAIL(min, have)
+      // After the driver note: an old driver is the likelier cause, and reinstalling would not fix it.
+      if (detail === null && componentState === 'installed' && smokeFailed.has(component.id)) detail = SMOKE_FAILED_DETAIL
       return {
         id: component.id,
         name: component.name,
@@ -428,12 +429,17 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     current.stage = 'checking'
     smokeFailed.clear()
     try {
-      const report = await deps.smokeTest(current.controller.signal)
+      // The tool being probed shows as checking, so a screen opened part-way shows the install still running.
+      const report = await deps.smokeTest(current.controller.signal, (id) => {
+        current.componentId = id
+      })
       if (!SMOKE_RESULTS.has(report?.result)) return
       current.smokeTest = report.result
       if (report.result === 'failed' && Array.isArray(report.failed)) for (const id of report.failed) smokeFailed.add(id)
     } catch {
       current.smokeTest = 'not-run'
+    } finally {
+      current.componentId = null
     }
   }
 

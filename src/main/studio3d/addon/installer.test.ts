@@ -600,6 +600,37 @@ describe('add-on installer: review round 1', () => {
 })
 
 describe('add-on installer: the post-install smoke test', () => {
+  it('an old graphics driver is named before the reinstall advice on a tool that did not start', async () => {
+    const w = await world('high-local')
+    const { installer: it_ } = installer(w, {
+      nvidiaDriver: async () => '576.57',
+      smokeTest: async () => ({ result: 'failed', failed: ['trellis-cpp', 'blender'] })
+    })
+    const answer = await it_.installAndCheck('install-all')
+    const trellis = answer.result.addon.components.find((c) => c.id === 'trellis-cpp')
+    expect(trellis).toMatchObject({ state: 'installed' })
+    expect(trellis?.detail).toMatch(/580 or newer.*576\.57/)
+    expect(answer.result.addon.components.find((c) => c.id === 'blender')?.detail).toBe(SMOKE_FAILED_DETAIL)
+  })
+
+  it('while a probe runs, its tool shows as checking, so coming back to the screen shows Cancel', async () => {
+    const w = await world('tight-local')
+    const states: (string | undefined)[] = []
+    let it_!: ReturnType<typeof createAddonInstaller>
+    ;({ installer: it_ } = installer(w, {
+      smokeTest: async (_signal, onProbe) => {
+        onProbe?.('blender')
+        states.push((await it_.status()).components.find((c) => c.id === 'blender')?.state)
+        onProbe?.('autoremesher')
+        states.push((await it_.status()).components.find((c) => c.id === 'autoremesher')?.state)
+        return { result: 'passed', failed: [] }
+      }
+    }))
+    const answer = await it_.installAndCheck('install-all')
+    expect(states).toEqual(['checking', 'checking'])
+    expect(answer.result.addon.components.find((c) => c.id === 'blender')?.state).toBe('installed')
+  })
+
   function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
     let resolve!: (value: T) => void
     const promise = new Promise<T>((r) => (resolve = r))

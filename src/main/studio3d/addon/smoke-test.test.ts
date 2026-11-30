@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AppContext } from '../../ports.ts'
 import { createDescribeSandbox } from '../engine/sandbox.ts'
 import { admitStart } from '../run/admit.ts'
@@ -10,6 +10,9 @@ import { NVIDIA_VENDOR_ID, type LaunchAnswer, type VramReport } from '../run/pro
 import { ADDON_MANIFEST } from './manifest.ts'
 import { runSmokeTest, smokeProbes, type SmokeJobs } from './smoke-test.ts'
 import type { InstalledState } from './state.ts'
+
+// launch.ts reads process.resourcesPath when it loads; the shared-sandbox test only needs it to exist.
+vi.mock('../run/launch.ts', () => ({ sandboxLauncher: { start: async () => ({ status: 'broke', detail: 'test' }) } }))
 
 const TOOLS = join('C:', 'Users', 'lila', 'AppData', 'Local', 'SimsHelper', 'addons', 'studio3d', 'tools')
 const SHA = 'a'.repeat(64)
@@ -203,6 +206,13 @@ describe('runSmokeTest', () => {
     expect(fake.cleaned).toEqual(['j1'])
   })
 
+  it('says which tool it is probing as each probe starts', async () => {
+    const seen: string[] = []
+    const fake = jobs([done('j1'), done('j2')])
+    await runSmokeTest(fake, smokeProbes(TOOLS, installedWith(['blender', 'trellis-cpp'])), signal(), (id) => seen.push(`${id}@${fake.started.length}`))
+    expect(seen).toEqual(['blender@0', 'trellis-cpp@1'])
+  })
+
   it('an already-cancelled signal starts nothing', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -221,6 +231,14 @@ describe('the shared sandbox', () => {
     const other = { paths: { dataDir: join('C:', 'data') } } as unknown as AppContext
     expect(createDescribeSandbox(ctx)).toBe(createDescribeSandbox(ctx))
     expect(createDescribeSandbox(other)).not.toBe(createDescribeSandbox(ctx))
+  })
+
+  it('hands out one job manager even when two callers ask for it at the same moment', async () => {
+    const ctx = { paths: { dataDir: join('C:', 'data') }, newId: () => 'x' } as unknown as AppContext
+    const sandbox = createDescribeSandbox(ctx)
+    const [a, b] = await Promise.all([sandbox.jobManager(), sandbox.jobManager()])
+    expect(a).toBe(b)
+    expect(await sandbox.jobManager()).toBe(a)
   })
 })
 

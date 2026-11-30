@@ -48,12 +48,24 @@ export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
 
 function makeDescribeSandbox(ctx: AppContext): DescribeSandbox {
   const paths = studio3dPaths(ctx.paths)
-  let jobs: JobManager | null = null
+  let jobs: Promise<JobManager> | null = null
+  let made: JobManager | null = null // the same manager once loaded, for the synchronous cancel()
 
-  async function jobManager(): Promise<JobManager> {
-    if (jobs !== null) return jobs
+  // The promise is kept, not the manager, so two callers on a cold start still get one manager.
+  function jobManager(): Promise<JobManager> {
+    jobs ??= makeJobManager().then(
+      (manager) => (made = manager),
+      (err: unknown) => {
+        jobs = null // a failed load is tried again next time
+        throw err
+      }
+    )
+    return jobs
+  }
+
+  async function makeJobManager(): Promise<JobManager> {
     const { sandboxLauncher } = (await import('../run/launch.ts')) as { sandboxLauncher: SandboxLauncher }
-    jobs = createJobManager({
+    return createJobManager({
       gate: ctx.gate,
       paths: { toolsDir: paths.toolsDir, outboxDir: paths.outboxDir, workDir: paths.workDir },
       newId: () => `d${ctx.newId()}`,
@@ -62,7 +74,6 @@ function makeDescribeSandbox(ctx: AppContext): DescribeSandbox {
       launcher: sandboxLauncher,
       admit: (request) => admitStart(request, { gameState: () => ctx.gameState(), fileFacts: readFileFacts, probeVram: () => probeVram(sandboxLauncher) })
     })
-    return jobs
   }
 
   async function blender(): Promise<ReturnType<typeof resolvePinnedBlender>> {
@@ -89,7 +100,7 @@ function makeDescribeSandbox(ctx: AppContext): DescribeSandbox {
       return runBlenderPipeline(request, { jobs: await jobManager(), blenderToolDir: pinned.toolDir, blenderExe: pinned.exe })
     },
 
-    cancel: () => jobs?.cancel() ?? false,
+    cancel: () => made?.cancel() ?? false,
 
     jobManager
   }

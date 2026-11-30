@@ -107,7 +107,12 @@ function verdictOf(outcome: JobOutcome): Verdict {
 }
 
 /** Runs each probe in turn. A cancel stops the running probe and starts no more. */
-export async function runSmokeTest(jobs: SmokeJobs, probes: readonly SmokeProbe[], signal: AbortSignal): Promise<SmokeTestReport> {
+export async function runSmokeTest(
+  jobs: SmokeJobs,
+  probes: readonly SmokeProbe[],
+  signal: AbortSignal,
+  onProbe?: (componentId: Studio3dComponentId) => void
+): Promise<SmokeTestReport> {
   if (probes.length === 0) return NOT_RUN
   const failed: Studio3dComponentId[] = []
   let allRan = true
@@ -120,6 +125,7 @@ export async function runSmokeTest(jobs: SmokeJobs, probes: readonly SmokeProbe[
     let verdict: Verdict = 'not-run'
     let outcome: JobOutcome | null = null
     try {
+      onProbe?.(probe.componentId)
       outcome = await jobs.start(probe.request)
       verdict = verdictOf(outcome)
     } catch {

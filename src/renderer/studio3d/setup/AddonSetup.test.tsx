@@ -180,6 +180,8 @@ describe('AddonSetup', () => {
     })
     expect(await screen.findByTestId('studio3d-addon-item-blender')).toHaveTextContent(detail)
     expect(screen.getByTestId('studio3d-addon-remove')).toHaveTextContent('Remove 3D Add-on')
+    // A tool that did not start is not "ready".
+    expect(screen.queryByText('Your 3D tools are ready.')).not.toBeInTheDocument()
     expectPlainWords()
   })
 

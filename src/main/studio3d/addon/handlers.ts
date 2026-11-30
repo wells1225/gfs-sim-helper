@@ -1,5 +1,5 @@
 import type { Handlers } from '../../../shared/ipc.ts'
-import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus } from '../../../shared/model.ts'
+import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus, type Studio3dComponentId } from '../../../shared/model.ts'
 import type { AppContext } from '../../ports.ts'
 import { createDescribeSandbox } from '../engine/sandbox.ts'
 import { reportAddonOutcome } from '../handlers.ts'
@@ -62,11 +62,11 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
   const paths = addonPaths(ctx.paths.dataDir)
 
   /** The post-install smoke test, through the one shared sandbox and job manager. No sandbox on this PC: not-run. */
-  async function smokeTest(signal: AbortSignal): Promise<SmokeTestReport> {
+  async function smokeTest(signal: AbortSignal, onProbe?: (componentId: Studio3dComponentId) => void): Promise<SmokeTestReport> {
     const sandbox = createDescribeSandbox(ctx)
     if ((await sandbox.state()).kind !== 'ok') return { result: 'not-run', failed: [] }
     const probes = smokeProbes(paths.toolsDir, await readInstalled(paths))
-    return runSmokeTest(await sandbox.jobManager(), probes, signal)
+    return runSmokeTest(await sandbox.jobManager(), probes, signal, onProbe)
   }
 
   const installer = createAddonInstaller({
