@@ -8,6 +8,8 @@ import {
   type PythonFileInput,
   type SafetyViolation
 } from './safety-validator.ts'
+import { SIMDATA_RESOURCE_TYPE } from '../simdata/index.ts'
+import { buildCompanionSimData, COMPANION_TUNING_TYPES, type CompanionTuningType } from './simdata-gen.ts'
 
 const FNV32_OFFSET = 0x811c9dc5
 const FNV32_PRIME = 0x01000193
@@ -68,9 +70,50 @@ export const TUNING_TYPE_IDS: Readonly<Record<string, number>> = {
   holiday_tradition: 0x3fcd2486,
   venue: 0xe6bbd7de,
   zone_modifier: 0x3c1d8799,
+  relbit: 0x0904df10,
+  pie_menu_category: 0x03e9d964,
+  mood: 0xba7b60b8,
+  objective: 0x0069453e,
   module: 0x03b33ddf,
   tuning: 0x03b33ddf
 }
+
+/**
+ * Tuning types whose instance IDs must fit in 32 bits (docs/research/v070-spikes.md §2.2). `trait`, `reward`,
+ * `aspiration` and `relbit` are whole types here; S4TK lists the same rule by class, so classes are checked too.
+ */
+const TUNING_TYPES_32BIT: ReadonlySet<number> = new Set([
+  TUNING_TYPE_IDS.trait!,
+  TUNING_TYPE_IDS.reward!,
+  TUNING_TYPE_IDS.aspiration!,
+  TUNING_TYPE_IDS.relbit!
+])
+
+/** S4TK `BIT_RESTRICTIONS` 32-bit classes (`c=`), sims4toolkit/validation @ eb477092 `constants.ts`. */
+const TUNING_CLASSES_32BIT: ReadonlySet<string> = new Set([
+  'Preference',
+  'Reward',
+  'HouseholdReward',
+  'SimReward',
+  'RelationshipBit',
+  'SocialContextBit',
+  'Aspiration',
+  'AspirationAssignment',
+  'AspirationBasic',
+  'AspirationCareer',
+  'AspirationGig',
+  'AspirationFamilialTrigger',
+  'AspirationNotification',
+  'AspirationOrganizationTask',
+  'AspirationSimInfoPanel',
+  'AspirationWhimSet',
+  'ObjectivelessWhimSet',
+  'TimedAspiration',
+  'ZoneDirectorEventListener'
+])
+
+/** S4TK's 31-bit class. A 31-bit ID cannot carry the custom-content high bit, so these are refused. */
+const TUNING_CLASSES_31BIT: ReadonlySet<string> = new Set(['DevelopmentalMilestone'])
 
 export interface StblEntry {
   key: number
@@ -99,8 +142,17 @@ export interface StblStringInput {
   text: string
 }
 
+/** What `packTuningPackage` did about companion SimData, so callers can show what was left out. */
+export interface SimDataReport {
+  companions: { path: string; schema: string; group: number; instance: bigint }[]
+  /** Tunings of a SimData type that got no companion (no measured schema for their class, or no usable name). */
+  skipped: { path: string; reason: string }[]
+  /** Tunables the XML set that the companion leaves empty. */
+  dropped: { path: string; column: string; reason: string }[]
+}
+
 export type PackResult =
-  | { ok: true; bytes: Uint8Array; sha256: string }
+  | { ok: true; bytes: Uint8Array; sha256: string; simData?: SimDataReport }
   | { ok: false; why: 'safety-blocked' | 'pack-error'; detail: string; violations?: readonly SafetyViolation[] }
 
 function isUint32(value: number): boolean {
@@ -412,6 +464,7 @@ interface ParsedTuningRoot {
   i?: string
   n?: string
   s?: string
+  c?: string
 }
 
 const XML_WS = /^[ \t\r\n]*/
@@ -419,13 +472,16 @@ const XML_DECL = /^<\?xml[ \t\r\n]+[\s\S]*?\?>/
 const XML_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*/
 const XML_EQ = /^[ \t\r\n]*=[ \t\r\n]*/
 
-function decodeBasicEntities(value: string): string {
-  return value
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&amp;', '&')
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' }
+
+/** Decodes the five named entities and numeric character references in one pass, so `&amp;#65;` stays `&#65;`. */
+function decodeEntities(value: string): string {
+  return value.replace(/&(?:(quot|apos|lt|gt|amp)|#([0-9]+)|#[xX]([0-9a-fA-F]+));/g, (_, named?: string, dec?: string, hex?: string) => {
+    if (named !== undefined) return NAMED_ENTITIES[named]!
+    const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16)
+    // An invalid code point becomes U+FFFD, which the ASCII checks then refuse.
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\ufffd'
+  })
 }
 
 function parseTuningRoot(xml: string): ParsedTuningRoot | null {
@@ -478,10 +534,11 @@ function parseTuningRoot(xml: string): ParsedTuningRoot | null {
     const valStart = i + 1
     const valEnd = xml.indexOf(quote, valStart)
     if (valEnd === -1) return null
-    const value = decodeBasicEntities(xml.slice(valStart, valEnd))
+    const value = decodeEntities(xml.slice(valStart, valEnd))
     if (attr === 'i') parsed.i = value
     else if (attr === 'n') parsed.n = value
     else if (attr === 's') parsed.s = value
+    else if (attr === 'c') parsed.c = value
     i = valEnd + 1
   }
 }
@@ -503,12 +560,26 @@ function parseUnsigned64(raw: string): bigint | null {
   }
 }
 
-function isValidCustomInstance(instance: bigint, typeId: number): boolean {
+/** The companion SimData type for a resolved tuning type ID, so aliases like `commodity` map to `statistic`. */
+function companionTypeFor(typeId: number): CompanionTuningType | null {
+  return COMPANION_TUNING_TYPES.find((name) => TUNING_TYPE_IDS[name] === typeId) ?? null
+}
+
+function needs32BitInstance(typeId: number, root: ParsedTuningRoot): boolean {
+  return TUNING_TYPES_32BIT.has(typeId) || (root.c !== undefined && TUNING_CLASSES_32BIT.has(root.c.trim()))
+}
+
+function isValidCustomInstance(instance: bigint, is32Bit: boolean): boolean {
   if (!isUint64(instance)) return false
-  if (typeId === TUNING_TYPE_IDS.trait) {
+  if (is32Bit) {
     return instance <= UINT32_MASK && (instance & UINT32_HIGH_BIT) !== 0n
   }
   return instance >= UINT64_HIGH_BIT
+}
+
+/** True for non-empty printable ASCII (0x20..0x7E), where UTF-16 and UTF-8 FNV hashes agree. */
+function isPrintableAscii(text: string): boolean {
+  return /^[\x20-\x7e]+$/.test(text)
 }
 
 function resolveTuningType(spec: TuningResourceSpec, root: ParsedTuningRoot): { ok: true; type: number } | { ok: false; detail: string } {
@@ -553,6 +624,15 @@ function resolveTuningInstance(
   root: ParsedTuningRoot,
   typeId: number
 ): { ok: true; instance: bigint; needsInjectS: boolean } | { ok: false; detail: string } {
+  if (root.c !== undefined && TUNING_CLASSES_31BIT.has(root.c.trim())) {
+    return { ok: false, detail: `Tuning class "${root.c.trim()}" in ${spec.path} needs 31-bit instance IDs, which custom content cannot use` }
+  }
+  if (root.n !== undefined && root.n.trim() !== '' && !isPrintableAscii(root.n)) {
+    return { ok: false, detail: `Tuning name n="${root.n}" in ${spec.path} must be printable ASCII` }
+  }
+  const name = root.n?.trim() ?? ''
+  const is32Bit = needs32BitInstance(typeId, root)
+
   let xmlInstance: bigint | null = null
   if (root.s !== undefined) {
     const parsed = parseUnsigned64(root.s)
@@ -563,7 +643,7 @@ function resolveTuningInstance(
   }
 
   if (spec.instance !== undefined) {
-    if (!isValidCustomInstance(spec.instance, typeId)) {
+    if (!isValidCustomInstance(spec.instance, is32Bit)) {
       return { ok: false, detail: `Invalid tuning instance ID for ${spec.path}` }
     }
     if (xmlInstance !== null && xmlInstance !== spec.instance) {
@@ -572,12 +652,14 @@ function resolveTuningInstance(
     return { ok: true, instance: spec.instance, needsInjectS: xmlInstance === null }
   }
 
-  const name = root.n?.trim() ?? ''
   if (root.tag === 'I' && name === '') {
     return { ok: false, detail: `Tuning file ${spec.path} is missing a non-empty root n attribute` }
   }
   const hashSource = name !== '' ? name : spec.path
-  const derived = typeId === TUNING_TYPE_IDS.trait ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
+  if (!isPrintableAscii(hashSource)) {
+    return { ok: false, detail: `Tuning path ${spec.path} must be printable ASCII to derive an instance ID` }
+  }
+  const derived = is32Bit ? BigInt(fnv32HighBit(hashSource)) : fnv64HighBit(hashSource)
 
   if (xmlInstance !== null) {
     if (xmlInstance !== derived) {
@@ -646,6 +728,8 @@ export function packTuningPackage(input: {
 
   try {
     const resources: DbpfResourceInput[] = []
+    const companions: DbpfResourceInput[] = []
+    const simData: SimDataReport = { companions: [], skipped: [], dropped: [] }
 
     for (const spec of tuningFiles) {
       const root = parseTuningRoot(spec.xml)
@@ -684,9 +768,42 @@ export function packTuningPackage(input: {
         data: UTF8_ENCODER.encode(finalXml),
         compress: input.compress
       })
+
+      const companionType = root.tag === 'I' ? companionTypeFor(typeResult.type) : null
+      if (companionType !== null) {
+        const companion = buildCompanionSimData({ tuningType: companionType, xml: finalXml })
+        if (companion.kind === 'skipped') {
+          simData.skipped.push({ path: spec.path, reason: companion.reason })
+        } else {
+          companions.push({
+            type: SIMDATA_RESOURCE_TYPE,
+            group: companion.group,
+            instance: instanceResult.instance,
+            data: companion.data,
+            compress: input.compress
+          })
+          simData.companions.push({
+            path: spec.path,
+            schema: companion.schema,
+            group: companion.group,
+            instance: instanceResult.instance
+          })
+          for (const item of companion.dropped) simData.dropped.push({ path: spec.path, ...item })
+        }
+      }
     }
 
     if (stblStrings.length > 0) {
+      const stblName = input.stblName ?? 'sims_helper_stbl'
+      if (!isPrintableAscii(stblName)) {
+        return { ok: false, why: 'pack-error', detail: `STBL name "${stblName}" must be printable ASCII` }
+      }
+      for (const item of stblStrings) {
+        const hashed = item.key === undefined ? (item.keyName ?? item.text) : null
+        if (hashed !== null && !isPrintableAscii(hashed)) {
+          return { ok: false, why: 'pack-error', detail: `STBL key source "${hashed}" must be printable ASCII; give a keyName or key` }
+        }
+      }
       const entries: StblEntry[] = stblStrings.map((item) => ({
         key: item.key ?? fnv32(item.keyName ?? item.text),
         text: item.text
@@ -695,14 +812,16 @@ export function packTuningPackage(input: {
       resources.push({
         type: STBL_TYPE,
         group: STBL_GROUP,
-        instance: stblInstanceId(input.stblName ?? 'sims_helper_stbl', 0x00),
+        instance: stblInstanceId(stblName, 0x00),
         data: stblBytes,
         compress: input.compress
       })
     }
 
+    // Companions go after the tunings and the STBL so the earlier index positions stay as they were.
+    resources.push(...companions)
     const bytes = packDbpf(resources)
-    return { ok: true, bytes, sha256: sha256Hex(bytes) }
+    return { ok: true, bytes, sha256: sha256Hex(bytes), simData }
   } catch (err) {
     return { ok: false, why: 'pack-error', detail: formatError(err) }
   }
