@@ -5,7 +5,10 @@ import {
   simDataGroup,
   type DataTypeCode,
   type DataTypeName,
+  type RowRef,
   type SimDataColumn,
+  type SimDataSchema,
+  type SimDataTable,
   type SimDataValue
 } from '../simdata/index.ts'
 
@@ -32,22 +35,33 @@ export const COMPANION_TUNING_TYPES = [
   'situation_job',
   'venue',
   'club_seed',
-  'holiday_tradition'
+  'holiday_tradition',
+  'recipe',
+  'snippet'
 ] as const
 
 export type CompanionTuningType = (typeof COMPANION_TUNING_TYPES)[number]
 
-export interface MeasuredSchema {
-  /** Schema name, which is the tuning class (`c=`) it serves. */
+/**
+ * A child schema measured under one parent column. Child schema names are not unique in the live game
+ * (`TunableTuple` is generic, and `OptionalDisplayMixinTunable` has two layouts), so a child is only ever reached
+ * through the parent column it was measured under, never looked up by name.
+ */
+export interface MeasuredChildSchema {
   name: string
   /** Live `mnSchemaHash`. */
   hash: number
   /** Live `mnSchemaSize`. */
   size: number
-  /** How many live base-game instances use this schema as their top-level row. */
-  liveCount: number
   /** Columns in layout order (ascending name for every measured schema). */
   columns: MeasuredColumn[]
+}
+
+export interface MeasuredSchema extends MeasuredChildSchema {
+  /** Schema name, which is the tuning class (`c=`) it serves. */
+  name: string
+  /** How many live base-game instances use this schema as their top-level row. */
+  liveCount: number
 }
 
 export interface MeasuredColumn extends SimDataColumn {
@@ -56,30 +70,64 @@ export interface MeasuredColumn extends SimDataColumn {
    * unset, so the empty encoding is unknown.
    */
   emptyVariantHash?: number
+  /**
+   * OBJECT only: the child row every live row points at. The generator writes one row of this schema with every
+   * column empty, in its own unnamed table.
+   */
+  child?: MeasuredChildSchema
+  /**
+   * VARIANT only, for a variant no live row leaves unset: the type hash every live row writes, pointing at row 0 of a
+   * one-row unnamed raw table of `rawType` (0 unless the XML sets the variant to this type).
+   */
+  filledVariant?: { typeHash: number; rawType: DataTypeCode }
 }
 
-function schema(name: string, hash: number, size: number, liveCount: number, columns: readonly string[]): MeasuredSchema {
-  return {
-    name,
-    hash,
-    size,
-    liveCount,
-    columns: columns.map((spec): MeasuredColumn => {
-      const [column, typeAndHash] = spec.split(':') as [string, string]
-      const [type, emptyHash] = typeAndHash.split('=') as [DataTypeName, string | undefined]
-      return emptyHash === undefined
-        ? { name: column, type: DataType[type] }
-        : { name: column, type: DataType[type], emptyVariantHash: Number(emptyHash) }
-    })
-  }
+type ColumnFill = Pick<MeasuredColumn, 'child' | 'filledVariant'>
+
+function columns(specs: readonly string[], fills: Readonly<Record<string, ColumnFill>>): MeasuredColumn[] {
+  return specs.map((spec): MeasuredColumn => {
+    const [column, typeAndHash] = spec.split(':') as [string, string]
+    const [type, emptyHash] = typeAndHash.split('=') as [DataTypeName, string | undefined]
+    const measured: MeasuredColumn = { name: column, type: DataType[type] }
+    if (emptyHash !== undefined) measured.emptyVariantHash = Number(emptyHash)
+    return Object.hasOwn(fills, column) ? { ...measured, ...fills[column] } : measured
+  })
 }
+
+function schema(
+  name: string,
+  hash: number,
+  size: number,
+  liveCount: number,
+  specs: readonly string[],
+  fills: Readonly<Record<string, ColumnFill>> = {}
+): MeasuredSchema {
+  return { name, hash, size, liveCount, columns: columns(specs, fills) }
+}
+
+function childSchema(name: string, hash: number, size: number, specs: readonly string[]): MeasuredChildSchema {
+  return { name, hash, size, columns: columns(specs, {}) }
+}
+
+/** `object._components` in all 21 live object classes (1,927 of 1,927 resources). */
+const OBJECT_COMPONENTS: Readonly<Record<string, ColumnFill>> = {
+  _components: { child: childSchema('TunableTuple', 0x63a92969, 8, ['object_relationships:VARIANT=0xc1a03855']) }
+}
+
+/** The four recipe classes share one column set (813 of 813 live recipe resources). */
+const RECIPE_COLUMNS = [
+  '_retail_price:INT32', 'available_in_restaurant:BOOL', 'icon_override:RESOURCEKEY', 'name:LOCKEY',
+  'recipe_description:LOCKEY', 'recipe_difficulty:UINT32', 'recipe_tags:VECTOR', 'restaurant_base_price:INT32',
+  'restaurant_menu_icon_definition:UINT32', 'thumbnail_geo_state:STRING8', 'thumbnail_material_state:STRING8',
+]
 
 /**
  * Top-level SimData schemas measured read-only from the base game on Tylers_PC (game 1.128.90.1030,
  * `SimulationFullBuild0` + `SimulationDeltaBuild0`): names, column names, types and the live schema hash and size
  * only, no EA rows. Column flags were 0 everywhere. A schema is used only for a tuning whose `c=` equals its name.
- * `name:VARIANT=0x...` is the measured unset type hash of that variant column. Child schemas are left out: they
- * appear only when a list, tuple or variant column is filled, and this generator always writes those empty.
+ * `name:VARIANT=0x...` is the measured unset type hash of that variant column. Child schemas are listed only on the
+ * OBJECT columns every live row fills (`child`); `filledVariant` marks the variants every live row sets. Lists,
+ * tuples and other variants are always written empty.
  */
 export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, readonly MeasuredSchema[]>> = {
   trait: [
@@ -137,7 +185,11 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
       'agents_available:VECTOR', 'aspiration:TABLESETREFERENCE', 'ideal_mood:TABLESETREFERENCE', 'pay_type:VARIANT',
       'performance_stat:TABLESETREFERENCE', 'pto_per_day:FLOAT', 'title:LOCKEY', 'title_description:LOCKEY',
       'work_schedule:OBJECT',
-    ]),
+    ], {
+      // 223 of 223 live rows.
+      pay_type: { filledVariant: { typeHash: 0xded374d3, rawType: DataType.INT32 } },
+      work_schedule: { child: childSchema('TunableWeeklySchedule', 0xc897ddb0, 8, ['schedule_entries:VECTOR']) },
+    }),
   ],
   career_track: [
     schema('TunableCareerTrack', 0x23557c02, 88, 70, [
@@ -154,74 +206,85 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
   object: [
     schema('GameObject', 0x1e75924b, 4, 1817, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Fish', 0x662c5f94, 4, 24, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Jig', 0xec061f92, 4, 20, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Door', 0x356d928a, 4, 16, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('PrototypeObject', 0xde765175, 4, 16, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('SectionalSofaPiece', 0x7c15d83f, 4, 8, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Puddle', 0x3cf1666e, 4, 7, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Rug', 0xeff29dde, 4, 4, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('FishBowl', 0xd6e89db4, 4, 3, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Aquarium', 0xe0bb47d5, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Baby', 0x2179b226, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Fire', 0x652c5e06, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('FireSprinklerHead', 0x693d3ee2, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('HalfWall', 0x67de34bb, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Ocean', 0xa8264a8e, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Pond', 0x39628549, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('PoolSeat', 0xbb30d945, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('SectionalSofa', 0xd86e4d69, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Sim', 0xe7f05337, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('SwimmingPool', 0x7fc0e38d, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
     schema('Terrain', 0xda9d9445, 4, 1, [
       '_components:OBJECT',
-    ]),
+    ], OBJECT_COMPONENTS),
   ],
   statistic: [
     schema('Commodity', 0xde657d91, 64, 568, [
       'ad_data:VECTOR', 'arrow_data:OBJECT', 'max_value_tuning:FLOAT', 'min_value_tuning:FLOAT', 'stat_name:LOCKEY',
       'states:VECTOR', 'trait_based_ui_overrides:VECTOR', 'ui_render_style:INT64', 'ui_sort_order:INT32',
       'ui_visible_distress_threshold:OBJECT', 'visible:BOOL',
-    ]),
+    ], {
+      // 568 of 568 live rows.
+      arrow_data: {
+        child: childSchema('TunableArrowData', 0x2804ccf3, 24, [
+          'negative_double_arrow:FLOAT', 'negative_single_arrow:FLOAT', 'negative_triple_arrow:FLOAT',
+          'positive_double_arrow:FLOAT', 'positive_single_arrow:FLOAT', 'positive_triple_arrow:FLOAT',
+        ]),
+      },
+      ui_visible_distress_threshold: {
+        child: childSchema('TunableDistressThreshold', 0x0ff0bf5c, 16, ['comparison:INT64', 'threshold_value:FLOAT']),
+      },
+    }),
     schema('Statistic', 0x8273c673, 12, 256, [
       'max_value_tuning:INT32', 'min_value_tuning:INT32', 'stat_name:LOCKEY',
     ]),
@@ -254,7 +317,10 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
     ]),
     schema('HouseholdReward', 0xc8a8c045, 32, 86, [
       'icon:RESOURCEKEY', 'name:LOCKEY', 'reward_description:VARIANT',
-    ]),
+    ], {
+      // 86 of 86 live rows set it to `enabled` (fnv32 0xf8cbbf4c) over a one-row LOCKEY table.
+      reward_description: { filledVariant: { typeHash: 0xf8cbbf4c, rawType: DataType.LOCKEY } },
+    }),
   ],
   aspiration: [
     schema('Aspiration', 0x36a57725, 20, 172, [
@@ -348,6 +414,35 @@ export const MEASURED_SIMDATA_SCHEMAS: Readonly<Record<CompanionTuningType, read
     ]),
   ],
   holiday_tradition: [],
+  recipe: [
+    schema('Recipe', 0x5c2ad790, 64, 717, RECIPE_COLUMNS),
+    schema('PaintingRecipe', 0x7ceab44c, 64, 74, RECIPE_COLUMNS),
+    schema('MusicRecipe', 0x423b01ed, 64, 16, RECIPE_COLUMNS),
+    schema('PaintByReferenceRecipe', 0xd6f4a306, 64, 6, RECIPE_COLUMNS),
+  ],
+  // Scalar-only classes. Scenario (never-empty vectors), ScenarioPhase, ScenarioRole and DisplaySnippet stay out.
+  snippet: [
+    schema('ScenarioOutcome', 0x2f2933b3, 32, 60, [
+      'outcome_bonus_reward_icon:RESOURCEKEY', 'outcome_description_text:LOCKEY', 'outcome_title_text:LOCKEY',
+      'visible:BOOL',
+    ]),
+    schema('ScenarioTag', 0x70c44f8f, 16, 15, [
+      'name:LOCKEY', 'theme:INT64',
+    ]),
+  ],
+}
+
+/**
+ * The first column the live game always fills and this generator has no measured fill for: an OBJECT with no
+ * measured child (or a child that itself has such a column), or a VARIANT with neither a measured unset hash nor a
+ * measured filled type. Undefined when every column can be written.
+ */
+export function unfillableColumn(measured: Pick<MeasuredChildSchema, 'columns'>): MeasuredColumn | undefined {
+  return measured.columns.find((column) =>
+    column.type === DataType.OBJECT
+      ? column.child === undefined || unfillableColumn(column.child) !== undefined
+      : column.type === DataType.VARIANT && column.emptyVariantHash === undefined && column.filledVariant === undefined
+  )
 }
 
 /** `fnv32("disabled")`: the unset type hash of almost every live VARIANT column (2,386 of 2,416 unset cells). */
@@ -362,9 +457,17 @@ export type CompanionSimData =
   | { kind: 'companion'; schema: string; group: number; data: Uint8Array; dropped: DroppedTunable[] }
   | { kind: 'skipped'; reason: string }
 
-interface RootChild {
+interface ElementText {
+  n: string | undefined
   /** Text with comments removed and entities decoded; null when the element holds child elements. */
   text: string | null
+}
+
+interface RootChild extends ElementText {
+  /** The `t=` attribute (a variant's chosen option). */
+  t: string | undefined
+  /** Direct children of this element, with their own text. */
+  inner: ElementText[]
 }
 
 interface ParsedTuning {
@@ -403,12 +506,14 @@ function readAttrs(raw: string): Map<string, string> {
 function parseTuning(xml: string): ParsedTuning | null {
   const open: string[] = []
   let root: ParsedTuning | null = null
-  let child: { n: string | undefined; text: string; nested: boolean } | null = null
+  type Open = { n: string | undefined; text: string; nested: boolean }
+  let child: (Open & { t: string | undefined; inner: Open[] }) | null = null
   let cursor = 0
+  const textOf = (element: Open): string | null => (element.nested ? null : decodeEntities(element.text).trim())
   const finishChild = (): void => {
     if (root === null || child === null || child.n === undefined) return
     const list = root.children.get(child.n) ?? []
-    list.push({ text: child.nested ? null : decodeEntities(child.text).trim() })
+    list.push({ n: child.n, text: textOf(child), t: child.t, inner: child.inner.map((e) => ({ n: e.n, text: textOf(e) })) })
     root.children.set(child.n, list)
   }
   for (const match of xml.matchAll(XML_TOKEN)) {
@@ -424,9 +529,11 @@ function parseTuning(xml: string): ParsedTuning | null {
         if (root !== null) return null
         root = { className: attrs.get('c'), name: attrs.get('n'), children: new Map() }
       } else if (depth === 1) {
-        child = { n: attrs.get('n'), text: '', nested: false }
+        child = { n: attrs.get('n'), text: '', nested: false, t: attrs.get('t'), inner: [] }
       } else if (child !== null) {
         child.nested = true
+        if (depth === 2) child.inner.push({ n: attrs.get('n'), text: '', nested: false })
+        else child.inner[child.inner.length - 1]!.nested = true
       }
       if (selfClose === '/') {
         if (depth === 1) finishChild()
@@ -438,6 +545,8 @@ function parseTuning(xml: string): ParsedTuning | null {
       if (open.length === 1) finishChild()
     } else if (open.length === 2 && child !== null) {
       child.text += token
+    } else if (open.length === 3 && child !== null) {
+      child.inner[child.inner.length - 1]!.text += token
     } else if (open.length === 0 && token.trim() !== '') {
       return null
     }
@@ -498,6 +607,8 @@ function parseInteger(text: string): bigint | null {
   return text.startsWith('-') ? -BigInt(text.slice(1)) : BigInt(text)
 }
 
+const NOT_CONVERTED = 'lists, tuples, variants and object references are not converted yet'
+
 /** Converts one tunable's text to a cell value, or explains why it cannot. */
 function convert(type: DataTypeCode, text: string): { ok: true; value: SimDataValue } | { ok: false; reason: string } {
   if (type === DataType.STRING8) return { ok: true, value: text }
@@ -541,8 +652,25 @@ function convert(type: DataTypeCode, text: string): { ok: true; value: SimDataVa
       }
     }
     default:
-      return { ok: false, reason: 'lists, tuples, variants and object references are not converted yet' }
+      return { ok: false, reason: NOT_CONVERTED }
   }
+}
+
+/**
+ * Converts one set tunable to its cell value. A filled variant converts only from `<V t="option">` whose option
+ * hashes to the measured type and holds a single plain value; the result is that value, for the variant's raw table.
+ */
+function fromXml(column: MeasuredColumn, set: RootChild): ReturnType<typeof convert> {
+  const variant = column.filledVariant
+  if (variant === undefined) return set.text === null ? { ok: false, reason: NOT_CONVERTED } : convert(column.type, set.text)
+  if (set.t === undefined || fnv32Utf8(set.t) !== variant.typeHash) {
+    return { ok: false, reason: `only the measured variant option is converted, not t="${set.t ?? ''}"` }
+  }
+  const [value, ...rest] = set.inner
+  if (value === undefined || rest.length > 0 || value.n !== set.t || value.text === null) {
+    return { ok: false, reason: `the "${set.t}" option needs exactly one plain value` }
+  }
+  return convert(variant.rawType, value.text)
 }
 
 function isPrintableAscii(text: string): boolean {
@@ -551,8 +679,9 @@ function isPrintableAscii(text: string): boolean {
 
 /**
  * Builds the companion SimData for one tuning XML from its measured schema. Columns the XML sets in a form that
- * converts without a lookup table are written; every other column gets its empty value, and each tunable that was
- * set but not written is listed in `dropped`.
+ * converts without a lookup table are written; every other column gets its empty value (an empty measured child row
+ * for an always-filled OBJECT, the measured type over a 0 for an always-set VARIANT), and each tunable that was set
+ * but not written is listed in `dropped`.
  */
 export function buildCompanionSimData(input: { tuningType: CompanionTuningType; xml: string }): CompanionSimData {
   const parsed = parseTuning(input.xml)
@@ -569,41 +698,61 @@ export function buildCompanionSimData(input: { tuningType: CompanionTuningType; 
   }
 
   // Writing these empty would be an encoding no live row uses: every live row fills its OBJECT columns, and a VARIANT
-  // without a measured unset hash is never unset in the game.
-  const alwaysFilled = measured.columns.find(
-    (column) => column.type === DataType.OBJECT || (column.type === DataType.VARIANT && column.emptyVariantHash === undefined)
-  )
-  if (alwaysFilled !== undefined) {
+  // without a measured unset hash is never unset in the game. Only measured children and filled variants are written.
+  const unfillable = unfillableColumn(measured)
+  if (unfillable !== undefined) {
     return {
       kind: 'skipped',
-      reason: `${measured.name}.${alwaysFilled.name} is always filled in the live game, and this generator cannot fill it`
+      reason: `${measured.name}.${unfillable.name} is always filled in the live game, and this generator cannot fill it`
     }
+  }
+
+  // Table 0 is the tuning's row; each measured child row and filled-variant value gets its own unnamed table after it,
+  // in layout-column order. Schemas are added in first-use order, and a child schema is keyed by the measured object
+  // it came from, never by name.
+  const schemas: SimDataSchema[] = []
+  const schemaIndex = new Map<MeasuredChildSchema, number>()
+  const tables: SimDataTable[] = []
+  const addSchema = (entry: MeasuredChildSchema): number => {
+    const known = schemaIndex.get(entry)
+    if (known !== undefined) return known
+    schemas.push({ name: entry.name, columns: entry.columns })
+    schemaIndex.set(entry, schemas.length - 1)
+    return schemas.length - 1
+  }
+  const addRow = (entry: MeasuredChildSchema, tableName: string | null, cell: (column: MeasuredColumn) => SimDataValue): RowRef => {
+    const table = tables.length
+    const row: Record<string, SimDataValue> = {}
+    tables.push({ kind: 'object', name: tableName, schema: addSchema(entry), rows: [row] })
+    for (const column of entry.columns) row[column.name] = cell(column)
+    return { table, row: 0 }
+  }
+  const addRaw = (type: DataTypeCode, value: SimDataValue): RowRef => {
+    tables.push({ kind: 'raw', name: null, type, rows: [value] })
+    return { table: tables.length - 1, row: 0 }
+  }
+  const emptyCell = (column: MeasuredColumn): SimDataValue => {
+    if (column.child !== undefined) return addRow(column.child, null, emptyCell)
+    if (column.filledVariant !== undefined) {
+      return { ref: addRaw(column.filledVariant.rawType, 0), typeHash: column.filledVariant.typeHash }
+    }
+    return emptyValue(column)
   }
 
   const dropped: DroppedTunable[] = []
-  const row: Record<string, SimDataValue> = {}
-  for (const column of measured.columns) {
-    row[column.name] = emptyValue(column)
+  const xmlCell = (column: MeasuredColumn): SimDataValue => {
     const set = parsed.children.get(column.name)
-    if (set === undefined) continue
-    if (set.length > 1) {
-      dropped.push({ column: column.name, reason: 'the tunable is set more than once' })
-      continue
+    if (set === undefined) return emptyCell(column)
+    const filled = set.length === 1 ? fromXml(column, set[0]!) : { ok: false as const, reason: 'the tunable is set more than once' }
+    if (filled.ok) {
+      const variant = column.filledVariant
+      return variant === undefined ? filled.value : { ref: addRaw(variant.rawType, filled.value), typeHash: variant.typeHash }
     }
-    const text = set[0]!.text
-    if (text === null) {
-      dropped.push({ column: column.name, reason: 'lists, tuples, variants and object references are not converted yet' })
-      continue
-    }
-    const converted = convert(column.type, text)
-    if (converted.ok) row[column.name] = converted.value
-    else dropped.push({ column: column.name, reason: converted.reason })
+    dropped.push({ column: column.name, reason: filled.reason })
+    return emptyCell(column)
   }
+  addRow(measured, name, xmlCell)
 
-  const data = encodeSimData({
-    pack: 0,
-    schemas: [{ name: measured.name, columns: measured.columns }],
-    tables: [{ kind: 'object', name, schema: 0, rows: [row] }]
-  })
+  const data = encodeSimData({ pack: 0, schemas, tables })
   return { kind: 'companion', schema: measured.name, group: simDataGroup(input.tuningType), data, dropped }
 }

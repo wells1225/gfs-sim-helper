@@ -6,12 +6,11 @@
 import {
   buildCompanionSimData,
   MEASURED_SIMDATA_SCHEMAS,
+  unfillableColumn,
   type CompanionTuningType,
   type DroppedTunable,
-  type MeasuredColumn,
   type MeasuredSchema
 } from '../../maker/simdata-gen.ts'
-import { DataType } from '../types.ts'
 import {
   THEMEPACK_CLASS_PATTERN,
   THEMEPACK_TUNING_TYPES,
@@ -30,7 +29,10 @@ export type ThemePackSimDataGap =
   | 'never'
   /** No schema was measured for this type and class. */
   | 'no-measured-schema'
-  /** The measured schema has a column every live row fills (OBJECT, or a VARIANT with no measured unset hash). */
+  /**
+   * The measured schema has a column every live row fills with no measured fill: an OBJECT with no measured child, or a
+   * VARIANT with neither a measured unset hash nor a measured filled type.
+   */
   | 'always-filled-column'
   /** The schema is encodable but the XML could not be turned into a row (unreadable, or no printable ASCII `n=`). */
   | 'unreadable-tuning'
@@ -61,16 +63,6 @@ function measuredKey(tuningType: ThemePackTuningType): CompanionTuningType | und
 }
 
 /**
- * A column the live game always fills, which an empty-row encoder cannot write: an OBJECT, or a VARIANT with no
- * measured unset type hash. Same test as `buildCompanionSimData`, kept here so the gap has a stable code.
- */
-function alwaysFilledColumn(schema: MeasuredSchema): MeasuredColumn | undefined {
-  return schema.columns.find(
-    (column) => column.type === DataType.OBJECT || (column.type === DataType.VARIANT && column.emptyVariantHash === undefined)
-  )
-}
-
-/**
  * Whether a tuning of this admitted type and `c=` class can carry a companion SimData, and under which rule.
  * Never throws: an unadmitted type or a bad class comes back as `unencodable`.
  */
@@ -95,7 +87,7 @@ export function getThemePackSimDataSchema(tuningType: ThemePackTuningType, tunin
       reason: `no measured SimData schema for ${tuningType} class "${tuningClass}"`
     }
   }
-  const blocking = alwaysFilledColumn(schema)
+  const blocking = unfillableColumn(schema)
   if (blocking !== undefined) {
     return {
       status: 'unencodable',
@@ -177,7 +169,7 @@ export function listThemePackSupportedSchemas(): ThemePackSchemaSupport[] {
       typeRule: info.simData,
       simDataGroup: info.simDataGroup,
       classes: measured.map((schema) => {
-        const blocking = alwaysFilledColumn(schema)
+        const blocking = unfillableColumn(schema)
         const base = { tuningClass: schema.name, rule: themePackSimDataRule(tuningType, schema.name), schemaHash: schema.hash }
         return blocking === undefined
           ? { ...base, encodable: true }

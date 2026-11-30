@@ -178,10 +178,11 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
       need(rowPos!, rowSize * rowCount, `table ${t} rows`)
     }
     const entry: RawTable = { name, schema, dataType: dataType as DataTypeCode, rowSize, rowPos: rowPos ?? 0, rowCount }
+    // The CHAR8 string pool may sit at any index: live Mood resources put it before a trailing raw INT32 table. It is
+    // kept out of `raw`, so document table indices skip it.
     if (dataType === DataType.CHAR8) {
       if (charTable !== null) fail('more than one CHAR8 table')
       if (name !== null) fail('the CHAR8 table must be unnamed')
-      if (t !== numTables - 1) fail('the CHAR8 table must be the last table')
       charTable = entry
     } else {
       raw.push(entry)
