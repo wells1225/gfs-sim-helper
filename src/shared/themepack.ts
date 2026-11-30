@@ -167,8 +167,8 @@ export const THEMEPACK_CLASS_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
  * The inclusive range each width's IDs must fall in. Every live base-game gameplay ID is <= 0x83BFD (spikes §2.2),
  * so each range sits wholly above EA's IDs:
  * - 64: bit 63 set (fnv64(seed) | 2^63), as Studio 3D and Mod Maker do today.
- * - 32: bit 31 set (fnv32(seed) | 0x80000000), as Mod Maker does for traits today.
- * - 31: bit 31 clear and bit 30 set ((fnv32(seed) & 0x3FFFFFFF) | 0x40000000). Contract decision (plan §4.3).
+ * - 32: bit 31 set ((fnv32(seed) | 0x80000000) >>> 0), as Mod Maker does for traits today.
+ * - 31: bit 31 clear and bit 30 set (((fnv32(seed) & 0x3FFFFFFF) | 0x40000000) >>> 0). Contract decision (plan §4.3).
  */
 export const THEMEPACK_ID_RANGES: Readonly<Record<ThemePackIdWidth, { min: bigint; max: bigint }>> = {
   64: { min: 0x8000000000000000n, max: 0xffffffffffffffffn },
