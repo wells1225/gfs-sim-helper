@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FixOutcome, ThemePackPlanOutcome, ThemePackPreview, ThemePackView } from '../../shared/model.ts'
 import { THEMEPACK_READY } from '../../shared/model.ts'
@@ -7,6 +8,7 @@ import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { THEMEPACK_IDEA_CHARS_AT_MOST } from '../../main/themepack/planner/classify.ts'
 import { ApiProvider } from '../api.tsx'
 import { App } from '../App.tsx'
+import { Toaster } from '../components/ui/sonner.tsx'
 import { NavProvider, useNav } from '../nav.tsx'
 import { SessionProvider } from '../session.tsx'
 import { fakeApi, sampleMakerBudget, type FakeApiAnswers } from '../testing/fake-api.ts'
@@ -81,6 +83,21 @@ function renderScreen(answers: FakeApiAnswers = {}) {
 }
 
 const callsTo = (api: ReturnType<typeof fakeApi>, channel: string) => api.calls.filter((c) => c.channel === channel)
+
+/** One api across mounts, with a toaster that stays when the screen goes, as the app has. */
+function mountable(api: ReturnType<typeof fakeApi>) {
+  return (child: ReactNode) => (
+    <ApiProvider value={api}>
+      <SessionProvider>
+        <NavProvider initial={{ screen: 'theme-packs' }}>
+          {child}
+          <RouteSpy />
+          <Toaster />
+        </NavProvider>
+      </SessionProvider>
+    </ApiProvider>
+  )
+}
 
 describe('ThemePackScreen', () => {
   it('starts with the idea box, examples, the budget and an empty list, in plain words', async () => {
@@ -260,6 +277,104 @@ describe('ThemePackScreen', () => {
     finishInstall({ status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } })
     finishPlan({ status: 'cancelled', spentCents: 0 })
     expect(await screen.findByText('Planning stopped')).toBeInTheDocument()
+  })
+
+  it('keeps a plan running when she leaves, and shows its progress and Cancel when she comes back', async () => {
+    const user = userEvent.setup()
+    let finish!: (outcome: ThemePackPlanOutcome) => void
+    const api = fakeApi({
+      'themepack:status': { ready: true, hasKey: true, budget: sampleMakerBudget() },
+      'themepack:list': [],
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finish = resolve)),
+      'themepack:cancel': { status: 'cancelled' }
+    })
+    const tree = mountable(api)
+    const { rerender } = render(tree(<ThemePackScreen />))
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    expect(await screen.findByText(/Planning your pack/)).toBeInTheDocument()
+
+    rerender(tree(<p>Somewhere else</p>))
+    expect(screen.queryByText(/Planning your pack/)).toBeNull()
+    rerender(tree(<ThemePackScreen />))
+
+    expect(await screen.findByText(/Planning your pack/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue('A garden pack')
+    expect(screen.queryByRole('button', { name: 'Plan my pack' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(callsTo(api, 'themepack:cancel')).toEqual([{ channel: 'themepack:cancel', req: { packId: PACK_ID } }])
+    expect(callsTo(api, 'themepack:plan')).toHaveLength(1)
+
+    await act(async () => finish({ status: 'cancelled', spentCents: 5 }))
+    expect(await screen.findByText('Planning stopped')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+  })
+
+  it('tells her with a toast when a plan ends while she is away, and shows it when she comes back', async () => {
+    const user = userEvent.setup()
+    let finish!: (outcome: ThemePackPlanOutcome) => void
+    let listed: ThemePackView[] = []
+    const api = fakeApi({
+      'themepack:status': { ready: true, hasKey: true, budget: sampleMakerBudget() },
+      'themepack:list': () => listed,
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finish = resolve))
+    })
+    const tree = mountable(api)
+    const { rerender } = render(tree(<ThemePackScreen />))
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    rerender(tree(<p>Somewhere else</p>))
+
+    const ready = pack()
+    listed = [ready]
+    await act(async () => finish({ status: 'ready', pack: ready, spentCents: 12, leftOut: 0 }))
+    expect(await screen.findByText('Your theme pack is ready: Reading Nook')).toBeInTheDocument()
+    expect(screen.getByText('Open Theme Packs to add it to your game.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
+
+    const listsBefore = callsTo(api, 'themepack:list').length
+    rerender(tree(<ThemePackScreen />))
+    expect(await screen.findByText('Reading Nook is ready')).toBeInTheDocument()
+    expect(await screen.findByTestId(`themepack-${PACK_ID}`)).toBeInTheDocument()
+    expect(callsTo(api, 'themepack:list').length).toBeGreaterThan(listsBefore)
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue('')
+
+    // Shown once: opening the screen again later starts fresh.
+    rerender(tree(<p>Somewhere else</p>))
+    rerender(tree(<ThemePackScreen />))
+    expect(await screen.findByTestId(`themepack-${PACK_ID}`)).toBeInTheDocument()
+    expect(screen.queryByText('Reading Nook is ready')).toBeNull()
+  })
+
+  it('keeps her idea for Tyler when a plan she left runs out of budget', async () => {
+    const user = userEvent.setup()
+    let finish!: (outcome: ThemePackPlanOutcome) => void
+    const api = fakeApi({
+      'themepack:status': { ready: true, hasKey: true, budget: sampleMakerBudget() },
+      'themepack:list': [],
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finish = resolve))
+    })
+    const tree = mountable(api)
+    const { rerender } = render(tree(<ThemePackScreen />))
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    rerender(tree(<p>Somewhere else</p>))
+    await act(async () => finish({ status: 'ask-tyler', message: "This month's mod-making budget is used up.", spentCents: 0 }))
+    expect(await screen.findByText('Your theme pack did not finish')).toBeInTheDocument()
+
+    rerender(tree(<ThemePackScreen />))
+    expect(await screen.findByText("This month's mod-making budget is used up.")).toBeInTheDocument()
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue('A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Send idea to Tyler' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"ask-tyler"')
+    expect(screen.getByTestId('route')).toHaveTextContent('A garden pack')
   })
 
   it('tells her plainly when pack making is not set up', async () => {

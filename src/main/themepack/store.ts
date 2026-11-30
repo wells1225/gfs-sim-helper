@@ -1,7 +1,8 @@
 // Theme Packs she has built, and the packed files of each built version, in app data under stateDir (plan §3, TP-5):
 // `themepacks.json` holds every pack's manifest and install record, `themepack-artifacts/<packId>/v<version>/` holds
-// the one .package and at most one .ts4script of each version. Every write goes through the gate as 'state'. A packs
-// file that cannot be trusted is never written over: the store answers damaged and every change refuses.
+// the one .package and at most one .ts4script of each version, and `themepack-artifacts/<packId>/draft/plan.json` holds
+// the paid plan of a pack whose objects are not made yet. Every write goes through the gate as 'state'. A packs file
+// that cannot be trusted is never written over: the store answers damaged and every change refuses.
 import { createHash } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -20,6 +21,7 @@ import { isSafeId } from '../safety/where.ts'
 import { isPrintableAsciiText, objectStringKeyNames } from './objects/seeds.ts'
 import { THEMEPACK_TUNING_XML_CAP } from './tuning/compile.ts'
 import { isThemePackTuningName, isThemePackTuningType } from './tuning/ids.ts'
+import { THEMEPACK_TEMPLATE_INFO, type ThemePackObjectSpec } from './planner/types.ts'
 
 // ── The pack manifest (plan §3)
 
@@ -196,6 +198,12 @@ export interface ThemePackInstalled {
   entryId: string
 }
 
+/** The saved draft plan's file, as the store recorded it when it wrote it. */
+export interface ThemePackDraftRecord {
+  bytes: number
+  sha256: string
+}
+
 export interface StoredThemePack {
   manifest: ThemePackManifest
   createdAt: string
@@ -205,7 +213,26 @@ export interface StoredThemePack {
   /** Every built version's files, keyed '1' to String(version). */
   versionFiles: Record<string, ThemePackFileSpec[]>
   installed: ThemePackInstalled | null
+  /** The paid plan kept for a pack whose objects are not made yet; null when there is none. Missing in older files. */
+  draft: ThemePackDraftRecord | null
 }
+
+/**
+ * Everything a paid plan produced that the manifest does not hold: the tuning XML, what Studio 3D needs to make each
+ * object, and the optional script. Kept so a pack with objects is built later without paying Claude again.
+ */
+export interface ThemePackDraftPayload {
+  format: 1
+  packId: string
+  tunings: { id: string; xml: string }[]
+  objectSpecs: ThemePackObjectSpec[]
+  script?: { path: string; file: string; source: string }
+  spentCents: number
+}
+
+export type ThemePackDraftRead =
+  | { ok: true; manifest: ThemePackManifest; draft: ThemePackDraftPayload }
+  | { ok: false; why: 'missing' | 'tampered' | 'damaged' }
 
 export type ThemePackStoreRead = { ok: true; packs: StoredThemePack[] } | { ok: false; damaged: true }
 
@@ -246,6 +273,13 @@ export interface ThemePackStore {
    * The manifest's packId must be the pack's; a pack that is not there yet is created.
    */
   saveBuild(manifest: ThemePackManifest, artifacts: readonly ThemePackArtifact[]): Promise<ThemePackStoreChange>
+  /**
+   * Saves the paid plan of a pack that was never built: the draft file first, read back, then the manifest and the
+   * file's size and SHA-256 in the record, as one task. A pack that is already built refuses.
+   */
+  saveDraft(manifest: ThemePackManifest, draft: ThemePackDraftPayload): Promise<ThemePackStoreChange>
+  /** The saved draft plan with its manifest, only when the file is exactly the one recorded and still fits it. */
+  readDraft(packId: string): Promise<ThemePackDraftRead>
   /** Removes the record and every built file. Callers check first that nothing of it is in her game. */
   remove(packId: string): Promise<boolean>
 }
@@ -259,6 +293,14 @@ const VERSIONS_AT_MOST = 64
 const VERSION_KEY = /^[1-9][0-9]{0,5}$/
 const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,100}\.(?:ts4script|package)$/
 const SHA256 = /^[0-9a-f]{64}$/
+const DRAFT_DIR = 'draft'
+const DRAFT_FILE = 'plan.json'
+const DRAFT_BYTES_AT_MOST = 8 * 1024 * 1024
+const DRAFT_XML_CHARS_AT_MOST = 1024 * 1024
+const DRAFT_SCRIPT_CHARS_AT_MOST = 256 * 1024
+const DRAFT_SCRIPT_PATH_CHARS_AT_MOST = 128
+const DRAFT_SPEC_TEXT_CHARS_AT_MOST = 4000
+const DRAFT_CENTS_AT_MOST = 1_000_000
 
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const isVersion = (value: unknown): value is number => isCount(value) && value >= 1 && value <= 999_999
@@ -311,9 +353,19 @@ function readInstalled(value: unknown, versionFiles: Record<string, ThemePackFil
   return { simsFolder, folder, version, files: specs, entryId }
 }
 
+function readDraftRecord(value: unknown): ThemePackDraftRecord | null | undefined {
+  // Packs saved before drafts were kept have no draft field at all.
+  if (value === undefined || value === null) return null
+  if (!isPlainObject(value) || !hasOnly(value, ['bytes', 'sha256'])) return undefined
+  const { bytes, sha256 } = value
+  if (!isCount(bytes) || bytes < 1 || bytes > DRAFT_BYTES_AT_MOST) return undefined
+  if (typeof sha256 !== 'string' || !SHA256.test(sha256)) return undefined
+  return { bytes, sha256 }
+}
+
 /** The fields one by one, then every rule that ties them together: a record that breaks one is damaged. */
 function readStored(value: unknown): StoredThemePack | null {
-  if (!isPlainObject(value) || !hasOnly(value, ['manifest', 'createdAt', 'updatedAt', 'version', 'versionFiles', 'installed'])) return null
+  if (!isPlainObject(value) || !hasOnly(value, ['manifest', 'createdAt', 'updatedAt', 'version', 'versionFiles', 'installed', 'draft'])) return null
   const checked = checkThemePackManifest(value['manifest'])
   if (!checked.ok) return null
   const { createdAt, updatedAt, version } = value
@@ -338,7 +390,77 @@ function readStored(value: unknown): StoredThemePack | null {
   }
   const installed = readInstalled(value['installed'], versionFiles)
   if (installed === undefined) return null
-  return { manifest: checked.manifest, createdAt, updatedAt, version, versionFiles, installed }
+  const draft = readDraftRecord(value['draft'])
+  if (draft === undefined) return null
+  return { manifest: checked.manifest, createdAt, updatedAt, version, versionFiles, installed, draft }
+}
+
+const isBoundedText = (value: unknown, most: number): value is string => typeof value === 'string' && value.length <= most
+
+function readObjectSpec(value: unknown, object: ThemePackManifest['objects'][number]): ThemePackObjectSpec | null {
+  const keys = ['id', 'template', 'category', 'isLamp', 'swatches', 'tuningId', 'title', 'description', 'price', 'prompt']
+  if (!isPlainObject(value) || !hasOnly(value, keys)) return null
+  const { id, template, category, isLamp, swatches, tuningId, title, description, price, prompt } = value
+  if (id !== object.id || template !== object.template || category !== object.category || isLamp !== object.isLamp) return null
+  if (swatches !== object.swatches || tuningId !== object.tuningId) return null
+  // The template is one the planner offers, and its category and lamp flag are the ones that template has.
+  const info = Object.hasOwn(THEMEPACK_TEMPLATE_INFO, template) ? THEMEPACK_TEMPLATE_INFO[template as keyof typeof THEMEPACK_TEMPLATE_INFO] : undefined
+  if (info === undefined || info.category !== category || info.isLamp !== isLamp) return null
+  if (!isBoundedText(title, DRAFT_SPEC_TEXT_CHARS_AT_MOST) || !isBoundedText(description, DRAFT_SPEC_TEXT_CHARS_AT_MOST)) return null
+  if (!isBoundedText(prompt, DRAFT_SPEC_TEXT_CHARS_AT_MOST)) return null
+  if (!isCount(price)) return null
+  return {
+    id: object.id,
+    template: template as ThemePackObjectSpec['template'],
+    category: object.category,
+    isLamp: object.isLamp,
+    swatches: object.swatches,
+    ...(object.tuningId !== undefined ? { tuningId: object.tuningId } : {}),
+    title,
+    description,
+    price,
+    prompt
+  }
+}
+
+/**
+ * One check for a draft plan, when it is saved and when it is read back: its own fields, then that it fits the
+ * manifest it was saved with (one XML per tuning, one spec per object, in order, and the script the manifest names).
+ */
+function checkDraft(value: unknown, manifest: ThemePackManifest): ThemePackDraftPayload | null {
+  if (!isPlainObject(value) || !hasOnly(value, ['format', 'packId', 'tunings', 'objectSpecs', 'script', 'spentCents'])) return null
+  if (value['format'] !== 1 || value['packId'] !== manifest.packId) return null
+  const spentCents = value['spentCents']
+  if (!isCount(spentCents) || spentCents > DRAFT_CENTS_AT_MOST) return null
+  const rawTunings = value['tunings']
+  const rawSpecs = value['objectSpecs']
+  if (!Array.isArray(rawTunings) || rawTunings.length !== manifest.tunings.length) return null
+  if (!Array.isArray(rawSpecs) || rawSpecs.length !== manifest.objects.length) return null
+  const tunings: ThemePackDraftPayload['tunings'] = []
+  for (const [i, raw] of (rawTunings as unknown[]).entries()) {
+    if (!isPlainObject(raw) || !hasOnly(raw, ['id', 'xml'])) return null
+    const { id, xml } = raw
+    if (id !== manifest.tunings[i]!.id || !isBoundedText(xml, DRAFT_XML_CHARS_AT_MOST) || xml === '') return null
+    tunings.push({ id, xml })
+  }
+  const objectSpecs: ThemePackObjectSpec[] = []
+  for (const [i, raw] of (rawSpecs as unknown[]).entries()) {
+    const spec = readObjectSpec(raw, manifest.objects[i]!)
+    if (spec === null) return null
+    objectSpecs.push(spec)
+  }
+  const rawScript = value['script']
+  if ((rawScript === undefined) !== (manifest.script === undefined)) return null
+  let script: ThemePackDraftPayload['script']
+  if (rawScript !== undefined) {
+    if (!isPlainObject(rawScript) || !hasOnly(rawScript, ['path', 'file', 'source'])) return null
+    const { path, file, source } = rawScript
+    if (file !== manifest.script!.file) return null
+    if (!isBoundedText(path, DRAFT_SCRIPT_PATH_CHARS_AT_MOST) || path === '' || CONTROL.test(path)) return null
+    if (!isBoundedText(source, DRAFT_SCRIPT_CHARS_AT_MOST)) return null
+    script = { path, file, source }
+  }
+  return { format: 1, packId: manifest.packId, tunings, objectSpecs, ...(script !== undefined ? { script } : {}), spentCents }
 }
 
 function parsePacks(text: string): StoredThemePack[] | null {
@@ -424,6 +546,10 @@ function lockFor(locks: Map<string, object>, key: string): object {
  */
 export function themePackLock(stateDir: string, packId: string): object {
   return lockFor(packLocks, `${lineKey(stateDir)}\0${packId}`)
+}
+
+function draftDir(stateDir: string, packId: string): string {
+  return join(stateDir, ARTIFACTS_DIR, packId, DRAFT_DIR)
 }
 
 function artifactDir(stateDir: string, packId: string, version: number): string {
@@ -557,6 +683,26 @@ export function createThemePackStore(deps: ThemePackStoreDeps): ThemePackStore {
     return { ok: true, files }
   }
 
+  /** The draft file of one pack, exactly the size and SHA-256 recorded, and still a plan that fits its manifest. */
+  async function readDraftFile(packId: string, record: ThemePackDraftRecord, manifest: ThemePackManifest): Promise<ThemePackDraftRead> {
+    let bytes: Uint8Array | null
+    try {
+      bytes = await readExactAnchored(stateDir, [ARTIFACTS_DIR, packId, DRAFT_DIR, DRAFT_FILE], DRAFT_BYTES_AT_MOST)
+    } catch (err) {
+      return { ok: false, why: (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? 'missing' : 'damaged' }
+    }
+    // A link, a second name, another kind of entry or an oversized file is not the file that was saved.
+    if (bytes === null || bytes.byteLength !== record.bytes || sha256Hex(bytes) !== record.sha256) return { ok: false, why: 'tampered' }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    } catch {
+      return { ok: false, why: 'damaged' }
+    }
+    const draft = checkDraft(parsed, manifest)
+    return draft === null ? { ok: false, why: 'damaged' } : { ok: true, manifest: structuredClone(manifest), draft }
+  }
+
   return {
     list: () => line(load),
 
@@ -603,9 +749,61 @@ export function createThemePackStore(deps: ThemePackStoreDeps): ThemePackStore {
             updatedAt: now,
             version,
             versionFiles,
-            installed: installed !== null && versionFiles[String(installed.version)] !== undefined ? installed : null
+            installed: installed !== null && versionFiles[String(installed.version)] !== undefined ? installed : null,
+            // A built pack is never planned or built from its draft again; the draft file goes when the pack does.
+            draft: null
           }
         })
+      }),
+
+    saveDraft: (manifest, draft) =>
+      line(async (): Promise<ThemePackStoreChange> => {
+        const checked = checkThemePackManifest(manifest)
+        if (!checked.ok || checked.manifest.objects.length === 0) return { ok: false, why: 'invalid' }
+        const payload = checkDraft(draft, checked.manifest)
+        if (payload === null) return { ok: false, why: 'invalid' }
+        const { packId } = checked.manifest
+        const bytes = new TextEncoder().encode(`${JSON.stringify(payload)}\n`)
+        if (bytes.byteLength > DRAFT_BYTES_AT_MOST) return { ok: false, why: 'invalid' }
+        const record: ThemePackDraftRecord = { bytes: bytes.byteLength, sha256: sha256Hex(bytes) }
+        const read = await load()
+        if (!read.ok) return { ok: false, why: 'damaged' }
+        const current = read.packs.find((one) => one.manifest.packId === packId) ?? null
+        // A made pack is never planned over, so its draft is never replaced.
+        if (current !== null && current.version > 0) return { ok: false, why: 'rejected' }
+        const dir = draftDir(stateDir, packId)
+        try {
+          const result = await deps.gate.run({
+            reason: 'state',
+            folderPath: null,
+            ops: [
+              { op: 'mkdir', path: dir },
+              { op: 'write', path: join(dir, DRAFT_FILE), data: bytes, mode: 'replace' }
+            ]
+          })
+          if (result.status !== 'done') return { ok: false, why: 'write-failed' }
+        } catch {
+          return { ok: false, why: 'write-failed' }
+        }
+        // What was written is read back before anyone records it.
+        const back = await readDraftFile(packId, record, checked.manifest)
+        if (!back.ok) return { ok: false, why: 'write-failed' }
+        const now = (deps.clock?.now() ?? new Date()).toISOString()
+        return await changeLocked(packId, (stored) =>
+          stored !== null && stored.version > 0
+            ? null
+            : { manifest: checked.manifest, createdAt: stored?.createdAt ?? now, updatedAt: now, version: 0, versionFiles: {}, installed: null, draft: record }
+        )
+      }),
+
+    readDraft: (packId) =>
+      line(async (): Promise<ThemePackDraftRead> => {
+        if (typeof packId !== 'string' || !THEMEPACK_ID_PATTERN.test(packId)) return { ok: false, why: 'missing' }
+        const read = await load()
+        if (!read.ok) return { ok: false, why: 'damaged' }
+        const stored = read.packs.find((one) => one.manifest.packId === packId)
+        if (stored === undefined || stored.draft === null) return { ok: false, why: 'missing' }
+        return await readDraftFile(packId, stored.draft, stored.manifest)
       }),
 
     remove: (packId) =>
@@ -615,9 +813,9 @@ export function createThemePackStore(deps: ThemePackStoreDeps): ThemePackStore {
         if (!read.ok) return false
         const gone = read.packs.find((one) => one.manifest.packId === packId)
         if (gone === undefined) return true
-        // The record goes first: built files left behind by a failed remove are never read again.
+        // The record goes first: built files and a draft left behind by a failed remove are never read again.
         if (!(await save(read.packs.filter((one) => one !== gone)))) return false
-        if (gone.version > 0) {
+        if (gone.version > 0 || gone.draft !== null) {
           try {
             await deps.gate.run({ reason: 'state', folderPath: null, ops: [{ op: 'remove', path: join(stateDir, ARTIFACTS_DIR, packId) }] })
           } catch {

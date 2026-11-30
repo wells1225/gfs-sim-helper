@@ -11,8 +11,10 @@ import { appPaths } from '../app-paths.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext, MakerMessage, MakerReply, MakerUsage } from '../ports.ts'
 import { createContext } from '../services.ts'
-import { themePackHandlers, type ThemePackChannel } from './handlers.ts'
-import { buildOutlineSystemPrompt, buildTuningSystemPrompt } from './planner/prompts.ts'
+import type { ThemePackObjectSource } from './build.ts'
+import { completeDraftBuild, themePackHandlers, type ThemePackChannel } from './handlers.ts'
+import { chairInput, lampInput } from './objects/test-fixtures.ts'
+import { buildOutlineSystemPrompt, buildTuningSystemPrompt, scriptSlugOf } from './planner/prompts.ts'
 import { OBJECTS, TUNINGS, TUNING_XML, outlineJson } from './planner/test-fixtures.ts'
 import { createThemePackStore } from './store.ts'
 
@@ -110,6 +112,40 @@ async function filesUnder(dir: string): Promise<string[]> {
   }
   await walk(dir)
   return out.sort()
+}
+
+/** A model that plans a pack with an armchair and a lamp, a trait and a moodlet, and a script when asked for one. */
+function withObjects(script: { packId: string | null } | null = null): Answer {
+  return (kind, name) => {
+    if (kind === 'outline') {
+      return text(outlineJson({ objects: OBJECTS, tunings: GAMEPLAY_ONLY, ...(script ? { needsScript: true, scriptSummary: 'Light the lanterns at dusk.' } : {}) }))
+    }
+    if (kind === 'tuning') return text(TUNING_XML[name!]!)
+    if (script?.packId) {
+      const slug = scriptSlugOf(script.packId)
+      return text(
+        JSON.stringify({
+          title: 'Cozy Cabin script',
+          summary: 'Makes the cabin cozy.',
+          kind: 'script',
+          slug,
+          pythonFiles: [{ path: `sims_helper_${slug}/__init__.py`, source: 'GREETING = "cozy"\n' }],
+          tuningFiles: [],
+          stblStrings: []
+        })
+      )
+    }
+    return { status: 'failed', why: 'error' }
+  }
+}
+
+/** What Studio 3D would hand over for the planned armchair and lamp: real measured donors, boxes inside them. */
+function madeObjects(): ThemePackObjectSource[] {
+  const made = (id: string, input: ReturnType<typeof lampInput>): ThemePackObjectSource => {
+    const spec = OBJECTS.find((o) => o.id === id)!
+    return { id, title: spec.title, description: spec.description, price: spec.price, lods: input.lods, swatches: input.swatches, donor: input.donor }
+  }
+  return [made('plaid-chair', chairInput()), made('lantern-lamp', lampInput())]
 }
 
 /** Previews and plans one idea; the preview must be eligible. */
@@ -231,11 +267,7 @@ describe('themePackHandlers', () => {
 
   it('saves a pack with objects as a plan that cannot go into her game yet', async () => {
     const w = await makeWorld()
-    const h = w.handlers((kind, name) => {
-      if (kind === 'outline') return text(outlineJson({ objects: OBJECTS, tunings: GAMEPLAY_ONLY }))
-      if (kind === 'tuning') return text(TUNING_XML[name!]!)
-      return { status: 'failed', why: 'error' }
-    })
+    const h = w.handlers(withObjects())
     const { outcome } = await previewAndPlan(h)
     if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
     expect(outcome.pack).toMatchObject({ status: 'draft', objectCount: 2, tuningCount: 2 })
@@ -244,12 +276,21 @@ describe('themePackHandlers', () => {
       { kind: 'object', template: 'lamp', isLamp: true }
     ])
     const packId = outcome.pack.packId
+    // Every paid part of the plan is kept, so making the objects later never pays Claude again.
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    const draft = await store.readDraft(packId)
+    if (!draft.ok) throw new Error(JSON.stringify(draft))
+    expect(draft.draft).toMatchObject({ format: 1, packId, spentCents: outcome.spentCents })
+    expect(draft.draft.tunings.map((t) => [t.id, t.xml])).toEqual(GAMEPLAY_ONLY.map((t) => [t.id, TUNING_XML[t.name]]))
+    expect(draft.draft.objectSpecs.map((o) => [o.id, o.template, o.title, o.price, o.prompt])).toEqual(
+      OBJECTS.map((o) => [o.id, o.template, o.title, o.price, o.prompt])
+    )
+    expect(draft.draft.script).toBeUndefined()
     expect((await h['themepack:list']()).map((p) => p.status)).toEqual(['draft'])
     expect(await h['themepack:install']({ packId })).toEqual(NOTHING_TO_DO)
     expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
 
     // An object's own tuning counts as that object, never as a gameplay tweak: the count matches the items she sees.
-    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
     const seeded = await store.update(packId, (current) =>
       current === null
         ? null
@@ -270,6 +311,65 @@ describe('themePackHandlers', () => {
     // A draft can be planned again under the same pack; a built pack cannot.
     const again = await h['themepack:preview']({ idea: IDEA, packId })
     expect(again).toMatchObject({ packId, eligibility: { kind: 'ok' } })
+  })
+
+  it('builds a saved draft once its objects are made, from the paid plan alone, into a pack that goes into her game', async () => {
+    const w = await makeWorld()
+    const script = { packId: null as string | null }
+    const h = w.handlers(withObjects(script))
+    const preview = await h['themepack:preview']({ idea: IDEA })
+    script.packId = preview.packId
+    const outcome = await h['themepack:plan']({ previewId: preview.id })
+    if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
+    const packId = outcome.pack.packId
+    expect(outcome.pack).toMatchObject({ status: 'draft', objectCount: 2, tuningCount: 2, hasScript: true })
+    const paidCalls = w.calls.length
+    expect(paidCalls).toBe(4) // the outline, one call per tuning, and the script
+
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    const draft = await store.readDraft(packId)
+    if (!draft.ok) throw new Error(JSON.stringify(draft))
+    expect(draft.draft.script).toEqual({ path: `sims_helper_${scriptSlugOf(packId)}/__init__.py`, file: draft.manifest.script!.file, source: 'GREETING = "cozy"\n' })
+
+    // Objects that do not fit the plan build nothing and keep the draft.
+    expect(await completeDraftBuild(store, packId, madeObjects().slice(0, 1))).toEqual({ ok: false, why: 'not-built' })
+    expect((await store.readDraft(packId)).ok).toBe(true)
+
+    const built = await completeDraftBuild(store, packId, madeObjects())
+    if (!built.ok) throw new Error(JSON.stringify(built))
+    expect(built.stored).toMatchObject({ version: 1, draft: null, manifest: draft.manifest })
+    expect(built.stored.versionFiles['1']!.map((f) => f.name).sort()).toEqual([`${packId}.package`, draft.manifest.script!.file].sort())
+    expect(w.calls).toHaveLength(paidCalls)
+    expect(await completeDraftBuild(store, packId, madeObjects())).toEqual({ ok: false, why: 'already-made' })
+
+    const [listed] = await h['themepack:list']()
+    expect(listed).toMatchObject({ packId, status: 'ready', objectCount: 2, hasScript: true })
+    const installed = await h['themepack:install']({ packId })
+    if (installed.status !== 'done') throw new Error(JSON.stringify(installed))
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual(
+      [`Sims Helper - Cozy Cabin/${packId}.package`, `Sims Helper - Cozy Cabin/${draft.manifest.script!.file}`].sort()
+    )
+    expect(w.calls).toHaveLength(paidCalls)
+  })
+
+  it('refuses to build a draft whose saved plan is missing or was changed', async () => {
+    const w = await makeWorld()
+    const h = w.handlers(withObjects())
+    const { outcome } = await previewAndPlan(h)
+    if (outcome.status !== 'draft') throw new Error(JSON.stringify(outcome))
+    const packId = outcome.pack.packId
+    const store = createThemePackStore({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })
+    const path = join(w.stateDir, 'themepack-artifacts', packId, 'draft', 'plan.json')
+    await writeFile(path, '{}')
+    expect(await completeDraftBuild(store, packId, madeObjects())).toEqual({ ok: false, why: 'tampered' })
+    await rm(path)
+    expect(await completeDraftBuild(store, packId, madeObjects())).toEqual({ ok: false, why: 'missing' })
+    expect(await completeDraftBuild(store, 'tp-20261130-120000-none', madeObjects())).toEqual({ ok: false, why: 'missing' })
+    expect((await h['themepack:list']()).map((p) => p.status)).toEqual(['draft'])
+
+    // Deleting the draft pack takes its saved plan with it.
+    expect(await h['themepack:delete']({ packId })).toEqual(NOTHING_TO_DO)
+    expect(await filesUnder(join(w.stateDir, 'themepack-artifacts'))).toEqual([])
   })
 
   it('never plans again over a pack that is already made', async () => {
