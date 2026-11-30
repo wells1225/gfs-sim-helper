@@ -20,6 +20,8 @@ export interface DescribeSandbox {
   state(): Promise<SandboxState>
   run(request: BlenderPipelineRequest): Promise<BlenderPipelineResult>
   cancel(): boolean
+  /** The one job manager, shared with Photo to 3D (PR 3D-13) so only one sandboxed job ever runs. */
+  jobManager(): Promise<JobManager>
 }
 
 async function isPlainFile(path: string): Promise<boolean> {
@@ -74,6 +76,8 @@ export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
       return runBlenderPipeline(request, { jobs: await jobManager(), blenderToolDir: pinned.toolDir, blenderExe: pinned.exe })
     },
 
-    cancel: () => jobs?.cancel() ?? false
+    cancel: () => jobs?.cancel() ?? false,
+
+    jobManager
   }
 }

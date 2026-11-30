@@ -18,14 +18,19 @@ async function validateWithRelay(raw: string, expectedId: string): Promise<{ ok:
 import type { Host, NvidiaGpuProbe } from '../locate/host.ts'
 import { resetModFolderRoot } from '../requests/mod-folder.ts'
 import { createContext } from '../services.ts'
-import { studio3dHandlers } from './handlers.ts'
+import type { Studio3dAddonResult, Studio3dAddonStatus, Studio3dComponentStatus } from '../../shared/model.ts'
+import { reportAddonOutcome, studio3dHandlers } from './handlers.ts'
 import {
+  ADDON_OUTCOME_COMPONENT_IDS,
+  ADDON_OUTCOME_COMPONENT_STATES,
+  addonOutcomeFrom,
   MAX_PC_REPORT_WIRE_BYTES,
   PC_REPORT_FILE,
   hardwareFingerprint,
   newPcReportId,
   runPcCheck,
   serializePcReport,
+  type PcAddonOutcome,
   type PcProbeDeps
 } from './pc-check.ts'
 
@@ -111,6 +116,7 @@ async function makeTempEnv(opts: {
     paths,
     ctx,
     handlers,
+    probeDeps,
     setGpu(next: NvidiaGpuProbe | null) {
       currentGpu = next
     },
@@ -347,5 +353,234 @@ describe('studio3d pc-check and handlers', () => {
     const wire = serializePcReport(id, evaluation)
     expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(MAX_PC_REPORT_WIRE_BYTES)
     expect((await validateWithRelay(wire, id)).ok).toBe(true)
+  })
+})
+
+
+type RelayOutcome = { ok: boolean; reason?: string; report?: { addonOutcome?: PcAddonOutcome } }
+async function validateOutcomeWithRelay(raw: string, expectedId: string): Promise<RelayOutcome> {
+  return (await validateWithRelay(raw, expectedId)) as unknown as RelayOutcome
+}
+
+function addonStatus(components: Studio3dComponentStatus[]): Studio3dAddonStatus {
+  return {
+    ready: true,
+    tier: 'mid-local',
+    components,
+    totalDownloadBytes: 0,
+    freeDiskBytes: null,
+    enoughDisk: true,
+    interrupted: false,
+    busy: false
+  }
+}
+
+function component(id: Studio3dComponentStatus['id'], state: Studio3dComponentStatus['state']): Studio3dComponentStatus {
+  return {
+    id,
+    name: 'C:\\Users\\Lila\\name',
+    version: '1',
+    installedVersion: null,
+    state,
+    downloadBytes: 1,
+    detail: 'C:\\Users\\Lila\\AppData\\detail'
+  }
+}
+
+const AT = new Date('2026-11-28T19:30:00.000Z')
+
+describe('studio3d install outcome in the PC report', () => {
+  it('maps each install answer to enum codes, copies no detail or name, and never claims a smoke test ran', () => {
+    const comps = [component('blender', 'installed'), component('trellis-cpp', 'failed')]
+    const cases: Array<[Studio3dAddonResult, string, string]> = [
+      [{ status: 'done', addon: addonStatus(comps) }, 'installed', 'none'],
+      [{ status: 'cancelled', addon: addonStatus(comps) }, 'cancelled', 'none'],
+      [{ status: 'nothing-running', addon: addonStatus(comps) }, 'failed', 'nothing-running'],
+      [{ status: 'refused', why: 'offline', message: 'C:\\Users\\Lila', addon: addonStatus(comps) }, 'failed', 'offline']
+    ]
+    for (const [result, expectedResult, expectedReason] of cases) {
+      const outcome = addonOutcomeFrom('install-all', result, AT)
+      expect(outcome).toEqual({
+        at: AT.toISOString(),
+        by: 'install-all',
+        result: expectedResult,
+        reason: expectedReason,
+        smokeTest: 'not-run',
+        components: [
+          { id: 'blender', state: 'installed' },
+          { id: 'trellis-cpp', state: 'failed' }
+        ]
+      })
+      expect(JSON.stringify(outcome)).not.toContain('Lila')
+    }
+    const many = Array.from({ length: 14 }, () => component('blender', 'installed'))
+    expect(addonOutcomeFrom('update', { status: 'done', addon: addonStatus(many) }, AT)?.components).toHaveLength(10)
+    expect(addonOutcomeFrom('bogus' as never, { status: 'done', addon: addonStatus([]) }, AT)).toBeNull()
+    // A second click while one install runs is not an install that ended, so nothing is sent.
+    expect(addonOutcomeFrom('install-all', { status: 'refused', why: 'busy', message: 'busy', addon: addonStatus(comps) }, AT)).toBeNull()
+  })
+
+  it('every component id and state the app knows passes relay/pc-report.mjs', async () => {
+    const env = await makeTempEnv({})
+    const evaluation = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, env.probeDeps)
+    const id = newPcReportId(AT)
+    const plain = JSON.parse(serializePcReport(id, evaluation)) as Record<string, unknown>
+    for (const state of ADDON_OUTCOME_COMPONENT_STATES) {
+      const outcome = addonOutcomeFrom(
+        'continue',
+        { status: 'done', addon: addonStatus(ADDON_OUTCOME_COMPONENT_IDS.map((cid) => component(cid, state))) },
+        AT
+      )!
+      expect(outcome.components).toHaveLength(ADDON_OUTCOME_COMPONENT_IDS.length)
+      // Checked against the relay's 4 KB file cap, so the app's 1 KB trim cannot hide an id the relay would refuse.
+      const checked = await validateOutcomeWithRelay(JSON.stringify({ ...plain, addonOutcome: outcome }), id)
+      expect(checked.ok, `${state}: ${checked.reason}`).toBe(true)
+      expect(checked.report?.addonOutcome?.components).toEqual(outcome.components)
+    }
+  })
+
+  it('keeps every component of a real high-local install in a real-sized report', async () => {
+    const env = await makeTempEnv({
+      gpu: { name: 'NVIDIA GeForce RTX 5060 Ti', vramMB: 16303, driverVersion: '576.80', computeCap: '12.0' }
+    })
+    const evaluation = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, {
+      totalmem: () => 32 * 1024 ** 3,
+      cpuModel: () => 'AMD Ryzen 7 7800X3D 8-Core Processor',
+      freeDiskGB: async () => 22
+    })
+    expect(evaluation.recommendation.warnings.length).toBeGreaterThan(0)
+    const tierComponents = (['blender', 'blender-skills', 'autoremesher', 'trellis-cpp', 'trellis2-q8'] as const).map((cid) =>
+      component(cid, 'needs-update')
+    )
+    const outcome = addonOutcomeFrom(
+      'update',
+      { status: 'refused', why: 'check-failed', message: 'x', addon: addonStatus(tierComponents) },
+      AT
+    )!
+    const id = newPcReportId(AT)
+    const wire = serializePcReport(id, evaluation, undefined, outcome)
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(MAX_PC_REPORT_WIRE_BYTES)
+    const checked = await validateOutcomeWithRelay(wire, id)
+    expect(checked.ok, checked.reason).toBe(true)
+    expect(checked.report?.addonOutcome).toEqual(outcome)
+  })
+
+  it('keeps the outcome codes through every trim of a maximal report, still under 1 KB and valid for the relay', async () => {
+    const env = await makeTempEnv({
+      gpu: { name: 'N'.repeat(120), vramMB: 8151, driverVersion: '576.57', computeCap: '12.0' }
+    })
+    const base = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, {
+      totalmem: () => 12_345 * 1024 ** 3,
+      cpuModel: () => 'C'.repeat(120),
+      freeDiskGB: async () => 99_999.9
+    })
+    const evaluation = {
+      ...base,
+      recommendation: {
+        ...base.recommendation,
+        modelLabel: 'L'.repeat(80),
+        components: Array.from({ length: 8 }, (_, i) => `${i}`.repeat(120)),
+        reason: 'R'.repeat(240),
+        warnings: Array.from({ length: 10 }, (_, i) => `${i}`.repeat(200))
+      }
+    }
+    const longest = ADDON_OUTCOME_COMPONENT_IDS.map((id) => component(id, 'not-installed'))
+    const outcome = addonOutcomeFrom(
+      'install-all',
+      { status: 'refused', why: 'download-failed', message: 'x', addon: addonStatus(longest) },
+      AT
+    )!
+    expect(outcome.components).toHaveLength(10)
+
+    const id = newPcReportId(AT)
+    const wire = serializePcReport(id, evaluation, undefined, outcome)
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(MAX_PC_REPORT_WIRE_BYTES)
+    const checked = await validateOutcomeWithRelay(wire, id)
+    expect(checked.ok, checked.reason).toBe(true)
+    expect(checked.report?.addonOutcome).toMatchObject({
+      by: 'install-all',
+      result: 'failed',
+      reason: 'download-failed',
+      smokeTest: 'not-run'
+    })
+    // Only the component list may shrink, from the end, and only once the pick prose is cut.
+    const kept = checked.report?.addonOutcome?.components ?? []
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept).toEqual(outcome.components.slice(0, kept.length))
+
+    // A real-sized report keeps a short outcome whole, and the old three-argument call has no outcome at all.
+    const small = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, env.probeDeps)
+    const short = { ...outcome, components: outcome.components.slice(0, 2) }
+    expect(JSON.parse(serializePcReport(id, small, undefined, short)).addonOutcome).toEqual(short)
+    expect(JSON.parse(serializePcReport(id, small)).addonOutcome).toBeUndefined()
+  })
+
+  it('writes one report with the outcome after a PC check, skips the same outcome again, and keeps pc-check.json working', async () => {
+    const env = await makeTempEnv({ connectModFolder: true })
+    const reportsDir = join(env.modFolder, 'pc-reports')
+    const first = await env.handlers['studio3d:pc-check']()
+    expect(await readdir(reportsDir)).toHaveLength(1)
+    // pc-check.json as written before PR 3D-13: no outcome key yet, and it still reads back.
+    const stateFile = join(env.paths.stateDir, 'pc-check.json')
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).not.toHaveProperty('reportedAddonOutcome')
+
+    const installed = addonOutcomeFrom('install-all', { status: 'done', addon: addonStatus([component('blender', 'installed')]) }, AT)!
+    env.setTime('2026-11-28T19:31:00.000Z')
+    await reportAddonOutcome(env.ctx, installed, env.probeDeps)
+    const afterOutcome = await readdir(reportsDir)
+    expect(afterOutcome).toHaveLength(2)
+
+    const reports = await Promise.all(
+      afterOutcome.map(async (name) => ({ name, text: await readFile(join(reportsDir, name), 'utf8') }))
+    )
+    const withOutcome = reports.filter((r) => r.text.includes('addonOutcome'))
+    expect(withOutcome).toHaveLength(1)
+    const outcomeReport = withOutcome[0]!
+    expect(outcomeReport.text).not.toContain('Lila')
+    const checked = await validateOutcomeWithRelay(outcomeReport.text, outcomeReport.name.slice(0, -'.json'.length))
+    expect(checked.ok, checked.reason).toBe(true)
+    expect(checked.report?.addonOutcome).toEqual(installed)
+
+    // The state keeps her check result and gains only the outcome key.
+    const state = JSON.parse(await readFile(stateFile, 'utf8'))
+    expect(state.result).toEqual(first)
+    expect(typeof state.reportedAddonOutcome).toBe('string')
+    expect((await env.handlers['studio3d:pc-status']()).lastCheck).toEqual(first)
+
+    // The same outcome on the same hardware sends nothing, even after another PC check rewrote the state.
+    env.setTime('2026-11-28T19:32:00.000Z')
+    await env.handlers['studio3d:pc-check']()
+    await reportAddonOutcome(env.ctx, { ...installed, at: '2026-11-28T19:32:00.000Z' }, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(2)
+
+    // A different result is sent.
+    const failed = { ...installed, result: 'failed' as const, reason: 'offline' as const }
+    env.setTime('2026-11-28T19:33:00.000Z')
+    await reportAddonOutcome(env.ctx, failed, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(3)
+
+    // New hardware with the same outcome is sent too.
+    env.setGpu({ name: 'NVIDIA GeForce RTX 5060', vramMB: 8151, driverVersion: '576.80', computeCap: '12.0' })
+    env.setTime('2026-11-28T19:34:00.000Z')
+    await reportAddonOutcome(env.ctx, failed, env.probeDeps)
+    expect(await readdir(reportsDir)).toHaveLength(4)
+  })
+
+  it('never throws, and writes nothing to an unconnected Drive folder', async () => {
+    const env = await makeTempEnv({ connectModFolder: false })
+    await env.handlers['studio3d:pc-check']()
+    const outcome = addonOutcomeFrom('install-all', { status: 'done', addon: addonStatus([]) }, AT)!
+    await expect(reportAddonOutcome(env.ctx, outcome, env.probeDeps)).resolves.toBeUndefined()
+    expect(await readdir(env.modFolder)).toEqual([])
+
+    const broken = { ...env.ctx, gate: { run: async () => { throw new Error('refused') } } } as unknown as typeof env.ctx
+    await writeFile(join(env.paths.stateDir, 'mod-folder.json'), JSON.stringify({ path: env.modFolder }))
+    await expect(reportAddonOutcome(broken, outcome, env.probeDeps)).resolves.toBeUndefined()
+    // An outcome with an unknown code is not sent at all, so it can never be recorded as sent.
+    await writeFile(join(env.paths.stateDir, 'mod-folder.json'), JSON.stringify({ path: env.modFolder }))
+    await reportAddonOutcome(env.ctx, { ...outcome, reason: 'C:\\Users\\Lila' as never }, env.probeDeps)
+    expect(await readdir(env.modFolder)).toEqual([])
+    const throwingClock = { ...env.ctx, clock: { now: () => { throw new Error('clock') } } } as unknown as typeof env.ctx
+    await expect(reportAddonOutcome(throwingClock, outcome, env.probeDeps)).resolves.toBeUndefined()
   })
 })

@@ -3,6 +3,11 @@ import { statfs } from 'node:fs/promises'
 import { cpus, totalmem } from 'node:os'
 import { dirname } from 'node:path'
 import type {
+  Studio3dAddonInstallBy,
+  Studio3dAddonRefusal,
+  Studio3dAddonResult,
+  Studio3dComponentId,
+  Studio3dComponentState,
   Studio3dHardware,
   Studio3dModelId,
   Studio3dPcCheckResult,
@@ -17,12 +22,141 @@ export const PC_REPORT_FILE = /^pc-\d{8}-\d{6}-[a-z0-9]{4}\.json$/
 export const MAX_PC_REPORT_WIRE_BYTES = 1024
 
 const CONTROL_ANY = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+const HAS_CONTROL = new RegExp(CONTROL_ANY.source)
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
 export interface PcProbeDeps {
   totalmem(): number
   cpuModel(): string | null
   freeDiskGB(targetDir: string): Promise<number | null>
+}
+
+export type PcAddonOutcomeResult = 'installed' | 'failed' | 'cancelled'
+export type PcAddonOutcomeReason = 'none' | Studio3dAddonRefusal | 'nothing-running'
+export type PcAddonSmokeTest = 'passed' | 'failed' | 'not-run'
+
+/** How her last 3D add-on install ended. Enum codes only: never a path, a name or a component's detail text. */
+export interface PcAddonOutcome {
+  at: string // ISO time the install answered
+  by: Studio3dAddonInstallBy
+  result: PcAddonOutcomeResult
+  reason: PcAddonOutcomeReason
+  smokeTest: PcAddonSmokeTest
+  components: { id: Studio3dComponentId; state: Studio3dComponentState }[] // at most MAX_ADDON_OUTCOME_COMPONENTS
+}
+
+export const MAX_ADDON_OUTCOME_COMPONENTS = 10
+
+// Records (not arrays) so the compiler fails here when model.ts gains a value; relay/pc-report.mjs keeps the same lists.
+const COMPONENT_IDS: Record<Studio3dComponentId, true> = {
+  blender: true,
+  'blender-skills': true,
+  autoremesher: true,
+  python: true,
+  'trellis-cpp': true,
+  'trellis2-q8': true,
+  'trellis2-q4': true,
+  triposr: true,
+  'mv-adapter': true,
+  'cc0-library': true
+}
+const COMPONENT_STATES: Record<Studio3dComponentState, true> = {
+  'not-installed': true,
+  downloading: true,
+  unpacking: true,
+  checking: true,
+  installed: true,
+  'needs-update': true,
+  interrupted: true,
+  failed: true
+}
+const REFUSALS: Record<Studio3dAddonRefusal, true> = {
+  'not-ready': true,
+  busy: true,
+  'low-disk': true,
+  'game-running': true,
+  offline: true,
+  'download-failed': true,
+  'check-failed': true,
+  gate: true
+}
+const INSTALL_BY: Record<Studio3dAddonInstallBy, true> = { 'install-all': true, continue: true, update: true }
+const OUTCOME_RESULTS: Record<PcAddonOutcomeResult, true> = { installed: true, failed: true, cancelled: true }
+const SMOKE_TESTS: Record<PcAddonSmokeTest, true> = { passed: true, failed: true, 'not-run': true }
+
+export const ADDON_OUTCOME_COMPONENT_IDS: readonly Studio3dComponentId[] = Object.keys(COMPONENT_IDS) as Studio3dComponentId[]
+export const ADDON_OUTCOME_COMPONENT_STATES: readonly Studio3dComponentState[] = Object.keys(COMPONENT_STATES) as Studio3dComponentState[]
+
+function has<K extends string>(table: Record<K, true>, value: unknown): value is K {
+  return typeof value === 'string' && Object.hasOwn(table, value)
+}
+
+function isReason(value: unknown): value is PcAddonOutcomeReason {
+  return value === 'none' || value === 'nothing-running' || has(REFUSALS, value)
+}
+
+function isoTime(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 40 || HAS_CONTROL.test(value)) return null
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString()
+}
+
+/** Copies only known enum codes out of an outcome, or null when a required one is not known. */
+export function cleanAddonOutcome(outcome: unknown): PcAddonOutcome | null {
+  if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) return null
+  const o = outcome as Record<string, unknown>
+  const at = isoTime(o.at)
+  if (at === null || !has(INSTALL_BY, o.by) || !has(OUTCOME_RESULTS, o.result) || !isReason(o.reason)) return null
+  if (!has(SMOKE_TESTS, o.smokeTest) || !Array.isArray(o.components)) return null
+  const components: PcAddonOutcome['components'] = []
+  for (const item of o.components) {
+    if (components.length >= MAX_ADDON_OUTCOME_COMPONENTS) break
+    if (!item || typeof item !== 'object') continue
+    const { id, state } = item as Record<string, unknown>
+    if (has(COMPONENT_IDS, id) && has(COMPONENT_STATES, state)) components.push({ id, state })
+  }
+  return { at, by: o.by, result: o.result, reason: o.reason, smokeTest: o.smokeTest, components }
+}
+
+/**
+ * The install outcome for the PC report, from what studio3d:addon-install answered. The installer runs no smoke
+ * test after an install yet, so smokeTest is always 'not-run' (never an invented pass). Returns null when `by` is
+ * not a known install action.
+ */
+export function addonOutcomeFrom(
+  by: Studio3dAddonInstallBy,
+  result: Studio3dAddonResult,
+  at: Date | string
+): PcAddonOutcome | null {
+  let outcome: PcAddonOutcomeResult
+  let reason: PcAddonOutcomeReason
+  switch (result.status) {
+    case 'done':
+      outcome = 'installed'
+      reason = 'none'
+      break
+    case 'cancelled':
+      outcome = 'cancelled'
+      reason = 'none'
+      break
+    case 'nothing-running':
+      outcome = 'failed'
+      reason = 'nothing-running'
+      break
+    case 'refused':
+      if (result.why === 'busy') return null // her second click while one runs; that install reports when it ends
+      outcome = 'failed'
+      reason = result.why
+      break
+  }
+  return cleanAddonOutcome({
+    at: at instanceof Date ? at.toISOString() : at,
+    by,
+    result: outcome,
+    reason,
+    smokeTest: 'not-run',
+    components: (result.addon?.components ?? []).map((c) => ({ id: c.id, state: c.state }))
+  })
 }
 
 export interface PcReportPayload {
@@ -40,6 +174,7 @@ export interface PcReportPayload {
     reason: string
     warnings: string[]
   }
+  addonOutcome?: PcAddonOutcome
 }
 
 export interface PcCheckEvaluation {
@@ -223,11 +358,26 @@ export function newPcReportId(now: Date): string {
  * Builds and serializes a sanitized technical PC report JSON guaranteed to be under 1 KB
  * with zero usernames, file paths, or personal data.
  */
+function fits(text: string): boolean {
+  return Buffer.byteLength(text, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES
+}
+
+function compactJson(payload: PcReportPayload): string {
+  return `${JSON.stringify(payload)}\n`
+}
+
+/**
+ * Builds and serializes a sanitized technical PC report JSON guaranteed to be under 1 KB
+ * with zero usernames, file paths, or personal data. An add-on install outcome, when given, survives every trim:
+ * only its component list shrinks, and only after the pick prose has been cut.
+ */
 export function serializePcReport(
   id: string,
   evaluation: PcCheckEvaluation,
-  redact?: (text: string) => string
+  redact?: (text: string) => string,
+  addonOutcome?: PcAddonOutcome | null
 ): string {
+  const outcome = addonOutcome ? cleanAddonOutcome(addonOutcome) : null
   const payload: PcReportPayload = {
     format: 1,
     id,
@@ -263,46 +413,37 @@ export function serializePcReport(
         .slice(0, 10)
         .map((w) => sanitizeShortText(w, 200, redact))
         .filter((w) => w.length > 0)
-    }
+    },
+    ...(outcome ? { addonOutcome: outcome } : {})
   }
 
   const pretty = `${JSON.stringify(payload, null, 2)}\n`
-  if (Buffer.byteLength(pretty, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
-    return pretty
-  }
+  if (fits(pretty)) return pretty
 
-  let compact = `${JSON.stringify(payload)}\n`
-  if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
-    return compact
-  }
+  let compact = compactJson(payload)
+  if (fits(compact)) return compact
 
   // Last-resort trim of warnings, reason, and extra component entries while keeping the report valid for relay/pc-report.mjs (<= 1 KB).
   const trimmedWarnings = [...payload.pick.warnings]
   while (trimmedWarnings.length > 0) {
     trimmedWarnings.pop()
-    compact = `${JSON.stringify({ ...payload, pick: { ...payload.pick, warnings: trimmedWarnings } })}\n`
-    if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
-      return compact
-    }
+    compact = compactJson({ ...payload, pick: { ...payload.pick, warnings: trimmedWarnings } })
+    if (fits(compact)) return compact
   }
 
   let trimmed: PcReportPayload = {
     ...payload,
     pick: { ...payload.pick, reason: payload.pick.reason.slice(0, 120).trimEnd() || payload.pick.tier, warnings: [] }
   }
-  compact = `${JSON.stringify(trimmed)}\n`
-  if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
-    return compact
-  }
+  compact = compactJson(trimmed)
+  if (fits(compact)) return compact
 
   const trimmedComponents = [...trimmed.pick.components]
   while (trimmedComponents.length > 1) {
     trimmedComponents.pop()
     trimmed = { ...trimmed, pick: { ...trimmed.pick, components: [...trimmedComponents] } }
-    compact = `${JSON.stringify(trimmed)}\n`
-    if (Buffer.byteLength(compact, 'utf8') <= MAX_PC_REPORT_WIRE_BYTES) {
-      return compact
-    }
+    compact = compactJson(trimmed)
+    if (fits(compact)) return compact
   }
 
   trimmed = {
@@ -320,5 +461,42 @@ export function serializePcReport(
       reason: trimmed.pick.reason.slice(0, 80).trimEnd() || trimmed.pick.tier
     }
   }
-  return `${JSON.stringify(trimmed)}\n`
+  compact = compactJson(trimmed)
+  if (fits(compact)) return compact
+
+  // An install-outcome report repeats a pick Tyler already got with the PC check, so its prose goes before any
+  // component state does. Only then does the outcome give up its component list, one entry at a time; its codes
+  // always stay.
+  const keptOutcome = trimmed.addonOutcome
+  if (keptOutcome) {
+    trimmed = { ...trimmed, pick: { ...trimmed.pick, components: [trimmed.pick.modelId], reason: trimmed.pick.tier } }
+    compact = compactJson(trimmed)
+    if (fits(compact)) return compact
+    const outcomeComponents = [...keptOutcome.components]
+    while (outcomeComponents.length > 0) {
+      outcomeComponents.pop()
+      trimmed = { ...trimmed, addonOutcome: { ...keptOutcome, components: [...outcomeComponents] } }
+      compact = compactJson(trimmed)
+      if (fits(compact)) return compact
+    }
+  }
+
+  // Cannot be reached with today's field caps; kept so the 1 KB promise holds even if a cap grows.
+  trimmed = {
+    ...trimmed,
+    hardware: {
+      ...trimmed.hardware,
+      nvidia: trimmed.hardware.nvidia
+        ? { ...trimmed.hardware.nvidia, name: trimmed.hardware.nvidia.name.slice(0, 24).trimEnd() || 'NVIDIA GPU' }
+        : null,
+      cpuModel: trimmed.hardware.cpuModel ? trimmed.hardware.cpuModel.slice(0, 24).trimEnd() || null : null
+    },
+    pick: {
+      ...trimmed.pick,
+      modelLabel: trimmed.pick.modelLabel.slice(0, 24).trimEnd() || trimmed.pick.modelId,
+      components: [trimmed.pick.components[0]?.slice(0, 24).trimEnd() || trimmed.pick.modelId],
+      reason: trimmed.pick.tier
+    }
+  }
+  return compactJson(trimmed)
 }

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
+import { ModularBuilder } from './builder/ModularBuilder.tsx'
 import { Creations } from './creations/Creations.tsx'
 import { DescribeMode } from './describe/DescribeMode.tsx'
 import { PhotoMode } from './photo/PhotoMode.tsx'
 import { PictureMode } from './picture/PictureMode.tsx'
 import { AddonSetup } from './setup/AddonSetup.tsx'
 
-/** The 3D Creator: Picture mode works with no download; the add-on card sets up the other ways to make things. */
+/** The 3D Creator: Picture mode and the builder work with no download; the add-on card sets up the other ways to make things. */
 export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const api = useApi()
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
@@ -42,6 +43,12 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
           void refresh()
         }}
       />
+      <ModularBuilder
+        onCreated={(project) => {
+          setOpenId(project.id)
+          void refresh()
+        }}
+      />
       <DescribeMode
         initialPrompt={initialPrompt}
         onCreated={(projectId) => {
@@ -54,7 +61,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         <h2 id="studio3d-more" className="text-xl font-semibold">
           More ways to make things
         </h2>
-        <p className="text-sm text-muted-foreground">Making things from your words or a photo needs a one-time download. Pictures don’t.</p>
+        <p className="text-sm text-muted-foreground">Making things from your words or a photo needs a one-time download. Pictures and the builder don’t.</p>
         <PhotoMode
           onCreated={(project) => {
             setOpenId(project.id)

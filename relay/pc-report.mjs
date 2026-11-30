@@ -28,6 +28,81 @@ export const ALLOWED_MODELS = new Set([
   'procedural-blender',
 ])
 
+// The 3D add-on install outcome. These lists match src/shared/model.ts (Studio3dComponentId, Studio3dComponentState,
+// Studio3dAddonRefusal, Studio3dAddonInstallBy); src/main/studio3d/pc-check.test.ts round-trips every value.
+const MAX_OUTCOME_COMPONENTS = 10
+export const ALLOWED_ADDON_COMPONENTS = new Set([
+  'blender',
+  'blender-skills',
+  'autoremesher',
+  'python',
+  'trellis-cpp',
+  'trellis2-q8',
+  'trellis2-q4',
+  'triposr',
+  'mv-adapter',
+  'cc0-library',
+])
+export const ALLOWED_ADDON_STATES = new Set([
+  'not-installed',
+  'downloading',
+  'unpacking',
+  'checking',
+  'installed',
+  'needs-update',
+  'interrupted',
+  'failed',
+])
+const ALLOWED_INSTALL_BY = new Set(['install-all', 'continue', 'update'])
+const ALLOWED_OUTCOME_RESULTS = new Set(['installed', 'failed', 'cancelled'])
+const ALLOWED_OUTCOME_REASONS = new Set([
+  'none',
+  'nothing-running',
+  'not-ready',
+  'busy',
+  'low-disk',
+  'game-running',
+  'offline',
+  'download-failed',
+  'check-failed',
+  'gate',
+])
+const ALLOWED_SMOKE_TESTS = new Set(['passed', 'failed', 'not-run'])
+
+function isTime(value) {
+  return typeof value === 'string' && value.length <= MAX_AT_CHARS && !hasControl(value) && !Number.isNaN(Date.parse(value))
+}
+
+function isKnown(set, value) {
+  return typeof value === 'string' && set.has(value)
+}
+
+/** Returns { ok: true, outcome } or { ok: false, reason } without quoting the file. */
+function validateAddonOutcome(o) {
+  if (!isPlainObject(o)) return { ok: false, reason: 'addonOutcome is not an object' }
+  if (!isTime(o.at)) return { ok: false, reason: 'addonOutcome.at is missing or not a time' }
+  if (!isKnown(ALLOWED_INSTALL_BY, o.by)) return { ok: false, reason: 'addonOutcome.by is not an allowed action' }
+  if (!isKnown(ALLOWED_OUTCOME_RESULTS, o.result)) return { ok: false, reason: 'addonOutcome.result is not an allowed result' }
+  if (!isKnown(ALLOWED_OUTCOME_REASONS, o.reason)) return { ok: false, reason: 'addonOutcome.reason is not an allowed reason' }
+  if (!isKnown(ALLOWED_SMOKE_TESTS, o.smokeTest)) {
+    return { ok: false, reason: 'addonOutcome.smokeTest is not an allowed value' }
+  }
+  if (!Array.isArray(o.components) || o.components.length > MAX_OUTCOME_COMPONENTS) {
+    return { ok: false, reason: 'addonOutcome.components is not a short list' }
+  }
+  const components = []
+  for (const c of o.components) {
+    if (!isPlainObject(c) || !isKnown(ALLOWED_ADDON_COMPONENTS, c.id) || !isKnown(ALLOWED_ADDON_STATES, c.state)) {
+      return { ok: false, reason: 'addonOutcome.components has a bad entry' }
+    }
+    components.push({ id: c.id, state: c.state })
+  }
+  return {
+    ok: true,
+    outcome: { at: o.at, by: o.by, result: o.result, reason: o.reason, smokeTest: o.smokeTest, components },
+  }
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -164,6 +239,13 @@ export function validatePcReport(raw, expectedId) {
     warnings.push(w.trim())
   }
 
+  let addonOutcome = null
+  if (data.addonOutcome !== undefined) {
+    const checked = validateAddonOutcome(data.addonOutcome)
+    if (!checked.ok) return checked
+    addonOutcome = checked.outcome
+  }
+
   return {
     ok: true,
     report: {
@@ -186,6 +268,8 @@ export function validatePcReport(raw, expectedId) {
         reason: pick.reason.trim(),
         warnings,
       },
+      // Left out entirely for a report without one, so older reports come back exactly as before.
+      ...(addonOutcome ? { addonOutcome } : {}),
     },
   }
 }
@@ -204,8 +288,44 @@ export function buildPcReportSubject(report) {
   const gpuPart = report.hardware.nvidia
     ? `${safeHeaderPart(report.hardware.nvidia.name, 60)} (${report.hardware.nvidia.vramGB} GB)`
     : 'No NVIDIA GPU'
-  const raw = `[Sims Helper] PC check: ${gpuPart} / ${report.hardware.systemRamGB} GB RAM -> ${report.pick.tier} (${safeHeaderPart(report.pick.modelLabel, 50)})`
+  const outcome = report.addonOutcome
+  const lead = outcome
+    ? `[Sims Helper] 3D add-on install: ${RESULT_WORDS[outcome.result]}, smoke test ${SMOKE_WORDS[outcome.smokeTest]} /`
+    : '[Sims Helper] PC check:'
+  const raw = `${lead} ${gpuPart} / ${report.hardware.systemRamGB} GB RAM -> ${report.pick.tier} (${safeHeaderPart(report.pick.modelLabel, 50)})`
   return safeHeaderPart(raw, MAX_SUBJECT_CHARS)
+}
+
+const RESULT_WORDS = { installed: 'Installed', failed: 'Failed', cancelled: 'Stopped' }
+const REASON_WORDS = {
+  none: 'no problem',
+  'nothing-running': 'there was nothing to install',
+  'not-ready': 'the 3D tools were not ready (no finished PC check)',
+  busy: 'another install, removal or 3D job was already running',
+  'low-disk': 'not enough free disk space',
+  'game-running': 'The Sims 4 was running',
+  offline: 'the PC was offline',
+  'download-failed': 'a download failed',
+  'check-failed': 'a downloaded file did not match its pinned size or SHA-256',
+  gate: 'the app refused or could not write a file',
+}
+const SMOKE_WORDS = { passed: 'passed', failed: 'failed', 'not-run': 'not run yet' }
+const BY_WORDS = { 'install-all': 'Install all', continue: 'Continue', update: 'Update' }
+
+/** The "3D add-on install" lines of the email, or [] when the report has no outcome. */
+export function addonOutcomeLines(outcome) {
+  if (!outcome) return []
+  const componentLines =
+    outcome.components.length > 0 ? outcome.components.map((c) => `    - ${c.id}: ${c.state}`) : ['    (not listed)']
+  return [
+    '3D add-on install:',
+    `  Result: ${RESULT_WORDS[outcome.result]} (${BY_WORDS[outcome.by]}, ${outcome.at})`,
+    `  Reason: ${outcome.result === 'cancelled' && outcome.reason === 'none' ? 'she pressed Cancel' : REASON_WORDS[outcome.reason]} (${outcome.reason})`,
+    `  Smoke test: ${SMOKE_WORDS[outcome.smokeTest]}`,
+    '  Components:',
+    ...componentLines,
+    '',
+  ]
 }
 
 /** Builds one RFC 5322 email for `msmtp -t`. */
@@ -221,10 +341,15 @@ export function buildPcReportEmail(to, report) {
     : 'N/A'
 
   const componentLines = pick.components.map((c) => `  - ${c}`)
-  const warningLines = pick.warnings.length > 0 ? pick.warnings.map((w) => `  - ${w}`) : ['  none']
+  // An install-outcome report shortens the pick to fit 1 KB, so its empty lists mean "left out", not "none".
+  const shortened = Boolean(report.addonOutcome)
+  const warningLines =
+    pick.warnings.length > 0 ? pick.warnings.map((w) => `  - ${w}`) : [shortened ? '  not included in this report' : '  none']
 
   const body = [
-    'Lila ran the 3D Creator PC Checker in Sims Helper.',
+    report.addonOutcome
+      ? 'Lila ran the 3D add-on install in Sims Helper. The app re-checked her PC for this report.'
+      : 'Lila ran the 3D Creator PC Checker in Sims Helper.',
     '',
     'Hardware:',
     `  GPU: ${gpu ? gpu.name : 'None detected (non-NVIDIA or no nvidia-smi)'}`,
@@ -234,7 +359,7 @@ export function buildPcReportEmail(to, report) {
     `  RAM: ${hardware.systemRamGB} GB`,
     `  Free disk: ${hardware.freeDiskGB !== null ? `${hardware.freeDiskGB} GB` : 'unknown'}`,
     '',
-    'Picked 3D setup:',
+    shortened ? 'Picked 3D setup (shortened to fit; the PC check email has the full pick):' : 'Picked 3D setup:',
     `  Tier: ${pick.tier}`,
     `  Model: ${pick.modelLabel} (${pick.modelId})`,
     `  Estimated download: ~${pick.estimatedDownloadGB} GB`,
@@ -244,6 +369,7 @@ export function buildPcReportEmail(to, report) {
     '  Warnings:',
     ...warningLines,
     '',
+    ...addonOutcomeLines(report.addonOutcome),
     `Report: ${report.id} (checked ${report.at})`,
     `Fingerprint: ${report.fingerprint}`,
     '',

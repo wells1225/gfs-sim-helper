@@ -1,6 +1,8 @@
 import type { Handlers } from '../../../shared/ipc.ts'
 import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus } from '../../../shared/model.ts'
 import type { AppContext } from '../../ports.ts'
+import { reportAddonOutcome } from '../handlers.ts'
+import { addonOutcomeFrom, type PcAddonOutcome } from '../pc-check.ts'
 import { createAddonInstaller, type InstallerDeps } from './installer.ts'
 import { addonPaths } from './state.ts'
 
@@ -33,6 +35,8 @@ function notReady(): Studio3dAddonResult {
 export interface AddonHandlerOptions {
   enabled?: boolean // defaults to STUDIO3D_READY; tests turn it on
   deps?: Partial<InstallerDeps>
+  /** Sends the install outcome in a PC report; defaults to reportAddonOutcome. Tests pass probe deps through here. */
+  reportOutcome?: (outcome: PcAddonOutcome) => Promise<void>
 }
 
 export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOptions = {}): Handlers<Studio3dAddonChannel> {
@@ -64,6 +68,8 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
     ...options.deps
   })
 
+  const report = options.reportOutcome ?? ((outcome: PcAddonOutcome) => reportAddonOutcome(ctx, outcome))
+
   /** Keeps busy() true for the whole install or remove, so an update cannot restart the app part-way. */
   const held = async <T>(work: () => Promise<T>): Promise<T> => {
     const letGo = ctx.holdBusy?.()
@@ -79,7 +85,17 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
       return installer.status()
     },
     async 'studio3d:addon-install'({ by }) {
-      return held(() => installer.install(by))
+      const result = await held(() => installer.install(by))
+      // Tyler's PC report says how the install ended. It is awaited, but it never changes or fails her answer.
+      if (!(result.status === 'refused' && result.why === 'not-ready')) {
+        try {
+          const outcome = addonOutcomeFrom(by, result, ctx.clock.now())
+          if (outcome !== null) await report(outcome)
+        } catch {
+          // The report is best-effort.
+        }
+      }
+      return result
     },
     async 'studio3d:addon-cancel'() {
       return installer.cancel()
