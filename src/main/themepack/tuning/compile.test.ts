@@ -4,6 +4,7 @@ import { compileThemePackTunings, THEMEPACK_TUNING_XML_CAP, type ThemePackTuning
 import { encodeStbl, fnv32, packDbpf, stblInstanceId, type DbpfResourceInput } from '../../maker/pack.ts'
 import { decodePackage } from '../../studio3d/package/decode.ts'
 import { decodeSimData } from '../../simdata/decode.ts'
+import { DataType } from '../../simdata/types.ts'
 import { admitThemePack } from '../admit.ts'
 import {
   THEMEPACK_ID_RANGES,
@@ -64,7 +65,7 @@ const CHAIR_TUNING: ThemePackTuningInput = {
   tuningClass: 'GameObject',
   xml: '<I c="GameObject" i="object" m="objects.game_object" n="cozy_cabin:object_chair"/>'
 }
-const GOLDEN = [TRAIT, BUFF, LOT, SIT]
+const GOLDEN = [TRAIT, BUFF, LOT, SIT, CHAIR_TUNING]
 
 const compile = (tunings: readonly ThemePackTuningInput[], extra: { tuningGroup?: number } = {}) =>
   compileThemePackTunings({ packId: PACK, tunings, ...extra })
@@ -118,7 +119,9 @@ describe('compileThemePackTunings: golden pack', () => {
       'warm-glow:simdata',
       'cabin-lot:tuning',
       'cabin-lot:simdata',
-      'sit-snug:tuning'
+      'sit-snug:tuning',
+      'chair-tuning:tuning',
+      'chair-tuning:simdata'
     ])
     expect(result.skipped).toEqual([{ tuningId: 'sit-snug', gap: 'never', reason: expect.any(String) }])
     expect(result.tuningEntries).toEqual(GOLDEN.map(({ id, tuningType, tuningClass }) => ({ id, tuningType, tuningClass })))
@@ -140,7 +143,7 @@ describe('compileThemePackTunings: golden pack', () => {
     const trait = result.resolvedIds.get('cozy')!
     expect(trait).toMatchObject({ name: 'cozy_cabin:trait_cozy', tuningType: 'trait', nameSeed: `simshelper:pack:${PACK}:cozy:cozy_cabin:trait_cozy` })
     expect(trait.instance >= THEMEPACK_ID_RANGES[32].min && trait.instance <= THEMEPACK_ID_RANGES[32].max).toBe(true)
-    for (const id of ['warm-glow', 'cabin-lot', 'sit-snug']) {
+    for (const id of ['warm-glow', 'cabin-lot', 'sit-snug', 'chair-tuning']) {
       expect(result.resolvedIds.get(id)!.instance >= THEMEPACK_ID_RANGES[64].min).toBe(true)
     }
   })
@@ -152,8 +155,26 @@ describe('compileThemePackTunings: golden pack', () => {
 
   it('packs with the shared STBL, decodes back, and is allowed by admitThemePack', () => {
     const { decoded, input } = packAndDecode(result)
-    expect(decoded.resources).toHaveLength(8)
+    expect(decoded.resources).toHaveLength(10)
     expect(admitThemePack(input)).toEqual({ allowed: true })
+  })
+
+  it('ships the GameObject SimData with its _components TunableTuple child row', () => {
+    const { decoded } = packAndDecode(result)
+    const chair = result.resolvedIds.get('chair-tuning')!
+    const sim = decoded.resources.find((r) => r.entry.type === THEMEPACK_SIMDATA_TYPE && r.entry.instance === chair.instance)!
+    expect(sim.entry.group).toBe(THEMEPACK_TUNING_TYPES.object.simDataGroup)
+    expect(decodeSimData(sim.entry.data)).toEqual({
+      pack: 0,
+      schemas: [
+        { name: 'GameObject', columns: [{ name: '_components', type: DataType.OBJECT }] },
+        { name: 'TunableTuple', columns: [{ name: 'object_relationships', type: DataType.VARIANT }] }
+      ],
+      tables: [
+        { kind: 'object', name: 'cozy_cabin:object_chair', schema: 0, rows: [{ _components: { table: 1, row: 0 } }] },
+        { kind: 'object', name: null, schema: 1, rows: [{ object_relationships: { ref: null, typeHash: 0xc1a03855 } }] }
+      ]
+    })
   })
 
   it('ships XML whose s= is the computed decimal ID, and SimData named for the tuning', () => {
@@ -198,10 +219,16 @@ describe('compileThemePackTunings: golden pack', () => {
 })
 
 describe('compileThemePackTunings: SimData rules', () => {
-  it('fails closed on an object tuning: GameObject SimData needs _components, which cannot be encoded yet', () => {
-    const errors = errorsOf(compile([...GOLDEN, CHAIR_TUNING]))
+  it('fails closed on a mood tuning: Mood SimData needs base_color, which cannot be encoded yet', () => {
+    const mood: ThemePackTuningInput = {
+      id: 'snug-mood',
+      tuningType: 'mood',
+      tuningClass: 'Mood',
+      xml: '<I c="Mood" i="mood" m="statistics.mood" n="cozy_cabin:mood_snug"/>'
+    }
+    const errors = errorsOf(compile([...GOLDEN, mood]))
     expect(errors).toEqual([
-      { code: 'simdata-required', at: 'tunings[4]', simDataGap: 'always-filled-column', detail: expect.stringMatching(/GameObject\._components/) }
+      { code: 'simdata-required', at: 'tunings[5]', simDataGap: 'always-filled-column', detail: expect.stringMatching(/Mood\.base_color/) }
     ])
   })
 
