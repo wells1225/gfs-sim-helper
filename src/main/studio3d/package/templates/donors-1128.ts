@@ -430,8 +430,9 @@ const LIVE_RCOL = {
 
 /**
  * The measured donor laid over the K1 base. `envelope` is the space a creation may fill (kept as the same object, so a
- * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Measured and live
- * checked: Tyler's live boot (Sims 4 1.129.39.1030, 2026-11-29) loaded them with no crash or exception.
+ * template and its fit rules share one space); it defaults to a copy of the donor's own MODL bounds. Not a placeholder
+ * since v0.6.0: Tyler approved shipping after a live Sims 4 1.129.39.1030 boot to the Main Menu with zero crashes or
+ * exceptions (2026-11-29).
  */
 export function shippedDonorProfile(archetype: DonorArchetype, envelope?: BoundingBox3D): DonorProfile {
   const m = MEASURED_DONORS[archetype]

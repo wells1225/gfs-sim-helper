@@ -81,7 +81,7 @@ describe('texture fitting', () => {
 })
 
 describe('donors', () => {
-  it('ships both archetypes as measured, live-checked donors, so both install; a placeholder never does', () => {
+  it('ships both archetypes as measured donors (v0.6.0), so both install; a placeholder never does', () => {
     expect(isInstallable(shippedDonorFor('wall-painting'))).toBe(true)
     expect(isInstallable(shippedDonorFor('rug'))).toBe(true)
     expect(isInstallable({ ...shippedDonorFor('rug'), isPlaceholder: true })).toBe(false)

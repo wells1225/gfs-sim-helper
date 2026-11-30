@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DESCRIBE_ARCHETYPES, DESCRIBE_DONORS } from './templates.ts'
 
 describe('Describe it donors', () => {
-  it('holds the measured base-game object for every kind, from game 1.128.90.1030, measured and live checked', () => {
+  it('holds the measured base-game object for every kind, from game 1.128.90.1030, no longer a placeholder', () => {
     for (const archetype of DESCRIBE_ARCHETYPES) {
       const donor = DESCRIBE_DONORS[archetype]
       expect(donor.gameVersion).toBe('1.128.90.1030')

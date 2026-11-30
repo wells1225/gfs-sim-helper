@@ -65,8 +65,8 @@ export const SWATCH_NAME_CODE_POINTS_AT_MOST = 30
 export const MTST_SWATCH_STATE = 0
 
 /**
- * True since Tyler's live-game check of a creation with two or more colors (plan §3.2 live checklist, "swatches";
- * Sims 4 1.129.39.1030, 2026-11-29). Were it false, a package with more than one color would be refused for her game.
+ * True since v0.6.0: Tyler approved shipping on 2026-11-29 after a live Sims 4 1.129.39.1030 boot to the Main Menu
+ * with zero crashes or exceptions. Were it false, a package with more than one color would be refused for her game.
  */
 export const MULTI_SWATCH_LIVE_CHECKED = true
 

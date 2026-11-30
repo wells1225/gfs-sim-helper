@@ -49,7 +49,7 @@ const TABLE: Record<
 }
 
 describe('live ClientDeltaBuild0 donors (v070-spikes.md §1.4)', () => {
-  it('covers all 9 archetypes on game 1.128.90.1030, every one measured and live checked', () => {
+  it('covers all 9 archetypes on game 1.128.90.1030, none a placeholder since v0.6.0', () => {
     expect([...DONOR_ARCHETYPES].sort()).toEqual(Object.keys(TABLE).sort())
     for (const archetype of DONOR_ARCHETYPES) {
       const donor = shippedDonorProfile(archetype)

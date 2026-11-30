@@ -2,8 +2,8 @@
 // The physical envelope and its checks come from blender/archetypes.ts (one home for sizes); this file adds the
 // anchor constants Claude builds on, the words she reads, and the prompt hints. DESCRIBE_DONORS below holds the
 // base-game object each kind will borrow from, read from the one table of live donors (package/templates/donors-1128.ts,
-// game 1.128.90.1030, ClientDeltaBuild0, numbers only). They stay placeholders until Tyler's live K1 check, so these
-// kinds still cannot go into her game (the same rule as Picture mode); install refuses them with
+// game 1.128.90.1030, ClientDeltaBuild0, numbers only). They are no longer placeholders since v0.6.0, but Describe it
+// has no install path yet, so these kinds still cannot go into her game; install refuses them with
 // DESCRIBE_NOT_INSTALLABLE_YET.
 import type { Studio3dArchetype, Vec3 } from '../../../shared/model.ts'
 import type { DonorProfile } from '../package/index.ts'
@@ -119,7 +119,7 @@ export interface DescribeDonor {
   /** The donor's model bounds, Y-up like archetypes.ts. */
   envelopeModl: { min: Vec3; max: Vec3 }
   cobj: Pick<DonorProfile['cobj'], 'placementFlagsLow' | 'slotTypeSet' | 'slotDecoSize'>
-  /** False: every field the compiler writes is measured, and they loaded in Tyler's live game check. */
+  /** False since v0.6.0 (Tyler approved shipping after a live 1.129.39.1030 Main Menu boot with zero crashes). */
   isPlaceholder: boolean
 }
 

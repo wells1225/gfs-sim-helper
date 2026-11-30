@@ -315,7 +315,7 @@ describe('Colors (PR 3D-9), through the real handlers', () => {
     return await w.handlers['studio3d:create']({ previewId: preview.id })
   }
 
-  it('saves her colors in app data only, previews each one, and installs every color once live checked', async () => {
+  it('saves her colors in app data only, previews each one, and installs every color since v0.6.0', async () => {
     const w = await makeWorld()
     const project = await create(w, 'rug', { title: 'Sunny Rug', png: picture(64, 64, [200, 120, 60]) })
     const saved = await saveColors(w, project.id, [{ name: 'Sage', colorHex: '#A3B18A' }, { name: 'Sky', colorHex: '#9cc3e0' }])

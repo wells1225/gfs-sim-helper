@@ -78,7 +78,7 @@ describe('modular kit', () => {
   it('compiles every kind into a package with its measured donor, and refuses a placeholder donor', () => {
     const texture = modularTexture()
     for (const archetype of MODULAR_ARCHETYPES) {
-      expect(modularDonor(archetype).isPlaceholder).toBe(false) // measured and live checked
+      expect(modularDonor(archetype).isPlaceholder).toBe(false) // measured, approved for v0.6.0
       const input = modularCompileInput({
         projectId: 's3-20261129-120000-abcd',
         title: 'My builder piece',

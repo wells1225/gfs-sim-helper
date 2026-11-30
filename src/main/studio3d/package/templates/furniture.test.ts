@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { compileObjectPackage } from '../compile.ts'
+import { compileSwatchPackage } from '../swatch.ts'
 import { decodePackage, sameKey } from '../decode.ts'
 import { buildGoldenCubeTexture } from '../k1-cube.ts'
 import { COMPILER_CAPS, type MeshLodInput, RESOURCE_TYPES } from '../types.ts'
@@ -192,7 +193,7 @@ describe('furniture templates: the measured 1.128.90.1030 ClientDeltaBuild0 dono
     expect(FURNITURE_TEMPLATES.armchair.fit.keepOutBoxes.map((b) => b.id)).toEqual(['sitting-volume'])
   })
 
-  it('ships measured, live-checked donors and says which fields were not measured', () => {
+  it('ships measured donors, approved for v0.6.0, and says which fields were not measured', () => {
     for (const archetype of FURNITURE_ARCHETYPES) expect(FURNITURE_TEMPLATES[archetype].donor.isPlaceholder).toBe(false)
     expect(NOT_FROM_DONOR.length).toBeGreaterThan(0)
     expect(isFurnitureArchetype('armchair')).toBe(true)
@@ -336,5 +337,32 @@ describe('checkFurnitureFit: seat and top planes, keep-out boxes and slots', () 
     const shortBack = diningChair().map((part, i) => (i === 1 ? makeBox([-0.22, 0.481, -0.22], [0.22, 0.9, -0.16]) : part))
     const drifted = [merge(diningChair(), 0), merge(shortBack, 1), merge(diningChair(), 2)]
     expect(checkFurnitureFit('dining-chair', drifted)).toMatchObject({ ok: false, reason: 'invalid-mesh' })
+  })
+})
+
+describe('the shipped lamp with several colors (v0.6.0)', () => {
+  it('compiles with its measured donor and no opt-ins: one shared LITE at group 0 and the MODL instance, admitted', () => {
+    const lods = allLods(SAMPLES.lamp())
+    const one = furnitureCompileInput({ projectId: 's3-20261129-120000-lamp', title: 'My lamp', archetype: 'lamp', lods, swatches: [SWATCH] })
+    expect(one.donor.isPlaceholder).toBe(false)
+    expect(one.donor.light).toBeDefined()
+    const three = { ...one, swatches: [SWATCH, { ...SWATCH, name: 'teal', colorArgb: 0xff2a9d8f }, { ...SWATCH, name: 'gold', colorArgb: 0xffe9c46a }] }
+
+    const single = compileObjectPackage(one)
+    if (!single.ok) throw new Error(single.reasons.join('; '))
+    const compiled = compileSwatchPackage(three)
+    if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
+    expect(compiled.stats.swatches).toBe(3)
+
+    const decoded = decodePackage(compiled.bytes)
+    expect(decoded.resources.filter((r) => r.decoded.kind === 'error')).toEqual([])
+    const modls = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.MODL)
+    const lites = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.LITE)
+    expect(modls).toHaveLength(1)
+    expect(lites).toHaveLength(1)
+    expect(lites[0]!.entry.group).toBe(0)
+    expect(lites[0]!.entry.instance).toBe(modls[0]!.entry.instance)
+    // Two more colors add one diffuse DST, one OBJD and one COBJ each; geometry, light and names stay shared.
+    expect(compiled.stats.resourceCount).toBe(single.stats.resourceCount + 2 * 3)
   })
 })

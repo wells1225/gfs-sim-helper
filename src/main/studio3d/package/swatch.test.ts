@@ -155,7 +155,7 @@ describe('compileSwatchPackage', () => {
     expect(viaSwatch.sha256).toBe(single.sha256)
   })
 
-  it('compiles more than one color with no opt-in, now that Tyler has checked colors in the live game', () => {
+  it('compiles more than one color with no opt-in, as shipped in v0.6.0', () => {
     expect(MULTI_SWATCH_LIVE_CHECKED).toBe(true)
     const result = compileSwatchPackage(cubeWith(PALETTE.slice(0, 1)))
     expect(result.ok, result.ok ? '' : result.reasons.join('\n')).toBe(true)
@@ -380,7 +380,7 @@ describe('the picker and main agree', () => {
 describe('withSwatches', () => {
   const plan = planSwatches(ORIGINAL, [{ name: 'Sage', colorHex: '#a3b18a' }])!
 
-  it('keeps only the original when not live checked, so the package is what it was before colors', () => {
+  it('keeps only the original when the flag is off, so the package is what it was before colors', () => {
     const input = cubeWith([])
     expect(withSwatches(input, plan, false).swatches).toEqual(input.swatches)
     const before = compileObjectPackage(input)
