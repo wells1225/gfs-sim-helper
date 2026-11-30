@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { encodeStbl, fnv32, fnv64HighBit, packDbpf, stblInstanceId, type DbpfResourceInput } from '../../maker/pack.ts'
 import {
+  THEMEPACK_CAPS,
   THEMEPACK_OBJECT_TYPES as T,
   THEMEPACK_STBL_GROUP,
   THEMEPACK_STBL_TYPE,
@@ -22,7 +23,7 @@ import { admitThemePack } from '../admit.ts'
 import { decodeMatdChunk, decodeMtstChunk, decodePackage, decodeStbl, findRefChunk, type DecodedPackage } from '../../studio3d/package/decode.ts'
 import { MTST_SWATCH_STATE } from '../../studio3d/package/swatch.ts'
 import { compilePackObject, type CompiledPackObject, type PackObjectInput } from './compile.ts'
-import { chairInput, lampInput, PACK_ID } from './test-fixtures.ts'
+import { chairInput, flatImage, lampInput, PACK_ID, swatch } from './test-fixtures.ts'
 
 const keyOf = (k: { type: number; group: number; instance: bigint }): string => `${k.type >>> 0}:${k.group >>> 0}:${k.instance}`
 
@@ -45,9 +46,11 @@ interface GoldenPack {
   input: ThemePackAdmitInput
 }
 
-function buildGoldenPack(options: { drop?: (entry: ThemePackResourceEntry) => boolean } = {}): GoldenPack {
+function buildGoldenPack(
+  options: { drop?: (entry: ThemePackResourceEntry) => boolean; chair?: Partial<PackObjectInput> } = {}
+): GoldenPack {
   const lamp = compiled(lampInput())
-  const chair = compiled(chairInput({ customTuning: { name: TUNING_NAME, id: TUNING_INSTANCE } }))
+  const chair = compiled(chairInput({ customTuning: { name: TUNING_NAME, id: TUNING_INSTANCE }, ...options.chair }))
   const objects = [lamp, chair]
 
   const all: { resource: DbpfResourceInput; entry: ThemePackResourceEntry }[] = objects.flatMap((o) => [...o.resources])
@@ -238,5 +241,22 @@ describe('golden Theme Pack: lamp + chair + object tuning + shared STBL', () => 
     const verdict = admitThemePack({ ...pack.input, donorKeys: [...pack.input.donorKeys!, { type: lampModl.type, group: 0, instance: lampModl.instance }] })
     expect(verdict.allowed).toBe(false)
     if (!verdict.allowed) expect(verdict.denials.every((d) => d.code === 'donor-collision')).toBe(true)
+  })
+})
+
+describe('Theme Pack at the per-object caps', () => {
+  it('admits a chair with 8 colors, each with its own diffuse, normal and specular map (24 DSTs)', () => {
+    const n = THEMEPACK_CAPS.maxSwatchesPerObject
+    const swatches = Array.from({ length: n }, (_, i) =>
+      swatch(`c${i}`, [i * 30, 90, 200 - i * 20, 255], {
+        normal: flatImage([120 + i, 128, 255, 255]),
+        specular: flatImage([10 * i, 10 * i, 10 * i, 255])
+      })
+    )
+    const pack = buildGoldenPack({ chair: { swatches } })
+    const chair = pack.input.objects[1]!
+    expect(chair.textures).toHaveLength(THEMEPACK_CAPS.maxTexturesPerObject)
+    expect(pack.objects[1]!.resources.filter((r) => r.entry.type === T.OBJD)).toHaveLength(n)
+    expect(admitThemePack(pack.input)).toEqual({ allowed: true })
   })
 })

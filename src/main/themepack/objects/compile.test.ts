@@ -211,3 +211,22 @@ describe('invalid input', () => {
     expect(codes).toEqual(expect.arrayContaining(['bad-pack-id', 'bad-object-id', 'category-mismatch', 'bad-price']))
   })
 })
+
+describe('encode errors', () => {
+  it('returns encode-error instead of throwing when an encoder refuses', () => {
+    // A transparent diffuse forced to DST1 passes validation but the DST encoder refuses it.
+    const clear = swatch('clear', [10, 20, 30, 0], { diffuseFormat: 'DST1' })
+    const result = compilePackObject(lampInput({ swatches: [clear] }))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.why).toBe('encode-error')
+      expect(result.issues.map((i) => i.code)).toEqual(['encode-error'])
+    }
+  })
+
+  it('refuses unreadable input without throwing', () => {
+    const result = compilePackObject({ ...lampInput(), swatches: undefined } as unknown as PackObjectInput)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.why).toBe('invalid-input')
+  })
+})

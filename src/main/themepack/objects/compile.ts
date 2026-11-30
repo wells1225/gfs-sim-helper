@@ -196,7 +196,12 @@ function donorKeysOf(donor: DonorProfile): ThemePackKey[] {
 
 /** Compiles one object of a Theme Pack into its resources, stats, catalog strings and donor keys. */
 export function compilePackObject(input: PackObjectInput): PackObjectResult {
-  const issues = validatePackObject(input)
+  let issues: PackObjectIssue[]
+  try {
+    issues = validatePackObject(input)
+  } catch (err) {
+    issues = [{ code: 'encode-error', detail: `the object could not be read: ${err instanceof Error ? err.message : String(err)}` }]
+  }
   if (issues.length > 0) return { ok: false, why: 'invalid-input', issues }
 
   try {
