@@ -33,14 +33,39 @@ async function isPlainFile(path: string): Promise<boolean> {
   }
 }
 
-export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
-  const paths = studio3dPaths(ctx.paths)
-  let jobs: JobManager | null = null
+// One sandbox (and so one job manager) per app context: Describe, Photo to 3D and the add-on's post-install smoke
+// test all share it, so only one sandboxed job ever runs at a time.
+const sandboxes = new WeakMap<AppContext, DescribeSandbox>()
 
-  async function jobManager(): Promise<JobManager> {
-    if (jobs !== null) return jobs
+export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
+  let sandbox = sandboxes.get(ctx)
+  if (sandbox === undefined) {
+    sandbox = makeDescribeSandbox(ctx)
+    sandboxes.set(ctx, sandbox)
+  }
+  return sandbox
+}
+
+function makeDescribeSandbox(ctx: AppContext): DescribeSandbox {
+  const paths = studio3dPaths(ctx.paths)
+  let jobs: Promise<JobManager> | null = null
+  let made: JobManager | null = null // the same manager once loaded, for the synchronous cancel()
+
+  // The promise is kept, not the manager, so two callers on a cold start still get one manager.
+  function jobManager(): Promise<JobManager> {
+    jobs ??= makeJobManager().then(
+      (manager) => (made = manager),
+      (err: unknown) => {
+        jobs = null // a failed load is tried again next time
+        throw err
+      }
+    )
+    return jobs
+  }
+
+  async function makeJobManager(): Promise<JobManager> {
     const { sandboxLauncher } = (await import('../run/launch.ts')) as { sandboxLauncher: SandboxLauncher }
-    jobs = createJobManager({
+    return createJobManager({
       gate: ctx.gate,
       paths: { toolsDir: paths.toolsDir, outboxDir: paths.outboxDir, workDir: paths.workDir },
       newId: () => `d${ctx.newId()}`,
@@ -49,7 +74,6 @@ export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
       launcher: sandboxLauncher,
       admit: (request) => admitStart(request, { gameState: () => ctx.gameState(), fileFacts: readFileFacts, probeVram: () => probeVram(sandboxLauncher) })
     })
-    return jobs
   }
 
   async function blender(): Promise<ReturnType<typeof resolvePinnedBlender>> {
@@ -76,7 +100,7 @@ export function createDescribeSandbox(ctx: AppContext): DescribeSandbox {
       return runBlenderPipeline(request, { jobs: await jobManager(), blenderToolDir: pinned.toolDir, blenderExe: pinned.exe })
     },
 
-    cancel: () => jobs?.cancel() ?? false,
+    cancel: () => made?.cancel() ?? false,
 
     jobManager
   }

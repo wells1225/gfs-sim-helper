@@ -119,14 +119,15 @@ export function cleanAddonOutcome(outcome: unknown): PcAddonOutcome | null {
 }
 
 /**
- * The install outcome for the PC report, from what studio3d:addon-install answered. The installer runs no smoke
- * test after an install yet, so smokeTest is always 'not-run' (never an invented pass). Returns null when `by` is
- * not a known install action.
+ * The install outcome for the PC report, from what studio3d:addon-install answered and what the post-install smoke
+ * test found (addon/smoke-test.ts). Only a finished install carries a smoke test result; any other answer says
+ * 'not-run' whatever was passed, so a pass is never invented. Returns null when `by` or `smokeTest` is not known.
  */
 export function addonOutcomeFrom(
   by: Studio3dAddonInstallBy,
   result: Studio3dAddonResult,
-  at: Date | string
+  at: Date | string,
+  smokeTest: PcAddonSmokeTest = 'not-run'
 ): PcAddonOutcome | null {
   let outcome: PcAddonOutcomeResult
   let reason: PcAddonOutcomeReason
@@ -154,7 +155,7 @@ export function addonOutcomeFrom(
     by,
     result: outcome,
     reason,
-    smokeTest: 'not-run',
+    smokeTest: result.status === 'done' ? smokeTest : 'not-run',
     components: (result.addon?.components ?? []).map((c) => ({ id: c.id, state: c.state }))
   })
 }

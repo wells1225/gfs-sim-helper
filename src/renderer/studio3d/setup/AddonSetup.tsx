@@ -203,7 +203,9 @@ export function AddonSetup() {
   const needsUpdate = items.some((item) => item.state === 'needs-update')
   // totalDownloadBytes counts only the tools that can be downloaded now and are not installed yet.
   const offeredLeft = status.totalDownloadBytes > 0
-  const allReady = anyInstalled && !offeredLeft && !needsUpdate
+  // A tool that installed but has a note under it (it did not start, or needs a newer driver) is not ready.
+  const noted = items.some((item) => item.state === 'installed' && item.detail !== null)
+  const allReady = anyInstalled && !offeredLeft && !needsUpdate && !noted
   const freeAfterRemove = items.reduce(
     (sum, item) => sum + (item.installedVersion !== null ? (INSTALLED_BYTES[item.id] ?? 0) : 0),
     0

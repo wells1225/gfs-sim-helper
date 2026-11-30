@@ -1,10 +1,12 @@
 import type { Handlers } from '../../../shared/ipc.ts'
-import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus } from '../../../shared/model.ts'
+import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus, type Studio3dComponentId } from '../../../shared/model.ts'
 import type { AppContext } from '../../ports.ts'
+import { createDescribeSandbox } from '../engine/sandbox.ts'
 import { reportAddonOutcome } from '../handlers.ts'
 import { addonOutcomeFrom, type PcAddonOutcome } from '../pc-check.ts'
 import { createAddonInstaller, type InstallerDeps } from './installer.ts'
-import { addonPaths } from './state.ts'
+import { runSmokeTest, smokeProbes, type SmokeTestReport } from './smoke-test.ts'
+import { addonPaths, readInstalled } from './state.ts'
 
 export type Studio3dAddonChannel =
   | 'studio3d:addon-status'
@@ -57,14 +59,25 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
     }
   }
 
+  const paths = addonPaths(ctx.paths.dataDir)
+
+  /** The post-install smoke test, through the one shared sandbox and job manager. No sandbox on this PC: not-run. */
+  async function smokeTest(signal: AbortSignal, onProbe?: (componentId: Studio3dComponentId) => void): Promise<SmokeTestReport> {
+    const sandbox = createDescribeSandbox(ctx)
+    if ((await sandbox.state()).kind !== 'ok') return { result: 'not-run', failed: [] }
+    const probes = smokeProbes(paths.toolsDir, await readInstalled(paths))
+    return runSmokeTest(await sandbox.jobManager(), probes, signal, onProbe)
+  }
+
   const installer = createAddonInstaller({
     gate: ctx.gate,
-    paths: addonPaths(ctx.paths.dataDir),
+    paths,
     stateDir: ctx.paths.stateDir,
     now: () => ctx.clock.now(),
     emit: (progress) => ctx.emit(progress),
     nvidiaDriver: async () => (await ctx.host.probeNvidiaGpu?.())?.driverVersion ?? null,
     gpuJobRunning: () => ctx.gpuJobRunning(),
+    smokeTest,
     ...options.deps
   })
 
@@ -85,11 +98,11 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
       return installer.status()
     },
     async 'studio3d:addon-install'({ by }) {
-      const result = await held(() => installer.install(by))
+      const { result, smokeTest: smoke } = await held(() => installer.installAndCheck(by))
       // Tyler's PC report says how the install ended. It is awaited, but it never changes or fails her answer.
       if (!(result.status === 'refused' && result.why === 'not-ready')) {
         try {
-          const outcome = addonOutcomeFrom(by, result, ctx.clock.now())
+          const outcome = addonOutcomeFrom(by, result, ctx.clock.now(), smoke)
           if (outcome !== null) await report(outcome)
         } catch {
           // The report is best-effort.

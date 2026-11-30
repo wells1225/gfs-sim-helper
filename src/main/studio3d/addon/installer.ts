@@ -15,6 +15,7 @@ import type {
 } from '../../../shared/model.ts'
 import type { Gate, OnProgress } from '../../ports.ts'
 import { isDriverAtLeast } from '../model-picker.ts'
+import type { PcAddonSmokeTest } from '../pc-check.ts'
 import { defaultGet, downloadFile, partName, type Get } from './download.ts'
 import {
   diskCushionBytes,
@@ -40,6 +41,7 @@ import {
   type InstallingMarker,
   type InstalledState
 } from './state.ts'
+import { SMOKE_FAILED_DETAIL, type SmokeTestReport } from './smoke-test.ts'
 import { placeFile, unpackZip } from './unpack.ts'
 import type { InstalledFileRecord } from './verify.ts'
 
@@ -54,7 +56,17 @@ export interface InstallerDeps {
   nvidiaDriver?(): Promise<string | null> // null: no NVIDIA card, or it could not be read
   gpuJobRunning?(): boolean
   manifest?: AddonManifest // tests hand in their own; the app uses the compiled-in one
+  /** The post-install smoke test (smoke-test.ts), run after a finished install. Absent: nothing is checked. */
+  smokeTest?(signal: AbortSignal, onProbe?: (componentId: Studio3dComponentId) => void): Promise<SmokeTestReport>
 }
+
+/** An install's answer and what the smoke test after it found. Only a finished install is ever smoke tested. */
+export interface InstallAnswer {
+  result: Studio3dAddonResult
+  smokeTest: PcAddonSmokeTest
+}
+
+const SMOKE_RESULTS = new Set<string>(['passed', 'failed', 'not-run'])
 
 export const MESSAGES: Readonly<Record<Studio3dAddonRefusal, string>> = {
   'not-ready': 'The 3D tools are not available in this version yet.',
@@ -107,7 +119,8 @@ interface Running {
   componentId: Studio3dComponentId | null
   stage: 'downloading' | 'unpacking' | 'checking'
   controller: AbortController
-  done: Promise<Studio3dAddonResult> | null
+  done: Promise<InstallAnswer> | null
+  smokeTest: PcAddonSmokeTest
 }
 
 /** How an install or remove ended. The status in the answer is read after it ends, so it never says busy. */
@@ -124,6 +137,7 @@ class Stop extends Error {
 export interface AddonInstaller {
   status(): Promise<Studio3dAddonStatus>
   install(by: Studio3dAddonInstallBy): Promise<Studio3dAddonResult>
+  installAndCheck(by: Studio3dAddonInstallBy): Promise<InstallAnswer>
   cancel(): Promise<Studio3dAddonResult>
   remove(): Promise<Studio3dAddonResult>
 }
@@ -134,6 +148,8 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
   let running: Running | null = null
   let removing = false
   const failed = new Map<Studio3dComponentId, string>()
+  // Tools that installed but did not start in the last smoke test. They stay installed; she is told what to do.
+  const smokeFailed = new Set<Studio3dComponentId>()
   let driver: Promise<string | null> | null = null
 
   const driverVersion = (): Promise<string | null> => {
@@ -175,6 +191,8 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       if (!isOffered(component) && record === undefined) detail = NOT_YET_DETAIL
       const min = component.minNvidiaDriverMajor
       if (detail === null && min !== null && have !== null && !isDriverAtLeast(have, min, 0)) detail = DRIVER_DETAIL(min, have)
+      // After the driver note: an old driver is the likelier cause, and reinstalling would not fix it.
+      if (detail === null && componentState === 'installed' && smokeFailed.has(component.id)) detail = SMOKE_FAILED_DETAIL
       return {
         id: component.id,
         name: component.name,
@@ -405,33 +423,70 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     return runInstall(tier, plan, current)
   }
 
+  /** The smoke test after a finished install, still inside the install's claim, so Remove waits and Cancel stops it. */
+  async function smokeTest(current: Running): Promise<void> {
+    if (deps.smokeTest === undefined) return
+    current.stage = 'checking'
+    smokeFailed.clear()
+    try {
+      // The tool being probed shows as checking, so a screen opened part-way shows the install still running.
+      const report = await deps.smokeTest(current.controller.signal, (id) => {
+        current.componentId = id
+      })
+      if (!SMOKE_RESULTS.has(report?.result)) return
+      current.smokeTest = report.result
+      if (report.result === 'failed' && Array.isArray(report.failed)) for (const id of report.failed) smokeFailed.add(id)
+    } catch {
+      current.smokeTest = 'not-run'
+    } finally {
+      current.componentId = null
+    }
+  }
+
+  async function installAndCheck(by: Studio3dAddonInstallBy): Promise<InstallAnswer> {
+    void by // install-all, continue and update all install what is missing or out of date, in order
+    if (running !== null || removing || (deps.gpuJobRunning?.() ?? false)) return { result: await refused('busy'), smokeTest: 'not-run' }
+    // Claimed before the first await, so a second click or a Remove in the meantime answers busy.
+    const current: Running = {
+      componentId: null,
+      stage: 'downloading',
+      controller: new AbortController(),
+      done: null,
+      smokeTest: 'not-run'
+    }
+    running = current
+    const ended = (async (): Promise<Outcome> => {
+      try {
+        const outcome = await startInstall(current)
+        if (outcome.status === 'done') await smokeTest(current)
+        return outcome
+      } catch {
+        return { status: 'refused', why: 'gate' }
+      } finally {
+        running = null
+      }
+    })()
+    current.done = ended.then(async (outcome) => {
+      const result = await answer(outcome)
+      return { result, smokeTest: result.status === 'done' ? current.smokeTest : 'not-run' }
+    })
+    return current.done
+  }
+
   return {
     status,
 
+    installAndCheck,
+
     async install(by) {
-      void by // install-all, continue and update all install what is missing or out of date, in order
-      if (running !== null || removing || (deps.gpuJobRunning?.() ?? false)) return refused('busy')
-      // Claimed before the first await, so a second click or a Remove in the meantime answers busy.
-      const current: Running = { componentId: null, stage: 'downloading', controller: new AbortController(), done: null }
-      running = current
-      const ended = (async (): Promise<Outcome> => {
-        try {
-          return await startInstall(current)
-        } catch {
-          return { status: 'refused', why: 'gate' }
-        } finally {
-          running = null
-        }
-      })()
-      current.done = ended.then(answer)
-      return current.done
+      return (await installAndCheck(by)).result
     },
 
     async cancel() {
       const current = running
       if (current === null || current.done === null) return { status: 'nothing-running', addon: await status() }
       current.controller.abort()
-      return current.done
+      return (await current.done).result
     },
 
     async remove() {
@@ -441,6 +496,7 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       try {
         done = (await removeEverything(deps.gate, deps.paths, deps.now().toISOString())).status === 'done'
         failed.clear()
+        smokeFailed.clear()
       } catch {
         done = false
       } finally {
