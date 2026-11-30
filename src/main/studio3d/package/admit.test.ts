@@ -255,3 +255,77 @@ describe('admitPackage', () => {
     }
   })
 })
+
+describe('admitPackage: a lamp light (LITE)', () => {
+  /** RCOL wrapper (44 bytes) + LITE chunk header (16 bytes) + 128 bytes per light. */
+  const liteBytes = (lights: number): number => 44 + 16 + 128 * lights
+  const modl = (): AdmitResourceEntry => good().resources[2]!
+  const lite = (over: Partial<AdmitResourceEntry> = {}): AdmitResourceEntry => ({
+    ...modl(),
+    type: RESOURCE_TYPES.LITE,
+    group: 0,
+    byteLength: liteBytes(1),
+    ...over
+  })
+  const lamp = (over: Partial<AdmitPackageInput> = {}): AdmitPackageInput =>
+    good({ resources: [...good().resources, lite()], emitsLight: true, light: { lightCount: 1, recordCount: 0 }, ...over })
+
+  it('allows one LITE at the lamp’s own MODL instance, group 0, with 1..maxLights emitters', () => {
+    expect(admitPackage(lamp())).toEqual({ allowed: true })
+    for (const lightCount of [1, COMPILER_CAPS.maxLights]) {
+      const resources = [...good().resources, lite({ byteLength: liteBytes(lightCount) })]
+      expect(admitPackage(lamp({ resources, light: { lightCount, recordCount: 0 } }))).toEqual({ allowed: true })
+    }
+  })
+
+  it('denies a LITE on anything that does not emit light', () => {
+    const withLite = [...good().resources, lite()]
+    denied(good({ resources: withLite }), /LITE/)
+    denied(good({ resources: withLite, light: { lightCount: 1, recordCount: 0 } }), /LITE/)
+    for (const emitsLight of [false, 'true', 1, null, {}]) {
+      denied({ ...lamp(), emitsLight }, /LITE/)
+    }
+    denied({ ...lamp(), archetypeCategory: 'seating', meshes: [{ lod: 0, vertices: 24, triangles: 12 }] }, /light/)
+  })
+
+  it('denies a lamp with no LITE or with more than one', () => {
+    denied(lamp({ resources: good().resources }), /LITE/)
+    denied(lamp({ resources: good().resources, light: undefined }), /LITE/)
+    const second = lite({ nameSeed: seed('lite:2'), instance: fnv64HighBit(seed('lite:2')) })
+    denied(lamp({ resources: [...good().resources, lite(), second] }), /LITE/)
+  })
+
+  it('denies a LITE that is not at group 0 and the MODL instance', () => {
+    for (const group of [1, 0x00000001, 0x80000000]) denied(lamp({ resources: [...good().resources, lite({ group })] }), /LITE/)
+    const ownSeed = lite({ nameSeed: seed('lite'), instance: fnv64HighBit(seed('lite')) })
+    denied(lamp({ resources: [...good().resources, ownSeed] }), /MODL instance/)
+    const twoModls = [...good().resources, entry(RESOURCE_TYPES.MODL, 'modl:2', { group: 1 }), lite()]
+    denied(lamp({ resources: twoModls }), /MODL/)
+  })
+
+  it('denies a LITE whose size is not exactly its emitter count', () => {
+    for (const byteLength of [liteBytes(1) - 1, liteBytes(1) + 1, liteBytes(0), liteBytes(2), liteBytes(1) + 56]) {
+      denied(lamp({ resources: [...good().resources, lite({ byteLength })] }), /LITE/)
+    }
+  })
+
+  it('denies missing or out-of-range emitter counts', () => {
+    denied(lamp({ light: undefined }), /light/)
+    for (const light of [null, 'x', [], { lightCount: 1 }, { recordCount: 0 }]) {
+      denied(lamp({ light: light as unknown as AdmitPackageInput['light'] }), /light/)
+    }
+    for (const lightCount of [0, -1, 1.5, NaN, COMPILER_CAPS.maxLights + 1, '1']) {
+      const byteLength = typeof lightCount === 'number' && Number.isInteger(lightCount) && lightCount >= 0 ? liteBytes(lightCount) : liteBytes(1)
+      denied(
+        lamp({ resources: [...good().resources, lite({ byteLength })], light: { lightCount: lightCount as number, recordCount: 0 } }),
+        /light/
+      )
+    }
+    for (const recordCount of [1, -1, 0.5, NaN]) denied(lamp({ light: { lightCount: 1, recordCount } }), /record/)
+  })
+
+  it('denies a LITE that collides with a donor key or breaks the namespace rules', () => {
+    denied(lamp({ donorKeys: [{ type: RESOURCE_TYPES.LITE, group: 0, instance: modl().instance }] }), /donor/)
+    denied(lamp({ resources: [...good().resources, lite({ nameSeed: 'ea:lamp' })] }), /nameSeed/)
+  })
+})
