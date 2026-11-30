@@ -20,7 +20,7 @@ import {
 } from '../../maker/budget.ts'
 import { boundMakerRequest, redactMakerText } from '../../maker/prompt.ts'
 import type { AppPaths, Clock, Gate, MakerMessage, MakerReply, MakerUsage } from '../../ports.ts'
-import { compileThemePackTunings, type ThemePackTuningInput } from '../tuning/compile.ts'
+import { compileThemePackTunings, type ThemePackTuningError, type ThemePackTuningInput } from '../tuning/compile.ts'
 import { THEMEPACK_IDEA_CHARS_AT_MOST, THEMEPACK_REFUSAL_MESSAGES, classifyThemePackIdea } from './classify.ts'
 import {
   SCRIPT_USER_PROMPT_CHARS_AT_MOST,
@@ -235,6 +235,10 @@ export function createThemePackPlanner(deps: ThemePackPlannerDeps): ThemePackPla
       })
       const cancelled = (stage: ThemePackPlanStage): ThemePackPlanResult => ({ status: 'cancelled', stage, spentCents, budget })
       const aborted = (): boolean => signal?.aborted === true
+      const compileFailure = (errors: readonly ThemePackTuningError[], stage: ThemePackPlanStage): ThemePackPlanResult => {
+        const shown = errors.slice(0, ISSUES_IN_DETAIL).map((e) => `${e.at} ${e.code}: ${e.detail}`)
+        return failed(errors.some((e) => e.code === 'xml-unsafe') ? 'safety-blocked' : 'invalid-output', stage, shown.join('; '))
+      }
 
       /** One paid call: reserve, send, and settle once in `finally`, so no outcome leaves a reservation held. */
       async function paid(message: MakerMessage, stage: ThemePackPlanStage): Promise<{ text: string } | { stop: ThemePackPlanResult }> {
@@ -300,6 +304,9 @@ export function createThemePackPlanner(deps: ThemePackPlannerDeps): ThemePackPla
           if ('stop' in sent) return sent.stop
           const read = parseTuningResponse(sent.text, tuning)
           if (!read.ok) return failed(read.why, stage, read.detail)
+          // Compiled alone at once, so a tuning the compiler refuses stops the pack before the next call is paid.
+          const alone = compileThemePackTunings({ packId, tunings: [read.value] })
+          if (!alone.ok) return compileFailure(alone.errors, stage)
           tunings.push(read.value)
         }
 
@@ -320,11 +327,7 @@ export function createThemePackPlanner(deps: ThemePackPlannerDeps): ThemePackPla
         const warnings: ThemePackPlanWarning[] = []
         if (tunings.length > 0) {
           const compiled = compileThemePackTunings({ packId, tunings })
-          if (!compiled.ok) {
-            const shown = compiled.errors.slice(0, ISSUES_IN_DETAIL).map((e) => `${e.at} ${e.code}: ${e.detail}`)
-            const unsafe = compiled.errors.some((e) => e.code === 'xml-unsafe')
-            return failed(unsafe ? 'safety-blocked' : 'invalid-output', 'check', shown.join('; '))
-          }
+          if (!compiled.ok) return compileFailure(compiled.errors, 'check')
           for (const d of compiled.dropped) {
             warnings.push({ code: 'simdata-dropped', tuningId: d.tuningId, column: d.column, detail: d.reason })
           }

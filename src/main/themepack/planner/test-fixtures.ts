@@ -38,14 +38,16 @@ export const OBJECTS = [
 ]
 
 export const TUNINGS = [
-  { id: 'cozy', tuningType: 'trait', tuningClass: 'Trait', name: 'cozy_cabin:trait_cozy', summary: 'Sims who love cozy places.' },
-  { id: 'warm-glow', tuningType: 'buff', tuningClass: 'Buff', name: 'cozy_cabin:buff_warm_glow', summary: 'A happy moodlet near the fire.' },
+  { id: 'cozy', tuningType: 'trait', tuningClass: 'Trait', name: 'cozy_cabin:trait_cozy', summary: 'Sims who love cozy places.', usesStrings: ['trait-cozy-name'], usesTunings: ['warm-glow'] },
+  { id: 'warm-glow', tuningType: 'buff', tuningClass: 'Buff', name: 'cozy_cabin:buff_warm_glow', summary: 'A happy moodlet near the fire.', usesStrings: ['buff-warm-glow-name'], usesTunings: [] },
   {
     id: 'sit-snug',
     tuningType: 'interaction',
     tuningClass: 'SuperInteraction',
     name: 'cozy_cabin:si_sit_snug',
-    summary: 'Sit snugly in the armchair.'
+    summary: 'Sit snugly in the armchair.',
+    usesStrings: [],
+    usesTunings: ['warm-glow']
   }
 ]
 

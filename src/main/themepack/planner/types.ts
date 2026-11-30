@@ -68,6 +68,10 @@ export interface ThemePackTuningSpec {
   tuningClass: string
   name: string
   summary: string
+  /** The pack's string keys this tuning shows; their hashes go first in its item call. */
+  usesStrings: string[]
+  /** Ids of the pack's other tunings this tuning points at; their instance ids go first in its item call. */
+  usesTunings: string[]
 }
 
 /** The outline call's reply after every check passed. */
