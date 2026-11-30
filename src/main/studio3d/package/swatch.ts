@@ -557,8 +557,8 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
           problems.push(...mesh.problems.map((p) => `LOD${lod}: ${p}`))
           vertices += mesh.vertexCount
           triangles += mesh.primitiveCount
-          // The mesh's material ref (chunk 0, read the same both ways) lands on the one MTST; the decoder follows
-          // only an MTST's default, which is 0 here as in the game, so follow every entry to its MATD and DST.
+          // The mesh's material ref (chunk 0, read the same both ways) lands on the one MTST. Its default is 0 here as
+          // in the game, so the decoder follows only the first state-0 entry; follow every entry to its MATD and DST.
           const rcol = d.value.rcol
           const raw = d.value.lod.mlod.meshes[mesh.meshIndex]?.material ?? 0
           const mtstHit = findRefChunk(rcol, raw, d.value.lod.chunkIndex, ['MTST'])

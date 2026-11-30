@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { encodeCobj } from './cobj.ts'
+import { decodeCobj } from './decode.ts'
 import { K1_DECOR_DONOR_PROFILE, buildCubeGeometry } from './k1-cube.ts'
 import { encodeObjd, encodeObjdKeyList } from './objd.ts'
 import {
@@ -139,6 +140,18 @@ describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixture
     expect(v.getUint32(8, true)).toBe(0x12345678)
     expect(v.getUint32(12, true)).toBe(0x9abcdef0)
     expect(v.getUint32(16, true)).toBe(50)
+  })
+
+  it('writes the live ClientDeltaBuild0 COBJ layout (0x1A, aural 5) so the decoder reads it with nothing left over', () => {
+    const config = { ...K1_DECOR_DONOR_PROFILE.cobj, version: 0x1a, commonBlockVersion: 11, auralPropertiesVersion: 5 }
+    const input = { config, nameHash: 1, descriptionHash: 2, price: 50, catalogGroup: 0x8000000000009999n, colors: [0xffeec040], swatchColorsSortPriority: 0 }
+    const live = encodeCobj(input)
+    const older = encodeCobj({ ...input, config: { ...config, version: 0x19, auralPropertiesVersion: 2 } })
+    expect(live.length - older.length).toBe(2 + 16)
+    const decoded = decodeCobj(live)
+    expect(decoded.trailingBytes).toBe(0)
+    expect(decoded).toMatchObject({ version: 0x1a, auralPropertiesVersion: 5, auralV5Extra: 0, colors: [0xffeec040] })
+    expect(decoded.v1aTrailer).toEqual(new Uint8Array(16))
   })
 
   it('encodes MATD (MTRL and MTNF), MTST, MLOD, and MODL RCOL containers with 4-byte aligned chunks', () => {

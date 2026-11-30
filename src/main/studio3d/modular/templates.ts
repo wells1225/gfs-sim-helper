@@ -1,11 +1,11 @@
 // What a Modular builder creation (PR 3D-13) compiles with: the donor of its kind, its catalog price and text, and
-// the fit check every LOD passes before it is saved. The furniture kinds use PR 3D-10's measured templates; the decor
-// and plant kinds use PR 3D-8's measured donors laid over the K1 base. Every donor is still a placeholder until Tyler
-// finishes measuring it and checks it in the game, so the compiler refuses them and nothing reaches Mods yet.
+// the fit check every LOD passes before it is saved. Every kind uses the live donor table (package/templates/donors-1128.ts);
+// the furniture kinds add their fit envelopes. Every donor is still a placeholder until Tyler checks one in the game,
+// so the compiler refuses them and nothing reaches Mods yet.
 import { BLENDER_ARCHETYPES } from '../blender/archetypes.ts'
 import { checkGroundingAndSize, checkLodBoundsDrift } from '../blender/geometry-checks.ts'
-import { DESCRIBE_DONORS, isDescribeArchetype } from '../engine/templates.ts'
-import { K1_DECOR_DONOR_PROFILE } from '../package/k1-cube.ts'
+import { isDescribeArchetype } from '../engine/templates.ts'
+import { shippedDonorProfile } from '../package/templates/donors-1128.ts'
 import { checkFurnitureFit, FURNITURE_TEMPLATES, isFurnitureArchetype } from '../package/templates/furniture.ts'
 import type { BoundingBox3D, CompileObjectInput, DonorProfile, MeshLodInput, SwatchCompileInput } from '../package/types.ts'
 import { validateMeshLod } from '../package/validate.ts'
@@ -19,28 +19,10 @@ const DECOR_PRICE: Readonly<Record<Exclude<ModularArchetype, 'side-table' | 'lam
 
 const DESCRIPTION = 'Made with the Sims Helper builder.'
 
-/** The donor a builder creation of this kind compiles with. */
+/** The donor a builder creation of this kind compiles with: the live donor table, with the furniture fit envelopes. */
 export function modularDonor(archetype: ModularArchetype): DonorProfile {
   if (isFurnitureArchetype(archetype)) return FURNITURE_TEMPLATES[archetype].donor
-  const measured = DESCRIBE_DONORS[archetype]
-  const base = K1_DECOR_DONOR_PROFILE
-  return {
-    ...base,
-    id: `${measured.donor}@${measured.gameVersion}`,
-    gameVersion: measured.gameVersion,
-    isPlaceholder: true,
-    archetypeCategory: 'decor',
-    rigKey: measured.rigKey,
-    slotKey: measured.slotKey,
-    footprintKey: measured.footprintKey,
-    tuningName: measured.tuningName,
-    tuningId: measured.tuningId,
-    cobj: { ...base.cobj, ...measured.cobj },
-    envelope: {
-      min: [...measured.envelopeModl.min],
-      max: [...measured.envelopeModl.max]
-    }
-  }
+  return shippedDonorProfile(archetype)
 }
 
 export function modularPrice(archetype: ModularArchetype): number {

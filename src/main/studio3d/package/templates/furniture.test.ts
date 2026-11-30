@@ -4,7 +4,7 @@ import { compileObjectPackage } from '../compile.ts'
 import { decodePackage, sameKey } from '../decode.ts'
 import { buildGoldenCubeTexture } from '../k1-cube.ts'
 import { COMPILER_CAPS, type MeshLodInput, RESOURCE_TYPES } from '../types.ts'
-import { BORROWED_FROM_K1, DONOR_GAME_VERSION, FURNITURE_ARCHETYPES, type FurnitureArchetype } from './donors-1128.ts'
+import { DONOR_GAME_VERSION, NOT_FROM_DONOR, FURNITURE_ARCHETYPES, type FurnitureArchetype } from './donors-1128.ts'
 import { checkFurnitureFit, FURNITURE_TEMPLATES, furnitureCompileInput, isFurnitureArchetype } from './furniture.ts'
 
 type V3 = [number, number, number]
@@ -109,13 +109,13 @@ const allLods = (parts: Part[]): MeshLodInput[] => [merge(parts, 0), merge(parts
 
 const SWATCH = { name: 'original', colorArgb: 0xff806040, diffuse: buildGoldenCubeTexture(64), diffuseFormat: 'DST1' as const }
 
-describe('furniture templates: the measured 1.128.90.1030 donors', () => {
+describe('furniture templates: the measured 1.128.90.1030 ClientDeltaBuild0 donors', () => {
   it('carries each donor exactly as measured', () => {
     const expected = {
-      'side-table': ['tableEndQA1x1_01_country01', 0xd4fan, 'decor', 'object_tableGeneric', 0x12e79n, 0x7e047f5bb883f702n, 0x5957371ca8d0a4c9n, 0x0, 0x0n, 0],
-      lamp: ['lightTableQA_01_set1', 0x047bn, 'decor', 'object_lightTableQA_01', 0x8ebfn, 0xf621777c038aec96n, 0x1d08ce7254c5830bn, 0x1000, 0x0n, 2],
+      'side-table': ['tableEndQA1x1_01_country01', 0xd4fan, 'decor', 'object_TableEnd', 0x25f6an, 0x7e047f5bb883f702n, 0x5957371ca8d0a4c9n, 0x0, 0x0n, 0],
+      lamp: ['lightTableQA_01_set1', 0x047bn, 'decor', 'object_light_table', 0x3a59n, 0xf621777c038aec96n, 0x1d08ce7254c5830bn, 0x1000, 0xe0e05e611f225c2bn, 2],
       'dining-chair': ['sitDiningQA_01_country01', 0xceb2n, 'seating', 'object_sitDiningQA_01', 0x8f54n, 0x1194cab67150d15fn, 0x4b7fcc5ca56e2e54n, 0x1000, 0x3ddfe3ee4cf7c09en, 0],
-      armchair: ['sitLivingQA_01_country01', 0xf135n, 'seating', 'object_sitLivingQA_01', 0x9e59n, 0xcd86a76f03b9831fn, 0xb9a71a025553bc14n, 0x1000, 0x0n, 0]
+      armchair: ['sitLivingQA_01_country01', 0xf135n, 'seating', 'object_sitLivingQA_01', 0x9e59n, 0xcd86a76f03b9831fn, 0xb9a71a025553bc14n, 0x1000, 0xa7f713203b98169en, 0]
     } as const
     for (const archetype of FURNITURE_ARCHETYPES) {
       const [name, objd, category, tuningName, tuningId, rigSlot, footprint, placementLow, slotTypeSet, slotDecoSize] = expected[archetype]
@@ -159,10 +159,11 @@ describe('furniture templates: the measured 1.128.90.1030 donors', () => {
       const { fit, donor, measured } = FURNITURE_TEMPLATES[archetype]
       expect(donor.envelope).toBe(fit.envelope)
       for (let axis = 0; axis < 3; axis += 1) {
-        // x and z are the donor's own bounds; y may add headroom over the donor's height, never less.
+        // x and z sit inside the donor's own bounds (the live dining chair is a little wider than its fit envelope);
+        // y may add headroom over the donor's height, never less.
         if (axis !== 1) {
-          expect(fit.envelope.min[axis]).toBe(measured.modlBounds.min[axis])
-          expect(fit.envelope.max[axis]).toBe(measured.modlBounds.max[axis])
+          expect(fit.envelope.min[axis]).toBeGreaterThanOrEqual(measured.modlBounds.min[axis]!)
+          expect(fit.envelope.max[axis]).toBeLessThanOrEqual(measured.modlBounds.max[axis]!)
         }
         expect(fit.envelope.min[1]).toBe(0)
         expect(fit.envelope.max[1]).toBeGreaterThanOrEqual(measured.modlBounds.max[1])
@@ -193,7 +194,7 @@ describe('furniture templates: the measured 1.128.90.1030 donors', () => {
 
   it('stays a placeholder and says which fields were not measured', () => {
     for (const archetype of FURNITURE_ARCHETYPES) expect(FURNITURE_TEMPLATES[archetype].donor.isPlaceholder).toBe(true)
-    expect(BORROWED_FROM_K1.length).toBeGreaterThan(0)
+    expect(NOT_FROM_DONOR.length).toBeGreaterThan(0)
     expect(isFurnitureArchetype('armchair')).toBe(true)
     expect(isFurnitureArchetype('rug')).toBe(false)
     expect(isFurnitureArchetype('toString')).toBe(false)

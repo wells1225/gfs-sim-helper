@@ -86,16 +86,16 @@ describe('donors', () => {
     expect(isInstallable(shippedDonorFor('rug'))).toBe(false)
   })
 
-  it('carries the format versions measured on 1.129.39.1030', () => {
+  it('carries the format versions measured on 1.128.90.1030 (live ClientDeltaBuild0)', () => {
     for (const archetype of ['wall-painting', 'rug'] as const) {
       const { cobj, rcol, gameVersion } = shippedDonorFor(archetype)
-      expect(gameVersion).toBe('1.129.39.1030')
-      expect([cobj.version, cobj.commonBlockVersion, cobj.auralPropertiesVersion]).toEqual([0x18, 9, 2])
-      expect([rcol.modlVersion, rcol.mlodVersion, rcol.ibufVersion, rcol.matdVersion, rcol.matdTag]).toEqual([0x300, 0x204, 2, 0x103, 'MTRL'])
+      expect(gameVersion).toBe('1.128.90.1030')
+      expect([cobj.version, cobj.commonBlockVersion, cobj.auralPropertiesVersion]).toEqual([0x1a, 11, 5])
+      expect([rcol.modlVersion, rcol.mlodVersion, rcol.ibufVersion, rcol.matdVersion, rcol.matdTag]).toEqual([0x300, 0x205, 2, 0x103, 'MTRL'])
     }
   })
 
-  it('uses the measured base-game donors (donor-archetypes-1.129.json) for keys, tuning, shader and envelope', () => {
+  it('uses the measured base-game donors (donors-1128.ts) for keys, tuning, shader and envelope', () => {
     const painting = shippedDonorFor('wall-painting')
     expect(painting.tuningName).toBe('object_painting')
     expect(painting.tuningId).toBe(0x3a69n)
@@ -103,15 +103,18 @@ describe('donors', () => {
     expect(painting.slotKey).toEqual({ type: 0, group: 0, instance: 0n })
     expect(painting.footprintKey).toEqual({ type: 0xd382bf57, group: 0, instance: 0xde6f093068c5c614n })
     expect(painting.rcol.shaderHash).toBe(0xb9105a6d)
-    expect(painting.rcol.meshFlags).toBe(0x850)
-    expect(painting.cobj.placementFlagsLow).toBe(6)
-    expect(painting.cobj.tags).toEqual([446, 201, 95, 107, 484, 894])
+    expect(painting.rcol.meshFlags).toBe(0x1850)
+    expect([painting.cobj.placementFlagsHigh, painting.cobj.placementFlagsLow]).toEqual([0x4000, 6])
+    expect(painting.cobj.tags).toHaveLength(19)
+    expect(painting.components).toHaveLength(7)
     expect(painting.envelope).toEqual({ min: [-0.7143, -0.1585, 0], max: [0.7143, 1.6556, 0.0681] })
     const rug = shippedDonorFor('rug')
     expect(rug.tuningName).toBe('object_rug')
     expect(rug.tuningId).toBe(0x3a6en)
     expect(rug.slotKey).toEqual({ type: 0xd3044521, group: 0, instance: 0x67980e6e0dc13db6n })
     expect(rug.rcol.shaderHash).toBe(0x2a72b9a1)
+    expect(rug.rcol.meshFlags).toBe(0x1840)
+    expect(rug.objdUnknown2).toBe(1)
     expect(rug.components).toHaveLength(8)
     expect(rug.envelope).toEqual({ min: [-0.925, 0, -0.925], max: [0.925, 0.006, 0.925] })
   })

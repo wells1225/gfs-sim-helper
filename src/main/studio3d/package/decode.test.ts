@@ -647,6 +647,66 @@ describe('COBJ (§4)', () => {
     expect(c.trailingBytes).toBe(0)
   })
 
+  // The live ClientDeltaBuild0 layout (docs/research/v070-spikes.md §1.3 item 2), built by hand from the lamp row of
+  // §1.4 B: COBJ 0x1A, common block 11, aural properties 5. Numbers only, no game bytes.
+  const liveLampCobj = (): Uint8Array => {
+    const w = new W().u32(0x1a)
+    w.u32(11).u32(0xaaaa0001).u32(0xaaaa0002).u32(175).u64(0n).u32(0xa0)
+    w.u8(1).itg({ type: 0x9f5cff10, group: 0, instance: 0x9609n })
+    w.i16(0).u8(0).zeros(9)
+    const tags = [0x665, 0x4ed, 0x1e801, 0xcb, 0x5f, 0xc82, 0xc48, 0xc3d, 0xc65, 0x789, 0x81c, 0x3060, 0x304a, 0xc3e, 0xc00f, 0x85b]
+    w.i32(tags.length)
+    for (const tag of tags) w.u32(tag)
+    w.i32(2).u16(2398).i32(10).u16(3166).i32(0)
+    w.u32(0).u32(0).u16(65535).u64(0n)
+    w.u32(1).u32(0x9375c65e).u32(0x9375c65e).u32(0x811c9dc5)
+    w.u32(5).u32(0x811c9dc5).u32(0x811c9dc5).zeros(2)
+    w.u32(0).u32(0x20).u32(0)
+    w.u32(0).u32(0x1000).u64(0xe0e05e611f225c2bn).u8(2).u64(0xcafen).u8(0)
+    w.u8(1).u32(0xffeec040)
+    w.u32(1).u8(1).u8(1)
+    w.itg({ type: 0, group: 0, instance: 0n })
+    w.zeros(16)
+    return w.build()
+  }
+
+  it('reads the live ClientDeltaBuild0 layout: version 0x1A, common block 11, aural properties 5', () => {
+    const c = decodeCobj(liveLampCobj())
+    expect(c.trailingBytes).toBe(0)
+    expect(c.bytesConsumed).toBe(c.totalBytes)
+    expect(c).toMatchObject({
+      version: 0x1a,
+      auralPropertiesVersion: 5,
+      auralQuality: 0x811c9dc5,
+      auralAmbientObject: 0x811c9dc5,
+      auralV5Extra: 0,
+      unused: [0, 0x20, 0],
+      placementFlagsLow: 0x1000,
+      slotTypeSet: 0xe0e05e611f225c2bn,
+      slotDecoSize: 2,
+      catalogGroup: 0xcafen,
+      colors: [0xffeec040],
+      fenceHeight: 1,
+      isStackable: 1,
+      canItemDepreciate: 1,
+      fallbackObjectKey: { type: 0, group: 0, instance: 0n }
+    })
+    expect(c.v1aTrailer).toEqual(new Uint8Array(16))
+    expect(c.common.sellingPoints).toEqual([
+      { commodity: 2398, amount: 10 },
+      { commodity: 3166, amount: 0 }
+    ])
+    expect(c.common.tags).toHaveLength(16)
+  })
+
+  it('reads no aural-5 or 0x1A extras on the older layouts', () => {
+    const w = new W().u32(0x19)
+    common(w, 11)
+    const c = decodeCobj(top(w, 0x19, 3))
+    expect(c.auralV5Extra).toBeNull()
+    expect(c.v1aTrailer).toBeNull()
+  })
+
   it('fails on truncation and negative counts', () => {
     const w = new W().u32(0x19)
     common(w, 11)
@@ -1280,6 +1340,33 @@ describe('decodePackage', () => {
     // From the MTST at chunk 5, 0x10000004 gives s4pi chunk 4 (MATD) and relative chunk 9 (none).
     expect(mesh?.material).toMatchObject({ via: 'MTST', matdChunkIndex: 4, diffuseMap: DIFFUSE_KEY })
     expect(mesh?.refRules.mtstDefault).toBe('s4pi')
+  })
+
+  // Real EA meshes point at an MTST whose default ref is 0 (v070-spikes.md §1.3 item 4): follow its first
+  // state-0 entry instead of returning no material.
+  it('follows an MTST whose default is 0 through its first state-0 entry, the way EA ships it', () => {
+    const mtst = new W()
+      .ascii('MTST').u32(0x300).u32(0).u32(0).i32(2)
+      .u32(0x10000004).u32(0x2ea8fb98).u32(0x11)
+      .u32(0x10000004).u32(0).u32(0x22)
+      .build()
+    const bytes = triMlodResource(triMesh({ material: 0x10000005 }), [{ type: 0x02019972, data: mtst }])
+    const d = decodePackage(buildDbpf([{ ...MLOD_KEY, data: bytes }])).resources[0]?.decoded
+    if (d?.kind !== 'MLOD') throw new Error('expected MLOD')
+    const mesh = d.value.lod.meshes[0]
+    expect(mesh?.problems).toEqual([])
+    expect(mesh?.material).toMatchObject({ via: 'MTST', matdChunkIndex: 4, mtstEntry: 1, diffuseMap: DIFFUSE_KEY })
+    expect(mesh?.refRules.mtstDefault).toBeUndefined()
+  })
+
+  it('says so when an MTST has a 0 default and no entry lands on a MATD', () => {
+    const mtst = new W().ascii('MTST').u32(0x300).u32(0).u32(0).i32(0).build()
+    const bytes = triMlodResource(triMesh({ material: 0x10000005 }), [{ type: 0x02019972, data: mtst }])
+    const d = decodePackage(buildDbpf([{ ...MLOD_KEY, data: bytes }])).resources[0]?.decoded
+    if (d?.kind !== 'MLOD') throw new Error('expected MLOD')
+    const mesh = d.value.lod.meshes[0]
+    expect(mesh?.material).toBeNull()
+    expect(mesh?.problems.join(' ')).toMatch(/MTST/)
   })
 
   it('resolves an internal MLOD chunk inside a MODL resource', () => {

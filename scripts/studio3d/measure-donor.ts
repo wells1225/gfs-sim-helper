@@ -25,14 +25,24 @@ const VRTF_USAGE_UV = 2
 /**
  * Real EA objects put shadow geometry beside the main mesh: on ClientFullBuild `object_sculpture` meshes[0] is a
  * 2-triangle drop-shadow quad and the object itself is meshes[1]. A mesh counts as shadow when it carries the
- * DropShadow flag, uses the Short4_DropShadow position format, or is a quad (<= 2 triangles, <= 4 vertices) beside
- * a larger mesh.
+ * DropShadow flag, uses the Short4_DropShadow position format, has no vertex format ref at all, or is a quad (<= 2
+ * triangles, <= 4 vertices) beside a larger mesh that is not itself shadow. The no-VRTF rule covers EA's shadow LODs in ClientDeltaBuild0
+ * (meshFlags 0x1810, VBUF/IBUF refs onto shadow buffer chunks 0x0229684B/0x0229684F, no VRTF): they are often the
+ * biggest mesh, and the object's own mesh always has a VRTF (docs/research/v070-spikes.md §1.3 item 4).
  */
 function isShadowMesh(mesh: ResolvedMesh, all: readonly ResolvedMesh[]): boolean {
+  if (isMarkedShadow(mesh)) return true
+  return mesh.primitiveCount <= 2 && mesh.vertexCount <= 4 && all.some((other) => !isMarkedShadow(other) && other.primitiveCount > 2)
+}
+
+/**
+ * Shadow by its own marks, not by its size. A mesh with no VRTF counts only when it has no VRTF ref at all: one whose
+ * ref or VRTF chunk failed to resolve is a broken object mesh, and its problems say so.
+ */
+function isMarkedShadow(mesh: ResolvedMesh): boolean {
   if ((mesh.meshFlags & MESH_FLAGS.DropShadow) !== 0) return true
-  const pos = streamElement(mesh, VRTF_USAGE_POSITION)
-  if (pos?.format === VRTF_FORMAT.Short4_DropShadow) return true
-  return mesh.primitiveCount <= 2 && mesh.vertexCount <= 4 && all.some((other) => other.primitiveCount > 2)
+  if (mesh.vrtf === null) return !mesh.problems.some((p) => p.startsWith('vertexFormat ') || p.startsWith('VRTF:'))
+  return streamElement(mesh, VRTF_USAGE_POSITION)?.format === VRTF_FORMAT.Short4_DropShadow
 }
 
 /**
