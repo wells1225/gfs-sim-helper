@@ -30,6 +30,7 @@ const BUILD_RULES = [
   '- Units are metres. Z is up. The bottom of the object rests exactly on z = 0, centred on x = 0, y = 0. Every part stays inside the size limits given.',
   '- Keep it light: about 4,000 triangles in all at most. Smooth shading and a few bevels are good; dense subdivision is not.',
   '- Colour every part with the material library: cc0_assign(obj, "<material id>") (already defined; do not define it). Use only ids from the list below. No image textures.',
+  '- For a colour the library does not have, make a plain material and set only its viewport colour: mat = bpy.data.materials.new("Glaze"), then mat.diffuse_color = (0.8, 0.2, 0.2, 1.0), then obj.data.materials.append(mat). Never build a Principled BSDF or any other node: no use_nodes, no node_tree.',
   '- Use random.seed(7) before any random choice, so the same script always builds the same thing.'
 ]
 

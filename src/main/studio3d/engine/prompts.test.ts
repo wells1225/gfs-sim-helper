@@ -83,4 +83,20 @@ describe('the build rules match the verdict', () => {
     ].join('\n')
     expect(judgeBpyScript(script)).toEqual({ verdict: 'allow' })
   })
+  it('tells Claude to colour with diffuse_color, never a node tree, and that way passes the verdict', () => {
+    const system = buildDescribeSystemPrompt()
+    expect(system).toContain('mat.diffuse_color')
+    expect(system).not.toMatch(/Principled BSDF(?! or any other node)/)
+    const script = [
+      'import bpy',
+      'mesh = bpy.data.meshes.new("pot")',
+      'obj = bpy.data.objects.new("pot", mesh)',
+      'bpy.context.scene.collection.objects.link(obj)',
+      'mat = bpy.data.materials.new("Glaze")',
+      'mat.diffuse_color = (0.8, 0.2, 0.2, 1.0)',
+      'obj.data.materials.append(mat)'
+    ].join('\n')
+    expect(judgeBpyScript(script)).toEqual({ verdict: 'allow' })
+    expect(judgeBpyScript(script + '\nmat.use_nodes = True')).toMatchObject({ verdict: 'deny' })
+  })
 })
