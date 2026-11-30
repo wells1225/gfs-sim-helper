@@ -76,7 +76,18 @@ export async function listScriptEntries(file: string): Promise<ScriptRead> {
 const STORED = 0
 const DEFLATED = 8
 const ZIP32_MAX = 0xffffffff
-const EOCD_SIGNATURE = Buffer.from([0x50, 0x4b, 0x05, 0x06])
+const EOCD_SIGNATURE = 0x06054b50
+const EOCD_BYTES = 22
+const MAX_COMMENT_BYTES = 0xffff
+
+/** The end record whose comment length runs exactly to the end of the file, so a comment can't fake one. */
+function findEndRecord(buf: Buffer): number {
+  const lowest = Math.max(0, buf.length - EOCD_BYTES - MAX_COMMENT_BYTES)
+  for (let at = buf.length - EOCD_BYTES; at >= lowest; at -= 1) {
+    if (buf.readUInt32LE(at) === EOCD_SIGNATURE && at + EOCD_BYTES + buf.readUInt16LE(at + 20) === buf.length) return at
+  }
+  return -1
+}
 
 /**
  * Inflates each stored or deflated entry and checks it against the CRC and size in the central directory, the
@@ -86,13 +97,16 @@ const EOCD_SIGNATURE = Buffer.from([0x50, 0x4b, 0x05, 0x06])
  */
 function findCrcMismatch(data: Uint8Array): string | null {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-  const eocd = buf.lastIndexOf(EOCD_SIGNATURE)
-  if (eocd < 0 || eocd + 22 > buf.length) return null
+  const eocd = findEndRecord(buf)
+  if (eocd < 0) return null
   const count = buf.readUInt16LE(eocd + 10)
   let at = buf.readUInt32LE(eocd + 16)
   if (count === 0xffff || at === ZIP32_MAX) return null // zip64: left to fflate
 
+  // Both budgets count each local entry once: a directory may point many entries at the same bytes.
   let budget = MAX_CHECKED_BYTES
+  let inputBudget = MAX_CHECKED_BYTES
+  const checked = new Set<number>()
   for (let i = 0; i < count; i += 1) {
     if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50) return null
     const flags = buf.readUInt16LE(at + 8)
@@ -107,8 +121,11 @@ function findCrcMismatch(data: Uint8Array): string | null {
 
     const zip64 = storedSize === ZIP32_MAX || size === ZIP32_MAX || localAt === ZIP32_MAX
     const encrypted = (flags & 0x01) !== 0
-    if (zip64 || encrypted || (method !== STORED && method !== DEFLATED) || size > budget) continue
+    if (zip64 || encrypted || (method !== STORED && method !== DEFLATED)) continue
+    if (checked.has(localAt) || size > budget || storedSize > inputBudget) continue
+    checked.add(localAt)
     budget -= size
+    inputBudget -= storedSize
 
     if (localAt + 30 > buf.length || buf.readUInt32LE(localAt) !== 0x04034b50) {
       return `Script archive entry ${name} has no local header`

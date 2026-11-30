@@ -166,6 +166,74 @@ describe('listScriptEntries', () => {
     }
   })
 
+  it('finds the real end record when the zip comment holds its signature', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-comment-'))
+    try {
+      const zip = Buffer.from(zipSync({ 'mod/d.pyc': [new TextEncoder().encode('z = 3\n'.repeat(20)), { level: 0 }] }))
+      const dataAt = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
+      zip[dataAt + 2] = zip[dataAt + 2]! ^ 0xff // damaged payload
+      // A comment holding the end record's signature near its end, where a plain last-match search finds it.
+      const comment = Buffer.concat([Buffer.from('made by '), Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.from('abcd')])
+      const eocd = zip.length - 22
+      zip.writeUInt16LE(comment.length, eocd + 20)
+      const file = join(dir, 'comment.ts4script')
+      await writeFile(file, Buffer.concat([zip, comment]))
+      const result = await listScriptEntries(file)
+      expect(result.status).toBe('broken')
+      expect(result.status === 'broken' && result.detail).toMatch(/CRC/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('inflates each local entry once, however many directory entries point at it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-alias-'))
+    try {
+      // A deflate stream of empty stored blocks: about 5 MB of input that inflates to nothing.
+      const stream = Buffer.concat([Buffer.alloc(5 * 1_000_000, 0).map((_, i) => [0x00, 0x00, 0x00, 0xff, 0xff][i % 5]!), Buffer.from([0x03, 0x00])])
+      const name = Buffer.from('a.pyc')
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50, 0)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt16LE(8, 8) // deflate
+      local.writeUInt32LE(0, 14) // CRC of nothing
+      local.writeUInt32LE(stream.length, 18)
+      local.writeUInt32LE(0, 22)
+      local.writeUInt16LE(name.length, 26)
+      const aliases = 2000 // 10 GB of inflating if each alias were inflated again
+      const central: Buffer[] = []
+      for (let i = 0; i < aliases; i += 1) {
+        const entryName = Buffer.from(`a${i}.pyc`)
+        const c = Buffer.alloc(46)
+        c.writeUInt32LE(0x02014b50, 0)
+        c.writeUInt16LE(20, 4)
+        c.writeUInt16LE(20, 6)
+        c.writeUInt16LE(8, 10)
+        c.writeUInt32LE(0, 16)
+        c.writeUInt32LE(stream.length, 20)
+        c.writeUInt32LE(0, 24)
+        c.writeUInt16LE(entryName.length, 28)
+        c.writeUInt32LE(0, 42) // every entry points at the one local header
+        central.push(c, entryName)
+      }
+      const head = Buffer.concat([local, name, stream])
+      const dirBytes = Buffer.concat(central)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(aliases, 8)
+      eocd.writeUInt16LE(aliases, 10)
+      eocd.writeUInt32LE(dirBytes.length, 12)
+      eocd.writeUInt32LE(head.length, 16)
+      const file = join(dir, 'aliased.ts4script')
+      await writeFile(file, Buffer.concat([head, dirBytes, eocd]))
+      const started = Date.now()
+      await listScriptEntries(file)
+      expect(Date.now() - started).toBeLessThan(5_000)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it('returns unreadable when the script file cannot be opened', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-missing-'))
     try {
