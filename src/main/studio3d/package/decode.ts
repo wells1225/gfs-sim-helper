@@ -1954,6 +1954,7 @@ const resolveModl = (rcol: DecodedRcol, entries: readonly DecodedDbpfEntry[]): R
 // ---------------------------------------------------------------------------------------------------------------
 
 const LITE_READ_VERSION = 8
+const LITE_RCOL_VERSION = 3
 const LITE_LIGHT_SIZE = 128
 const LITE_RECORD_SIZE = 56
 
@@ -1979,6 +1980,7 @@ export interface DecodedLite {
 /** Decodes a LITE resource and checks its one chunk is keyed by `key`, the resource's own key. Throws on any mismatch. */
 export function decodeLite(bytes: Uint8Array, key: ResourceKey): DecodedLite {
   const rcol = decodeRcol(bytes)
+  if (rcol.version !== LITE_RCOL_VERSION || rcol.unused !== 0) fail(`LITE: RCOL version ${rcol.version} is not ${LITE_RCOL_VERSION}`)
   if (rcol.chunks.length !== 1 || rcol.publicChunks !== 1 || rcol.externalKeys.length !== 0) {
     fail(`LITE: RCOL must hold exactly one public chunk and no external keys (has ${rcol.chunks.length} chunks)`)
   }
@@ -2002,13 +2004,17 @@ export function decodeLite(bytes: Uint8Array, key: ResourceKey): DecodedLite {
   if (chunk.data.byteLength !== expected) {
     fail(`LITE: chunk is ${chunk.data.byteLength} bytes, not ${expected} for ${lightCount} lights and ${recordCount} records`)
   }
-  const f = (n: number, what: string): number[] => Array.from({ length: n }, (_, i) => r.f32(`${what} ${i}`))
+  const f32 = (what: string): number => {
+    const value = r.f32(what)
+    return Number.isFinite(value) ? value : fail(`LITE: ${what} is not a finite float`)
+  }
+  const f = (n: number, what: string): number[] => Array.from({ length: n }, (_, i) => f32(`${what} ${i}`))
   const lights = Array.from({ length: lightCount }, (_, i): DecodedLiteLight => {
     const at = `light ${i}`
     const type = r.u32(`${at} type`)
     const position = f(3, `${at} position`) as DecodedLiteLight['position']
     const color = f(3, `${at} color`) as DecodedLiteLight['color']
-    const intensity = r.f32(`${at} intensity`)
+    const intensity = f32(`${at} intensity`)
     const falloff = f(3, `${at} falloff`) as DecodedLiteLight['falloff']
     if (r.u32(`${at} reserved 44`) !== 0) fail(`LITE: ${at} reserved word at 44 is not 0`)
     const mode = r.u32(`${at} mode`)

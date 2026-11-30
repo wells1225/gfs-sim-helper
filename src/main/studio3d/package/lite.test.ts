@@ -63,6 +63,7 @@ describe('encodeLiteChunk', () => {
     expect(bad([{ ...LIGHT, intensity: NaN }])).toThrow(/intensity/)
     expect(bad([{ ...LIGHT, position: [0, Infinity, 0] }])).toThrow(/position/)
     expect(bad([{ ...LIGHT, shape: [0, 1, 0] as unknown as LiteLight['shape'] }])).toThrow(/shape/)
+    expect(bad([{ ...LIGHT, intensity: 1e40 }])).toThrow(/intensity/) // overflows f32 to Infinity
   })
 })
 
@@ -104,6 +105,11 @@ describe('encodeLiteResource + decodeLite', () => {
     expect(() => decodeLite(patched(56, (v) => v.setUint8(0, 2)), KEY)).toThrow(/light/)
     expect(() => decodeLite(patched(58, (v) => v.setUint16(0, 14, true)), KEY)).toThrow(/record/)
     expect(() => decodeLite(patched(16, (v) => v.setUint32(0, 2, true)), KEY)).toThrow(/chunk/)
+    expect(() => decodeLite(good(), { ...KEY, type: RESOURCE_TYPES.MODL })).toThrow(/key/)
+    expect(() => decodeLite(patched(0, (v) => v.setUint32(0, 99, true)), KEY)).toThrow(/RCOL version/)
+    expect(() => decodeLite(patched(44 + 16 + 44, (v) => v.setUint32(0, 1, true)), KEY)).toThrow(/reserved/)
+    expect(() => decodeLite(patched(44 + 16 + 120, (v) => v.setUint8(0, 1)), KEY)).toThrow(/reserved/)
+    expect(() => decodeLite(patched(44 + 16 + 28, (v) => v.setUint32(0, 0x7fc00000, true)), KEY)).toThrow(/finite/)
     const trailing = new Uint8Array(good().length + 4)
     trailing.set(good())
     expect(() => decodeLite(trailing, KEY)).toThrow()
@@ -123,5 +129,7 @@ describe('lampLights', () => {
   it('refuses a lamp or reference with no height', () => {
     expect(() => lampLights(config, { min: [0, 0, 0], max: [0, 0, 0] })).toThrow(/top/)
     expect(() => lampLights({ ...config, referenceTop: 0 }, { min: [0, 0, 0], max: [0, 1, 0] })).toThrow(/top/)
+    expect(() => lampLights({ ...config, referenceTop: Infinity }, { min: [0, 0, 0], max: [0, 1, 0] })).toThrow(/top/)
+    expect(() => lampLights(config, { min: [0, 0, 0], max: [0, Infinity, 0] })).toThrow(/top/)
   })
 })

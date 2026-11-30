@@ -282,6 +282,7 @@ describe('admitPackage: a lamp light (LITE)', () => {
     const withLite = [...good().resources, lite()]
     denied(good({ resources: withLite }), /LITE/)
     denied(good({ resources: withLite, light: { lightCount: 1, recordCount: 0 } }), /LITE/)
+    denied(good({ light: { lightCount: 1, recordCount: 0 } }), /light must be absent/)
     for (const emitsLight of [false, 'true', 1, null, {}]) {
       denied({ ...lamp(), emitsLight }, /LITE/)
     }

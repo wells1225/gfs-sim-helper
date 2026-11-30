@@ -16,7 +16,9 @@ const SIZE_WORD_BASE = 4
 const u32Ok = (v: number): boolean => Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 
 function floats(what: string, values: readonly number[], length: number): readonly number[] {
-  if (values.length !== length || !values.every(Number.isFinite)) throw new Error(`LITE ${what} must be ${length} finite numbers`)
+  if (values.length !== length || !values.every((v) => Number.isFinite(Math.fround(v)))) {
+    throw new Error(`LITE ${what} must be ${length} numbers that are finite as 32-bit floats`)
+  }
   return values
 }
 
@@ -76,7 +78,8 @@ export function encodeLiteResource(input: { key: TGIKey; rcolVersion: number; ve
  */
 export function lampLights(config: DonorLightConfig, modelBounds: BoundingBox3D): LiteLight[] {
   const top = modelBounds.max[1]
-  if (!(top > 0) || !(config.referenceTop > 0)) throw new Error('LITE needs a lamp and a donor top above the floor')
+  const positive = (v: number): boolean => Number.isFinite(v) && v > 0
+  if (!positive(top) || !positive(config.referenceTop)) throw new Error('LITE needs a lamp and a donor top above the floor')
   const scale = top / config.referenceTop
   return config.lights.map((light) => ({ ...light, position: [light.position[0], light.position[1] * scale, light.position[2]] }))
 }
