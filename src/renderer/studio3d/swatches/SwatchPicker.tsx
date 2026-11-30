@@ -38,6 +38,9 @@ export function SwatchPicker({
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [addedWhileInGame, setAddedWhileInGame] = useState(false)
+  // Whether it is in her game comes from the list, which checks History; a color save answers from Sims Helper's own
+  // copy, which still says so after she has used Undo.
+  const inGame = given.status === 'installed'
   // Set before the first await, so a second click that lands before the buttons grey out is ignored.
   const busy = useRef(false)
   const full = project.swatches.length >= SWATCHES_AT_MOST
@@ -86,7 +89,7 @@ export function SwatchPicker({
     if (done) {
       setAdding(false)
       setOwnName('')
-      if (project.status === 'installed') setAddedWhileInGame(true)
+      if (inGame) setAddedWhileInGame(true)
     }
   }
 
@@ -233,7 +236,7 @@ export function SwatchPicker({
           {problem}
         </p>
       )}
-      {addedWhileInGame && project.status === 'installed' && (
+      {addedWhileInGame && inGame && (
         <p className="text-sm text-muted-foreground" role="note">
           {READD_FOR_NEW_COLOR}
         </p>

@@ -206,6 +206,24 @@ describe('SwatchPicker', () => {
     }
   })
 
+  it('goes by the list for whether it is in her game, since a color save answers from the stored copy (stale after Undo)', async () => {
+    let asked: Studio3dCreateRequest | null = null
+    const api = fakeApi({
+      'studio3d:create-preview': (req) => {
+        asked = req
+        return { id: 's3c-1', projectId: req.projectId ?? '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0 }
+      },
+      'studio3d:create': () => ({ status: 'ready', project: { ...savedFrom(asked!, '2026-11-29T12:00:01.000Z'), status: 'installed' } })
+    })
+    renderPicker({ ...project(), status: 'ready' }, api)
+    for (const color of COZY_PALETTE.slice(0, 2)) {
+      await userEvent.click(screen.getByRole('button', { name: 'Add a color' }))
+      await userEvent.click(screen.getByRole('button', { name: `Add ${color.name}` }))
+      await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Choose a color to look at' }).textContent).toContain(color.name))
+    }
+    expect(screen.queryByText(READD_FOR_NEW_COLOR)).toBeNull()
+  })
+
   it('says nothing about colors waiting on a check, now that every color goes into her game', () => {
     expect(COLORS_IN_GAME_YET).toBe(true)
     for (const status of ['ready', 'installed'] as const) {
