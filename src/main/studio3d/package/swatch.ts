@@ -13,6 +13,7 @@ import { encodeCobj } from './cobj.ts'
 import { compileObjectPackage, type CompileObjectResult } from './compile.ts'
 import { decodeMatdChunk, decodeMtstChunk, decodePackage, findRefChunk, type ResourceKey } from './decode.ts'
 import { fnv32, makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
+import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import {
   computeMeshBounds,
@@ -33,6 +34,7 @@ import {
   PRIMITIVE_TYPE,
   RESOURCE_TYPES,
   VRTF_USAGE,
+  type AdmitLightStats,
   type AdmitMeshStats,
   type AdmitResourceEntry,
   type AdmitTextureStats,
@@ -439,6 +441,16 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     }
     push({ ...modlKey, data: encodeModlResource({ modlKey, bounds: modelBounds, lods: lodRefs, rcol: donor.rcol }), nameSeed: modlSeed })
 
+    // 2b. A lamp carries its own light, shared by every color: keyed by its MODL instance at group 0, as compile.ts does.
+    if (donor.light !== undefined) {
+      const liteKey: TGIKey = { type: RESOURCE_TYPES.LITE, group: 0, instance: modlKey.instance }
+      push({
+        ...liteKey,
+        data: encodeLiteResource({ key: liteKey, rcolVersion: donor.rcol.rcolVersion, version: donor.light.version, lights: lampLights(donor.light, modelBounds) }),
+        nameSeed: modlSeed
+      })
+    }
+
     // 3. One catalog name and description for every color.
     const nameHash = studio3dHash32(`${projectId}:title`)
     const descriptionHash = studio3dHash32(`${projectId}:description`)
@@ -516,6 +528,7 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     const variantByInstance = new Map<bigint, string>()
     const colorsByInstance = new Map<bigint, readonly number[]>()
     const mtstVariants: number[][] = []
+    let decodedLight: AdmitLightStats | undefined
     const packedDsts = new Set(decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.DST).map((r) => tgiMapKey(r.entry)))
 
     for (const res of decoded.resources) {
@@ -531,6 +544,9 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       const d = res.decoded
       if (d.kind === 'error') {
         problems.push(`${d.type}: ${d.message}`)
+      } else if (d.kind === 'LITE') {
+        if (decodedLight !== undefined) problems.push('more than one LITE in packed DBPF')
+        decodedLight = { lightCount: d.value.lights.length, recordCount: d.value.recordCount }
       } else if (d.kind === 'OBJD') {
         const mv = d.value.byName.MaterialVariant
         variantByInstance.set(res.entry.instance, mv?.kind === 'string' ? mv.text : '')
@@ -616,8 +632,8 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
       meshes,
       textures,
       donorKeys: collectDonorKeys(donor),
-      // This path writes no LITE yet, so a multi-color lamp is refused rather than admitted without its light.
-      emitsLight: donor.light !== undefined
+      emitsLight: donor.light !== undefined,
+      ...(decodedLight !== undefined ? { light: decodedLight } : {})
     })
     if (!verdict.allowed) return { ok: false, why: 'admit-refused', reasons: verdict.reasons }
 

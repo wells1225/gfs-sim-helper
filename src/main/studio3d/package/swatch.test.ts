@@ -20,7 +20,7 @@ import {
   tintTexture,
   withSwatches
 } from './swatch.ts'
-import { COMPILER_CAPS, RESOURCE_TYPES, type CompileObjectInput, type RgbaImage } from './types.ts'
+import { COMPILER_CAPS, RESOURCE_TYPES, type CompileObjectInput, type LiteLight, type RgbaImage } from './types.ts'
 
 const ORIGINAL: Studio3dSwatch = { index: 0, name: 'Original', colorHex: '#c88a4a' }
 const PALETTE = ['#e8b4b8', '#a3c4bc', '#f2d388', '#7d9ec0', '#b5838d', '#6b705c', '#cb997e']
@@ -313,6 +313,60 @@ describe('compileSwatchPackage', () => {
     const result = compileAll(broken)
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reasons.join('\n')).toMatch(/swatch\[0\]\.diffuse RGBA buffer length/)
+  })
+})
+
+describe('a multi-color lamp carries its own light (LITE)', () => {
+  const LIGHT: LiteLight = {
+    type: 5,
+    position: [0, 0.25, 0],
+    color: [1, 0.75, 0.5],
+    intensity: 100,
+    falloff: [0.125, 4, 0.25],
+    mode: 0,
+    tint: [1, 1, 1, 1],
+    shape: [0, 1, 0, 40, 1, 55, 0.375, 0.375, 0.25, 0],
+    flags: 0
+  }
+  const lampWith = (hexes: readonly string[]): CompileObjectInput => {
+    const input = cubeWith(hexes)
+    return { ...input, donor: { ...input.donor, light: { version: 8, referenceTop: 0.5, lights: [LIGHT] } } }
+  }
+
+  it('emits one LITE at group 0 and the shared MODL instance, and admits the package', () => {
+    const input = lampWith(PALETTE.slice(0, 2))
+    const compiled = compileAll(input)
+    if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
+    const decoded = decodePackage(compiled.bytes)
+    expect(decoded.resources.filter((r) => r.decoded.kind === 'error')).toEqual([])
+    const lites = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.LITE)
+    const modls = decoded.resources.filter((r) => r.entry.type === RESOURCE_TYPES.MODL)
+    expect(modls).toHaveLength(1)
+    expect(lites).toHaveLength(1)
+    expect(lites[0]!.entry.group).toBe(0)
+    expect(lites[0]!.entry.instance).toBe(modls[0]!.entry.instance)
+    const lite = lites[0]!.decoded
+    if (lite.kind !== 'LITE') throw new Error('expected a decoded LITE')
+    expect(lite.value.recordCount).toBe(0)
+    expect(lite.value.lights).toHaveLength(1)
+    expect(lite.value.lights[0]!.position[1]).toBeCloseTo((0.25 * compiled.stats.bounds.max[1]) / 0.5, 5)
+    expect(lite.value.lights[0]!.color).toEqual([...LIGHT.color])
+    const plain = compileAll(cubeWith(PALETTE.slice(0, 2)))
+    if (!plain.ok) throw new Error(plain.reasons.join('; '))
+    expect(compiled.stats.resourceCount).toBe(plain.stats.resourceCount + 1)
+    expect(compiled.stats.swatches).toBe(3)
+  })
+
+  it('emits no LITE for a multi-color object whose donor has no light', () => {
+    const compiled = compileAll(cubeWith(PALETTE.slice(0, 2)))
+    if (!compiled.ok) throw new Error(compiled.reasons.join('; '))
+    expect(compiled.resources.some((r) => r.type === RESOURCE_TYPES.LITE)).toBe(false)
+  })
+
+  it('refuses a multi-color lamp whose light cannot be written', () => {
+    const input = lampWith(PALETTE.slice(0, 1))
+    const refused = compileAll({ ...input, donor: { ...input.donor, light: { ...input.donor.light!, lights: [] } } })
+    expect(refused.ok).toBe(false)
   })
 })
 
