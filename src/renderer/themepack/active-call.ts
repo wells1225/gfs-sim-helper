@@ -107,7 +107,7 @@ function toastWhenNoScreen({ outcome }: ThemePackPlanDone): void {
     return
   }
   if (result?.status === 'cancelled') {
-    toast('Planning stopped', { description: 'Nothing in your game was changed.' })
+    toast.warning('Planning stopped', { description: 'Nothing in your game was changed.' })
     return
   }
   toast.warning('Your theme pack did not finish', {

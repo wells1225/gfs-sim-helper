@@ -100,7 +100,8 @@ export function ThemePackScreen() {
     (done: ThemePackPlanDone) => {
       const outcome = done.outcome.ok ? done.outcome.result : { status: 'failed' as const, message: UNEXPECTED.detail, spentCents: 0 }
       setStep({ phase: 'done', outcome })
-      if (outcome.status === 'ready' || outcome.status === 'draft') setIdea('')
+      // A made pack clears the box; anything else keeps her words, even if she was away, for Send idea to Tyler.
+      setIdea(outcome.status === 'ready' || outcome.status === 'draft' ? '' : done.plan.idea)
       void refresh()
     },
     [refresh]

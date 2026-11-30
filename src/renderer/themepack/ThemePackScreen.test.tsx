@@ -351,6 +351,32 @@ describe('ThemePackScreen', () => {
     expect(screen.queryByText('Reading Nook is ready')).toBeNull()
   })
 
+  it('keeps her idea for Tyler when a plan she left runs out of budget', async () => {
+    const user = userEvent.setup()
+    let finish!: (outcome: ThemePackPlanOutcome) => void
+    const api = fakeApi({
+      'themepack:status': { ready: true, hasKey: true, budget: sampleMakerBudget() },
+      'themepack:list': [],
+      'themepack:preview': preview(),
+      'themepack:plan': () => new Promise<ThemePackPlanOutcome>((resolve) => (finish = resolve))
+    })
+    const tree = mountable(api)
+    const { rerender } = render(tree(<ThemePackScreen />))
+    await user.type(await screen.findByLabelText('Your pack idea'), 'A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Check my idea' }))
+    await user.click(await screen.findByRole('button', { name: 'Plan my pack' }))
+    rerender(tree(<p>Somewhere else</p>))
+    await act(async () => finish({ status: 'ask-tyler', message: "This month's mod-making budget is used up.", spentCents: 0 }))
+    expect(await screen.findByText('Your theme pack did not finish')).toBeInTheDocument()
+
+    rerender(tree(<ThemePackScreen />))
+    expect(await screen.findByText("This month's mod-making budget is used up.")).toBeInTheDocument()
+    expect(screen.getByLabelText('Your pack idea')).toHaveValue('A garden pack')
+    await user.click(screen.getByRole('button', { name: 'Send idea to Tyler' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"ask-tyler"')
+    expect(screen.getByTestId('route')).toHaveTextContent('A garden pack')
+  })
+
   it('tells her plainly when pack making is not set up', async () => {
     renderScreen({ 'themepack:status': { ready: true, hasKey: false, budget: sampleMakerBudget() } })
     expect(await screen.findByText('Pack making isn’t set up on this PC yet')).toBeInTheDocument()
