@@ -48,7 +48,7 @@ export function makeThemePackTuningSeed(packId: string, tuningId: string, tuning
   return seed
 }
 
-/** The instance ID for a seed at the width its type and class require. Throws for an unadmitted type. */
+/** The instance ID for a seed at the width its type and class need. Throws for an unadmitted type. */
 export function themePackTuningInstance(seed: string, tuningType: ThemePackTuningType, tuningClass: string): bigint {
   if (typeof seed !== 'string' || !PRINTABLE_ASCII.test(seed)) throw new Error('the seed is not printable ASCII')
   const width = themePackIdWidth(tuningType, tuningClass)
