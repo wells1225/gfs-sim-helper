@@ -11,7 +11,7 @@ import { readDbpfIndex, readDbpfSummary } from '../inventory/dbpf.ts'
 import { buildInventory } from '../inventory/index.ts'
 import { listScriptEntries } from '../inventory/scripts.ts'
 import { runRules } from '../rules/index.ts'
-import { fnv32Utf8 } from '../simdata/index.ts'
+import { decodeSimData, fnv32Utf8, SIMDATA_RESOURCE_TYPE, type SimDataObjectTable } from '../simdata/index.ts'
 import {
   encodeStbl,
   fnv32,
@@ -340,13 +340,14 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
     expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe('DBPF')
     expect(view.getUint32(4, true)).toBe(2)
     expect(view.getUint32(8, true)).toBe(1)
-    expect(view.getUint32(36, true)).toBe(3)
+    // buff tuning, module tuning, STBL, then the buff's companion SimData
+    expect(view.getUint32(36, true)).toBe(4)
     expect(view.getUint32(40, true)).toBe(0)
-    expect(view.getUint32(44, true)).toBe(4 + 3 * 32)
+    expect(view.getUint32(44, true)).toBe(4 + 4 * 32)
     expect(view.getUint32(60, true)).toBe(3)
     const indexOffset = Number(view.getBigUint64(64, true))
     expect(indexOffset).toBeGreaterThanOrEqual(96)
-    expect(indexOffset + 4 + 3 * 32).toBe(bytes.length)
+    expect(indexOffset + 4 + 4 * 32).toBe(bytes.length)
 
     // Verify index flags = 0 and inspect first (zlib-compressed) entry
     expect(view.getUint32(indexOffset, true)).toBe(0)
@@ -377,7 +378,7 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
       await writeFile(pkgPath, bytes)
 
       const summary = await readDbpfSummary(pkgPath)
-      expect(summary).toEqual({ status: 'ok', keyCount: 3 })
+      expect(summary).toEqual({ status: 'ok', keyCount: 4 })
 
       const index = await readDbpfIndex(pkgPath)
       expect(index.status).toBe('ok')
@@ -398,6 +399,11 @@ describe('packDbpf and packTuningPackage (DBPF 2.1)', () => {
             type: `0x${STBL_TYPE.toString(16).toUpperCase().padStart(8, '0')}`,
             group: `0x${STBL_GROUP.toString(16).toUpperCase().padStart(8, '0')}`,
             instance: expectedStblInst
+          },
+          {
+            type: '0x545AC67A',
+            group: '0x0017E8F6',
+            instance: `0x${SAMPLE_BUFF_ID.toString(16).toUpperCase().padStart(16, '0')}`
           }
         ])
       }
@@ -722,5 +728,79 @@ describe('ASCII tuning names (audit §A #6)', () => {
 
   it('agrees with the SimData UTF-8 hash on every accepted name', () => {
     expect(fnv32('SimsHelper_CozyBuff')).toBe(fnv32Utf8('SimsHelper_CozyBuff'))
+  })
+})
+
+describe('companion SimData in packTuningPackage (docs/research/v070-spikes.md §2.1)', () => {
+  const BUFF = [
+    '<I c="Buff" i="buff" n="sims_helper_cozy_buff">',
+    '  <T n="buff_name">0x55667788</T>',
+    '  <E n="mood_type">Mood_Happy</E>',
+    '</I>'
+  ].join('\n')
+
+  it('emits a SimData with the same instance as the buff, in the buff SimData group, after the STBL', () => {
+    const packed = packTuningPackage({
+      tuningFiles: [{ path: 'cozy_buff.xml', xml: BUFF }],
+      stblStrings: [{ key: 0x55667788, text: 'Cozy' }]
+    })
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    const entries = indexEntries(packed.bytes)
+    expect(entries.map((e) => e.type)).toEqual([TUNING_TYPE_IDS.buff, STBL_TYPE, SIMDATA_RESOURCE_TYPE])
+    const [tuning, , simData] = entries as [(typeof entries)[0], unknown, (typeof entries)[0]]
+    expect(simData.group).toBe(0x0017e8f6)
+    expect(simData.instance).toBe(tuning.instance)
+    expect(simData.instance).toBe(fnv64HighBit('sims_helper_cozy_buff'))
+
+    const doc = decodeSimData(simData.data)
+    const table = doc.tables[0] as SimDataObjectTable
+    expect(table.name).toBe('sims_helper_cozy_buff')
+    expect(doc.schemas[0]!.name).toBe('Buff')
+    expect(table.rows[0]!['buff_name']).toBe(0x55667788)
+
+    expect(packed.simData).toEqual({
+      companions: [{ path: 'cozy_buff.xml', schema: 'Buff', group: 0x0017e8f6, instance: tuning.instance }],
+      skipped: [],
+      dropped: [{ path: 'cozy_buff.xml', column: 'mood_type', reason: expect.stringMatching(/tuning ID/) }]
+    })
+  })
+
+  it('pairs a trait SimData with its 32-bit instance', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 't.xml', xml: '<I c="Trait" i="trait" n="sims_helper_bookworm" />' }] })
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    const [tuning, simData] = indexEntries(packed.bytes)
+    expect(simData!.type).toBe(SIMDATA_RESOURCE_TYPE)
+    expect(simData!.group).toBe(0x005fdd0c)
+    expect(simData!.instance).toBe(BigInt(fnv32HighBit('sims_helper_bookworm')))
+    expect(simData!.instance).toBe(tuning!.instance)
+  })
+
+  it('emits no SimData for types that do not use it, or for module roots', () => {
+    const packed = packTuningPackage({
+      tuningFiles: [
+        { path: 'i.xml', xml: '<I c="SuperInteraction" i="interaction" n="sims_helper_chat" />' },
+        { path: 'm.xml', xml: '<M n="sims_helper_module"><C n="X" /></M>' }
+      ]
+    })
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    expect(indexEntries(packed.bytes).some((e) => e.type === SIMDATA_RESOURCE_TYPE)).toBe(false)
+    expect(packed.simData).toEqual({ companions: [], skipped: [], dropped: [] })
+  })
+
+  it('still packs a tuning whose class has no measured schema, and reports the skip', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'h.xml', xml: '<I c="HolidayTradition" i="holiday_tradition" n="sims_helper_feast" />' }] })
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    expect(indexEntries(packed.bytes).map((e) => e.type)).toEqual([TUNING_TYPE_IDS.holiday_tradition])
+    expect(packed.simData?.skipped).toEqual([{ path: 'h.xml', reason: expect.stringMatching(/no measured SimData schema/) }])
+  })
+
+  it('maps an alias i= to its canonical SimData type (commodity -> statistic)', () => {
+    const packed = packTuningPackage({ tuningFiles: [{ path: 'c.xml', xml: '<I c="Commodity" i="commodity" n="sims_helper_energy" />' }] })
+    expect(packed.ok).toBe(true)
+    if (packed.ok) expect(packed.simData?.companions[0]?.group).toBe(0x009bc58e)
   })
 })

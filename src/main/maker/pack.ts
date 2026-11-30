@@ -8,6 +8,8 @@ import {
   type PythonFileInput,
   type SafetyViolation
 } from './safety-validator.ts'
+import { SIMDATA_RESOURCE_TYPE } from '../simdata/index.ts'
+import { buildCompanionSimData, COMPANION_TUNING_TYPES, type CompanionTuningType } from './simdata-gen.ts'
 
 const FNV32_OFFSET = 0x811c9dc5
 const FNV32_PRIME = 0x01000193
@@ -140,8 +142,17 @@ export interface StblStringInput {
   text: string
 }
 
+/** What `packTuningPackage` did about companion SimData, so callers can show what was left out. */
+export interface SimDataReport {
+  companions: { path: string; schema: string; group: number; instance: bigint }[]
+  /** Tunings of a SimData type that got no companion (no measured schema for their class, or no usable name). */
+  skipped: { path: string; reason: string }[]
+  /** Tunables the XML set that the companion leaves empty. */
+  dropped: { path: string; column: string; reason: string }[]
+}
+
 export type PackResult =
-  | { ok: true; bytes: Uint8Array; sha256: string }
+  | { ok: true; bytes: Uint8Array; sha256: string; simData?: SimDataReport }
   | { ok: false; why: 'safety-blocked' | 'pack-error'; detail: string; violations?: readonly SafetyViolation[] }
 
 function isUint32(value: number): boolean {
@@ -546,6 +557,11 @@ function parseUnsigned64(raw: string): bigint | null {
   }
 }
 
+/** The companion SimData type for a resolved tuning type ID, so aliases like `commodity` map to `statistic`. */
+function companionTypeFor(typeId: number): CompanionTuningType | null {
+  return COMPANION_TUNING_TYPES.find((name) => TUNING_TYPE_IDS[name] === typeId) ?? null
+}
+
 function needs32BitInstance(typeId: number, root: ParsedTuningRoot): boolean {
   return TUNING_TYPES_32BIT.has(typeId) || (root.c !== undefined && TUNING_CLASSES_32BIT.has(root.c.trim()))
 }
@@ -709,6 +725,8 @@ export function packTuningPackage(input: {
 
   try {
     const resources: DbpfResourceInput[] = []
+    const companions: DbpfResourceInput[] = []
+    const simData: SimDataReport = { companions: [], skipped: [], dropped: [] }
 
     for (const spec of tuningFiles) {
       const root = parseTuningRoot(spec.xml)
@@ -747,6 +765,29 @@ export function packTuningPackage(input: {
         data: UTF8_ENCODER.encode(finalXml),
         compress: input.compress
       })
+
+      const companionType = root.tag === 'I' ? companionTypeFor(typeResult.type) : null
+      if (companionType !== null) {
+        const companion = buildCompanionSimData({ tuningType: companionType, xml: finalXml })
+        if (companion.kind === 'skipped') {
+          simData.skipped.push({ path: spec.path, reason: companion.reason })
+        } else {
+          companions.push({
+            type: SIMDATA_RESOURCE_TYPE,
+            group: companion.group,
+            instance: instanceResult.instance,
+            data: companion.data,
+            compress: input.compress
+          })
+          simData.companions.push({
+            path: spec.path,
+            schema: companion.schema,
+            group: companion.group,
+            instance: instanceResult.instance
+          })
+          for (const item of companion.dropped) simData.dropped.push({ path: spec.path, ...item })
+        }
+      }
     }
 
     if (stblStrings.length > 0) {
@@ -764,8 +805,10 @@ export function packTuningPackage(input: {
       })
     }
 
+    // Companions go after the tunings and the STBL so the earlier index positions stay as they were.
+    resources.push(...companions)
     const bytes = packDbpf(resources)
-    return { ok: true, bytes, sha256: sha256Hex(bytes) }
+    return { ok: true, bytes, sha256: sha256Hex(bytes), simData }
   } catch (err) {
     return { ok: false, why: 'pack-error', detail: formatError(err) }
   }
