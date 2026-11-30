@@ -399,7 +399,37 @@ describe('admitThemePack: unreadable input', () => {
       const verdict = admit(bad)
       expect(verdict).toEqual({ allowed: false, denials: [expect.objectContaining({ code: 'input-unreadable', at: 'pack' })] })
     }
-    expect(admit([]).allowed).toBe(false)
+    expect(admit([])).toEqual({ allowed: false, denials: [expect.objectContaining({ code: 'input-unreadable', at: 'pack' })] })
+  })
+
+  it('never treats an array as a pack, entry, mesh, texture or key, even with every field copied onto it', () => {
+    expectOnly(Object.assign([], golden()), 'input-unreadable')
+    const asArray = <V extends object>(v: V): V => Object.assign([], v) as unknown as V
+    expectDenied(addResources(golden(), asArray(golden().resources[0]!)), 'resource-entry')
+    expectDenied({ ...golden(), objects: [asArray(golden().objects[0]!), golden().objects[1]!] }, 'object-entry')
+    expectDenied({ ...golden(), tunings: [asArray(golden().tunings[0]!), ...golden().tunings.slice(1)] }, 'tuning-entry')
+    expectDenied(patchObject(golden(), 'chair', { meshes: [asArray({ lod: 0, vertices: 24, triangles: 12 })] }), 'object-mesh')
+    expectDenied(patchObject(golden(), 'chair', { textures: [asArray({ width: 256, height: 256, fourCC: 'DST1' })] }), 'object-texture')
+    expectDenied({ ...golden(), donorKeys: [asArray({ type: T.OBJD, group: 0, instance: 5n })] }, 'donor-keys')
+  })
+
+  it('stops at the cap on huge sparse lists instead of reporting every hole', () => {
+    const huge = (): unknown[] => {
+      const list: unknown[] = []
+      list.length = 1_000_000
+      return list
+    }
+    const bounded = (input: unknown, code: ThemePackDenyCode): void => {
+      const codes = codesOf(admit(input))
+      expect(codes).toContain(code)
+      expect(codes.length).toBeLessThan(2_000)
+    }
+    bounded({ ...golden(), objects: huge() }, 'object-list')
+    bounded({ ...golden(), tunings: huge() }, 'tuning-list')
+    bounded({ ...golden(), resources: huge() }, 'resource-list')
+    bounded(patchObject(golden(), 'chair', { meshes: huge() }), 'object-lods')
+    bounded(patchObject(golden(), 'chair', { textures: huge() }), 'object-texture')
+    bounded({ ...golden(), donorKeys: huge() }, 'donor-keys')
   })
 
   it('denies, and never throws, when reading the input throws', () => {
@@ -818,5 +848,104 @@ describe('admitThemePack: tunings and SimData', () => {
     const other = seedFor(PACK, 'cozy', 'elsewhere')
     expectDenied(patchResource(golden(), traitSim, { instance: id32(other), nameSeed: other }), 'simdata-pair')
     expectDenied(patchResource(golden(), traitSim, { instance: id32(other) }), 'simdata-pair')
+  })
+})
+
+describe('admitThemePack: review round 1 boundaries', () => {
+  const stbl = isRes(THEMEPACK_STRINGS_OWNER, THEMEPACK_STBL_TYPE)
+  const traitSim = isRes('cozy', THEMEPACK_SIMDATA_TYPE)
+  const traitSeed = seedFor(PACK, 'cozy', 'tuning')
+
+  it('still reports stbl-missing when the only STBL has the wrong owner', () => {
+    const codes = codesOf(admit(patchResource(golden(), stbl, { owner: 'cozy' })))
+    expect(codes).toEqual(expect.arrayContaining(['owner-type', 'stbl-missing']))
+  })
+
+  it('denies prototype names as tuning types and owners, and allows them as plain slugs', () => {
+    for (const tuningType of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expectDenied(patchTuning(golden(), 'cozy', { tuningType }), 'tuning-type')
+    }
+    for (const owner of ['__proto__', 'constructor', 'toString']) {
+      expectDenied(patchResource(golden(), isRes('lamp', T.DST), { owner }), 'owner')
+    }
+    expectAllowed(buildPack([{ id: 'constructor' }], [{ id: 'prototype', tuningType: 'buff', tuningClass: 'Buff' }], 'constructor'))
+  })
+
+  it('does not throw on values whose conversion to text throws', () => {
+    const hostile = { toString(): string { throw new Error('boom') }, [Symbol.toPrimitive](): string { throw new Error('boom') } }
+    for (const input of [
+      { ...golden(), packId: hostile },
+      patchResource(golden(), isRes('lamp', T.DST), { owner: hostile }),
+      patchTuning(golden(), 'cozy', { tuningType: hostile }),
+      patchResource(golden(), isRes('lamp', T.DST), { type: hostile })
+    ]) {
+      expect(() => admit(input)).not.toThrow()
+      expect(admit(input).allowed).toBe(false)
+    }
+  })
+
+  it('denies a hole in the resource list', () => {
+    const base = golden()
+    const holey = [...base.resources]
+    holey.length += 1
+    expectDenied({ ...base, resources: holey }, 'resource-entry')
+  })
+
+  it('denies SimData whose seed differs from its tuning only by case', () => {
+    expectOnly(patchResource(golden(), traitSim, { nameSeed: seedFor(PACK, 'cozy', 'TUNING') }), 'simdata-pair')
+  })
+
+  it('denies SimData with an ID of the wrong width', () => {
+    expectDenied(patchResource(golden(), traitSim, { instance: id64(traitSeed) }), 'instance-width')
+  })
+
+  it('allows locale 0xFF and an explicit English locale, and denies two of one non-English locale', () => {
+    expectAllowed(addResources(golden(), stblEntry(PACK, 0xff)))
+    expectAllowed(patchResource(golden(), stbl, { stblLocale: 0x00 }))
+    expectDenied(addResources(golden(), stblEntry(PACK, 0x08), stblEntry(PACK, 0x08)), 'stbl-duplicate-locale')
+  })
+
+  it('denies more COBJs than OBJDs, and strings as an object id', () => {
+    const extra = seedFor(PACK, 'lamp', 'cobj:extra')
+    expectOnly(addResources(golden(), { type: T.COBJ, group: 0, instance: id64(extra), byteLength: 64, nameSeed: extra, owner: 'lamp' }), 'object-swatches')
+    expectDenied(patchObject(golden(), 'lamp', { id: THEMEPACK_STRINGS_OWNER }), 'part-id')
+  })
+
+  it('keeps the SimData rule from the type when the class is bad', () => {
+    expectDenied(patchTuning(dropResource(golden(), traitSim), 'cozy', { tuningClass: 'Not Valid' }), 'simdata-missing')
+    const whim = buildPack([], [{ id: 'goal', tuningType: 'aspiration', tuningClass: 'Aspiration', simData: false }])
+    expectOnly(patchTuning(whim, 'goal', { tuningClass: 'Not Valid' }), 'tuning-class')
+  })
+
+  it('reports entry checks but not resource-count checks when the resource list is bad', () => {
+    const codes = codesOf(admit(patchTuning(patchObject({ ...golden(), resources: [] }, 'chair', { category: 'lighting' }), 'cozy', { tuningType: 'situation' })))
+    expect(codes).toEqual(expect.arrayContaining(['resource-list', 'object-category', 'tuning-type']))
+    for (const skipped of ['stbl-missing', 'object-incomplete', 'tuning-resource', 'simdata-missing'] as const) expect(codes).not.toContain(skipped)
+  })
+
+  it('caps textures at 24 per object and donor keys at 4096', () => {
+    const tex = { width: 8, height: 8, fourCC: 'DST1' }
+    expectAllowed(patchObject(golden(), 'chair', { textures: Array.from({ length: 24 }, () => tex) }))
+    expectDenied(patchObject(golden(), 'chair', { textures: Array.from({ length: 25 }, () => tex) }), 'object-texture')
+    const key = (i: number) => ({ type: T.OBJD, group: 0, instance: BigInt(i + 1) })
+    expectAllowed({ ...golden(), donorKeys: Array.from({ length: 4096 }, (_, i) => key(i)) })
+    expectDenied({ ...golden(), donorKeys: Array.from({ length: 4097 }, (_, i) => key(i)) }, 'donor-keys')
+  })
+
+  it('allows a 64-character class, and 1x1 textures; denies height 0', () => {
+    expectAllowed(patchTuning(golden(), 'warm-glow', { tuningClass: 'B' + 'a'.repeat(63) }))
+    expectAllowed(patchObject(golden(), 'chair', { textures: [{ width: 1, height: 1, fourCC: 'DST1' }] }))
+    expectOnly(patchObject(golden(), 'chair', { textures: [{ width: 256, height: 0, fourCC: 'DST1' }] }), 'object-texture')
+  })
+
+  it('denies donor keys whose instance is out of the uint64 range', () => {
+    for (const instance of [-1n, 2n ** 64n]) expectDenied({ ...golden(), donorKeys: [{ type: T.OBJD, group: 0, instance }] }, 'donor-keys')
+  })
+
+  it('makes the shared helpers throw on a type name that is not admitted', () => {
+    for (const name of ['constructor', '__proto__', 'situation']) {
+      expect(() => themePackIdWidth(name as ThemePackTuningType, 'Buff')).toThrow()
+      expect(() => themePackSimDataRule(name as ThemePackTuningType, 'Buff')).toThrow()
+    }
   })
 })

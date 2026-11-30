@@ -176,9 +176,17 @@ export const THEMEPACK_ID_RANGES: Readonly<Record<ThemePackIdWidth, { min: bigin
   31: { min: 0x40000000n, max: 0x7fffffffn }
 }
 
+/** The info for an admitted type; throws for any other name, prototype keys included. */
+function admittedTypeInfo(tuningType: ThemePackTuningType): ThemePackTuningTypeInfo {
+  if (typeof tuningType !== 'string' || !Object.hasOwn(THEMEPACK_TUNING_TYPES, tuningType)) {
+    throw new Error(`not an admitted Theme Pack tuning type: ${typeof tuningType === 'string' ? tuningType : typeof tuningType}`)
+  }
+  return THEMEPACK_TUNING_TYPES[tuningType]
+}
+
 /** The width a tuning's ID must use: the narrowest of its type's width and its class's width. */
 export function themePackIdWidth(tuningType: ThemePackTuningType, tuningClass: string): ThemePackIdWidth {
-  const byType = THEMEPACK_TUNING_TYPES[tuningType].idWidth
+  const byType = admittedTypeInfo(tuningType).idWidth
   if (byType === 31 || THEMEPACK_31_BIT_CLASSES.has(tuningClass)) return 31
   if (byType === 32 || THEMEPACK_32_BIT_CLASSES.has(tuningClass)) return 32
   return 64
@@ -186,7 +194,7 @@ export function themePackIdWidth(tuningType: ThemePackTuningType, tuningClass: s
 
 /** Whether this tuning must, may or must not ship a SimData companion. */
 export function themePackSimDataRule(tuningType: ThemePackTuningType, tuningClass: string): ThemePackSimDataRule {
-  const rule = THEMEPACK_TUNING_TYPES[tuningType].simData
+  const rule = admittedTypeInfo(tuningType).simData
   if (rule === 'optional' && THEMEPACK_SIMDATA_REQUIRED_CLASSES.has(`${tuningType}:${tuningClass}`)) return 'required'
   return rule
 }
@@ -201,6 +209,9 @@ export const THEMEPACK_CAPS = {
   maxTunings: 256,
   maxSwatchesPerObject: 8,
   maxTexturesPerSwatch: 3,
+  /** Entries in one object's `textures` list: maxTexturesPerSwatch × maxSwatchesPerObject. */
+  maxTexturesPerObject: 24,
+  maxDonorKeys: 4096,
   maxLodsPerObject: 3,
   maxLod0TrianglesDecor: 6_000,
   maxLod0TrianglesSeating: 10_000,
