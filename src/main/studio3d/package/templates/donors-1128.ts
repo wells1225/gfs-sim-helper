@@ -47,7 +47,7 @@ export const NOT_FROM_DONOR = [
   'COBJ: swatchColorsSortPriority (65535 on every donor; the compiler writes each color’s own sort order)',
   'COBJ: fallbackObjectKey (only the instance was measured on rug, side table and chairs; ours is the zero key)',
   'RCOL: modlOpaque20 (only bytes 4, 10, 11 and 12 were measured)',
-  'RCOL: matdUnknown2 (varies with EA’s own shader parameter set, which ours differs from)',
+  'RCOL: matdUnknown2 (0 in the profile; the encoder writes each MTRL block’s value byte count, as every live 1.129 MATD does)',
   'RCOL: LOD ids, LOD distances and MLOD groups (donors have 2 to 6 LODs; the compiler writes 3)',
   'RCOL: VRTF format codes (donors use packed vertices; the compiler writes float3/float3/float2)',
   'LITE: the lamp writes its own light at its own MODL instance with the donor’s measured values; only its height is scaled to the custom lamp, and the field names past intensity are inferred'

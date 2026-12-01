@@ -1320,7 +1320,13 @@ export const MATD_PARAM_HASHES = {
   NormalMap: 0x6e56548a,
   SpecularMap: 0xad528a60,
   UVScales: 0x420520e9,
-  AlphaMap: 0xc3faac4f
+  AlphaMap: 0xc3faac4f,
+  Diffuse: 0x637daa05,
+  /** The four float[4] params of the untagged scaleOffset MATD every live 1.129 mesh points at. */
+  PosOffset: 0x790ebf2c,
+  PosScale: 0x487648e5,
+  UVOffset: 0x57582869,
+  UVScale: 0x159ba53e
 } as const
 
 const MATD_PARAM_NAME_BY_HASH = new Map<number, string>(
@@ -1717,6 +1723,12 @@ export interface DecodedMeshMaterial {
   mtstEntry: number | null
 }
 
+/** The MATD a mesh's scaleOffset ref lands on (position and UV scale and offset). */
+export interface DecodedScaleOffset {
+  matdChunkIndex: number
+  matd: DecodedMatd
+}
+
 export interface ResolvedMesh {
   meshIndex: number
   name: number
@@ -1734,8 +1746,12 @@ export interface ResolvedMesh {
   /** This mesh's slice of the IBUF's decoded chain. */
   indices: Uint32Array | null
   material: DecodedMeshMaterial | null
+  /** Null when the mesh has no scaleOffset ref (0) or it could not be read. */
+  scaleOffset: DecodedScaleOffset | null
   /** Which chunk-ref reading landed on the right tag, per ref. */
-  refRules: Partial<Record<'material' | 'vertexFormat' | 'vertexBuffer' | 'indexBuffer' | 'mtstDefault', ChunkRefRule>>
+  refRules: Partial<
+    Record<'material' | 'vertexFormat' | 'vertexBuffer' | 'indexBuffer' | 'mtstDefault' | 'scaleOffset', ChunkRefRule>
+  >
   vrtf: DecodedVrtf | null
   /** What could not be resolved. A mesh with problems is still returned. */
   problems: string[]
@@ -1766,6 +1782,41 @@ function mtstDefaultEntry(rcol: DecodedRcol, mtst: DecodedMtst, mtstChunkIndex: 
 const MTST_DEFAULT_STATE = 0x2ea8fb98
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+const hasFloatParam = (matd: DecodedMatd, hash: number): boolean =>
+  matd.parameters.some((p) => p.fieldHash === hash && p.value.kind === 'float')
+
+/** A MATD's stored parameter value bytes, which every live 1.129 MTRL block writes as unknown2. */
+export const matdValueBytes = (matd: DecodedMatd): number => matd.parameters.reduce((sum, p) => sum + p.count * 4, 0)
+
+/** What a live 1.129 material MATD has that this one lacks: UVScales, and (MTRL) unknown2 = the value byte count. */
+export function materialMatdLiveProblems(matd: DecodedMatd): string[] {
+  const problems: string[] = []
+  if (!hasFloatParam(matd, MATD_PARAM_HASHES.UVScales)) problems.push('material MATD has no UVScales (draws one flat color)')
+  if (matd.blockTag === 'MTRL' && matd.unknown2 !== matdValueBytes(matd)) {
+    problems.push(`material MATD unknown2 ${matd.unknown2} is not its value byte count ${matdValueBytes(matd)}`)
+  }
+  return problems
+}
+
+/**
+ * What the live Sims 4 1.129 game needs on an object mesh that this one lacks (measured over 12,446 live MLODs): a
+ * scaleOffset ref to a MATD with PosScale and UVScale (without it the mesh draws invisible), and a material MATD that
+ * passes materialMatdLiveProblems. Empty when the mesh has all of it.
+ */
+export function liveRenderProblems(mesh: ResolvedMesh): string[] {
+  const problems: string[] = []
+  if (mesh.scaleOffset === null) {
+    problems.push('mesh has no scaleOffset MATD (draws invisible)')
+  } else {
+    for (const [name, hash] of [['PosScale', MATD_PARAM_HASHES.PosScale], ['UVScale', MATD_PARAM_HASHES.UVScale]] as const) {
+      if (!hasFloatParam(mesh.scaleOffset.matd, hash)) problems.push(`scaleOffset MATD has no ${name}`)
+    }
+  }
+  if (mesh.material === null) problems.push('mesh has no material MATD')
+  else problems.push(...materialMatdLiveProblems(mesh.material.matd))
+  return problems
+}
 
 /** Decodes the MLOD chunk at `mlodChunkIndex` and follows each mesh's refs to its VRTF, VBUF, IBUF and material. */
 export function resolveMlod(rcol: DecodedRcol, mlodChunkIndex: number): ResolvedMlod {
@@ -1859,6 +1910,14 @@ export function resolveMlod(rcol: DecodedRcol, mlodChunkIndex: number): Resolved
         }
       })
     }
+    let scaleOffset: DecodedScaleOffset | null = null
+    const scaleOffsetChunk = follow('scaleOffset', m.scaleOffset ?? 0, mlodChunkIndex, ['MATD'])
+    if (scaleOffsetChunk !== null) {
+      scaleOffset = attempt('scaleOffset', () => ({
+        matdChunkIndex: scaleOffsetChunk.index,
+        matd: decodeMatdChunk(scaleOffsetChunk.data)
+      }))
+    }
     return {
       meshIndex,
       name: m.name,
@@ -1875,6 +1934,7 @@ export function resolveMlod(rcol: DecodedRcol, mlodChunkIndex: number): Resolved
       vertices,
       indices,
       material,
+      scaleOffset,
       refRules,
       vrtf,
       problems

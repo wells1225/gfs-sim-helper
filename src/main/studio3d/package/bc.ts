@@ -517,7 +517,7 @@ export function encodeDstImage(
   view.setUint32(12, img.height >>> 0, true)
   view.setUint32(16, img.width >>> 0, true)
   view.setUint32(20, topMipBytes >>> 0, true)
-  view.setUint32(24, 0, true) // dwDepth
+  view.setUint32(24, 1, true) // dwDepth: 1 in every live EA DST1/DST5 header (1.129)
   view.setUint32(28, mipCount >>> 0, true)
   view.setUint32(76, 32, true) // ddspf.dwSize
   view.setUint32(80, DDPF_FOURCC, true)

@@ -2,7 +2,8 @@
 // to put into one .package with the pack's tunings and its one shared STBL.
 //
 // It reuses Studio 3D's encoders for every byte (DST, MLOD, MODL, OBJD, COBJ, LITE) and changes only what a pack needs:
-// - every seed is `simshelper:pack:<packId>:<objectId>:<rest>` and every instance is fnv64HighBit(seed) (plan §4.2);
+// - every seed is `simshelper:pack:<packId>:<objectId>:<rest>` and every instance is fnv64HighBit(seed) (plan §4.2),
+//   except OBJD and COBJ, which use fnv64Bit62(seed) (live 1.129 swatch switching);
 // - it writes no STBL: its catalog title and description come back as `strings` for the pack's one shared STBL;
 // - the OBJD can name a tuning of the same pack (plan §3) instead of the donor's.
 // It does not pack, decode or admit: TP-5 packs the whole pack, decodes the bytes and runs admitThemePack on them.
@@ -39,6 +40,7 @@ import {
   isPackObjectId,
   isPrintableAsciiText,
   objectStringKeyNames,
+  packCatalogObjectInstance,
   packObjectInstance,
   packObjectSeed,
   packStringKey
@@ -303,7 +305,8 @@ export function compilePackObject(input: PackObjectInput): PackObjectResult {
     const tuningId = input.customTuning?.id ?? donor.tuningId
     variants.forEach(({ sw, variantName }, i) => {
       const objSeed = seed('obj', sw.name)
-      const instance = packObjectInstance(objSeed)
+      // OBJD/COBJ only: bit 63 clear, bit 62 set (live 1.129 swatch switching).
+      const instance = packCatalogObjectInstance(objSeed)
       const objd = encodeObjd({
         name: variantName,
         tuning,

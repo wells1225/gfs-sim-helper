@@ -16,6 +16,7 @@ export {
   isPackId,
   isPackObjectId,
   objectStringKeyNames,
+  packCatalogObjectInstance,
   packObjectInstance,
   packObjectSeed,
   packStringKey

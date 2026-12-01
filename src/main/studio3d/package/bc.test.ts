@@ -137,6 +137,8 @@ describe('BC1 / BC3 & Sims 4 DST encoder', () => {
     expect(v.getUint32(12, true)).toBe(16)
     expect(v.getUint32(16, true)).toBe(16)
     expect(v.getUint32(20, true)).toBe(16 * 8)
+    // dwDepth is 1 in every live EA DST1/DST5 header (Sims 4 1.129, ClientDeltaBuild0), not 0.
+    expect(v.getUint32(24, true)).toBe(1)
     expect(v.getUint32(28, true)).toBe(5)
     expect(v.getUint32(76, true)).toBe(32)
     expect(v.getUint32(80, true)).toBe(0x4)
@@ -149,6 +151,7 @@ describe('BC1 / BC3 & Sims 4 DST encoder', () => {
     expect(dst5.format).toBe('DST5')
     expect(String.fromCharCode(...dst5.bytes.subarray(84, 88))).toBe('DST5')
     expect(dst5.bytes.length).toBe(128 + dst5.blockCount * 16)
+    expect(new DataView(dst5.bytes.buffer).getUint32(24, true)).toBe(1)
   })
 
   it('packs Sims 4 normal maps with X in alpha and Y in RGB', () => {

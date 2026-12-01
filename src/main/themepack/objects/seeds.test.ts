@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { fnv32, fnv64HighBit } from '../../maker/pack.ts'
-import { isPackObjectId, objectStringKeyNames, packObjectInstance, packObjectSeed, packStringKey } from './seeds.ts'
+import { fnv32, fnv64Bit62, fnv64HighBit } from '../../maker/pack.ts'
+import { isPackObjectId, objectStringKeyNames, packCatalogObjectInstance, packObjectInstance, packObjectSeed, packStringKey } from './seeds.ts'
 
 describe('pack object seeds', () => {
   it('builds simshelper:pack:<packId>:<objectId>:<rest>', () => {
@@ -23,6 +23,16 @@ describe('pack object seeds', () => {
     expect(packObjectInstance(seed)).toBe(fnv64HighBit(seed))
     expect(packObjectInstance(seed) >= 1n << 63n).toBe(true)
     expect(() => packObjectInstance('simshelper:studio3d:lamp:modl')).toThrow()
+  })
+
+  it('derives OBJD/COBJ catalog instances with bit 63 clear and bit 62 set, only from pack seeds', () => {
+    const seed = packObjectSeed('cozy', 'lamp', 'obj', 'original')
+    const id = packCatalogObjectInstance(seed)
+    expect(id).toBe(fnv64Bit62(seed))
+    expect(id >= 0x4000000000000000n && id <= 0x7fffffffffffffffn).toBe(true)
+    expect(id & 0x3fffffffffffffffn).toBe(packObjectInstance(seed) & 0x3fffffffffffffffn)
+    expect(() => packCatalogObjectInstance('simshelper:studio3d:lamp:obj')).toThrow()
+    expect(() => packCatalogObjectInstance('simshelper:pack:cozy:lamp:obj:café')).toThrow()
   })
 
   it('keys pack strings under the strings owner', () => {

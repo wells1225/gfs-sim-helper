@@ -97,6 +97,9 @@ export const K1_DECOR_DONOR_PROFILE: DonorProfile = {
       uvFloat2: VRTF_FORMAT.Float2
     },
     groups: {
+      // Live Sims 4 1.129 swatch test: OBJD/COBJ at group 0x80000000 with a bit-63 instance show every chip but place
+      // the first swatch's texture for all of them. Group 0 with a bit-63-clear, bit-62-set instance
+      // (studio3dCatalogInstance / packCatalogObjectInstance) switches cleanly in Buy Mode, on the lot and after reload.
       objd: 0x00000000,
       cobj: 0x00000000,
       modl: 0x00000000,

@@ -69,12 +69,14 @@ export {
   fnv32,
   fnv32HighBit,
   fnv64,
+  fnv64Bit62,
   fnv64HighBit,
   isPrintableAscii,
   makeStudio3dSeed,
   STBL_GROUP,
   stblInstanceId,
   studio3dHash32,
+  studio3dCatalogInstance,
   studio3dInstance,
   studio3dStblInstance
 } from './hash.ts'

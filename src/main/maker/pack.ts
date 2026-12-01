@@ -210,6 +210,15 @@ export function fnv64HighBit(text: string): bigint {
   return fnv64(text) | UINT64_HIGH_BIT
 }
 
+/**
+ * FNV-1 64-bit hash with bit 63 clear and bit 62 set (0x4000000000000000..0x7fffffffffffffff), wholly above EA's
+ * largest catalog ID. The 63-bit twin of the 31-bit custom ID rule. Live Sims 4 1.129: an OBJD/COBJ with bit 63 set
+ * shows every swatch chip but places the first swatch's texture for all of them; bit 63 clear switches cleanly.
+ */
+export function fnv64Bit62(text: string): bigint {
+  return (fnv64(text) & 0x3fffffffffffffffn) | 0x4000000000000000n
+}
+
 /** Builds a 64-bit STBL instance ID with the locale byte in the top byte (English = 0x00). */
 export function stblInstanceId(name: string, localeByte = 0x00): bigint {
   if (!Number.isInteger(localeByte) || localeByte < 0 || localeByte > 0xff) {

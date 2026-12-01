@@ -6,7 +6,7 @@
 // mesh, a texture or a key. No list is walked past its cap: a list over its cap gets one denial first, and only then
 // is the walk cut short. Every branch that skips a check is reached only after a denial was already recorded, and a
 // final backstop refuses to allow unless each resource's seed-to-instance match was positively verified.
-import { fnv32, fnv64HighBit, stblInstanceId } from '../maker/pack.ts'
+import { fnv32, fnv64Bit62, fnv64HighBit, stblInstanceId } from '../maker/pack.ts'
 import {
   THEMEPACK_CAPS,
   THEMEPACK_CLASS_PATTERN,
@@ -95,6 +95,7 @@ function kindOf(type: unknown): ResourceKind {
 
 function expectedId(width: ThemePackIdWidth, seed: string): bigint {
   if (width === 64) return fnv64HighBit(seed)
+  if (width === 63) return fnv64Bit62(seed)
   if (width === 32) return BigInt((fnv32(seed) | 0x80000000) >>> 0)
   return BigInt(((fnv32(seed) & 0x3fffffff) | 0x40000000) >>> 0)
 }
@@ -399,6 +400,11 @@ function checkResources(
 
     // Rules 14, 15, 24, 29: the instance is bound to the seed.
     let verified = false
+    // Object catalog resources (OBJD and COBJ) use 63-bit IDs in group 0: live Sims 4 1.129 fails to resolve them at
+    // group 0 with bit 63 set, and places the first swatch's texture for every swatch at any other group.
+    const isCatalog = kind === 'object' && (type === THEMEPACK_OBJECT_TYPES.OBJD || type === THEMEPACK_OBJECT_TYPES.COBJ)
+    const catalogGroupOk = !isCatalog || group === 0
+    if (groupOk && !catalogGroupOk) deny('group', at, 'an OBJD or COBJ must be in group 0x00000000')
     if (kind === 'stbl') {
       // Rule 16 counts only string tables owned by `strings`; any other owner was denied `owner` or `owner-type`.
       const counts = part === 'strings'
@@ -416,11 +422,11 @@ function checkResources(
       }
     } else if (isU64(instance)) {
       let width: ThemePackIdWidth | undefined
-      if (kind === 'object') width = 64
+      if (kind === 'object') width = isCatalog ? 63 : 64
       else if ((kind === 'tuning' || kind === 'simdata') && fits && isObject(part) && part.kind === 'tuning') width = part.width
       if (width !== undefined) verified = verifyId(width, instance, seed, at, deny)
     }
-    if (verified && fits && groupOk && instanceOk) verifiedCount += 1
+    if (verified && fits && groupOk && catalogGroupOk && instanceOk) verifiedCount += 1
   }
 
   // Rule 16. `stbls` holds only string tables owned by `strings`.
