@@ -4,7 +4,7 @@ import { admitPackage } from './admit.ts'
 import { encodeDstImage, packNormalMapRgba } from './bc.ts'
 import { encodeCobj } from './cobj.ts'
 import { decodePackage, liveRenderProblems } from './decode.ts'
-import { makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
+import { makeStudio3dSeed, studio3dCatalogInstance, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
 import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import { computeMeshBounds, encodeMlodResource, encodeModlResource } from './rcol.ts'
@@ -240,7 +240,8 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
     // 4. Encode OBJD + COBJ pair (same high-bit instance ID)
     const catalogGroup = studio3dInstance(makeStudio3dSeed(projectId, 'catalog-group'))
     const objSeed = makeStudio3dSeed(projectId, 'obj', sw.name)
-    const objInstance = studio3dInstance(objSeed)
+    // OBJD/COBJ only: bit 63 clear, bit 62 set (live 1.129 swatch switching).
+    const objInstance = studio3dCatalogInstance(objSeed)
 
     const objdBytes = encodeObjd({
       name: variantName,

@@ -95,7 +95,8 @@ describe('Neon encoder + Fable admitPackage + Opus independent decoder cross-val
 
     // OBJD <-> COBJ share high-bit instance ID
     expect(objdRes!.entry.instance).toBe(cobjRes!.entry.instance)
-    expect((objdRes!.entry.instance & 0x8000000000000000n) !== 0n).toBe(true)
+    // Live 1.129 swatch test: the catalog instance (OBJD/COBJ) has bit 63 clear and bit 62 set.
+    expect(objdRes!.entry.instance & 0xc000000000000000n).toBe(0x4000000000000000n)
 
     // STBL verification
     if (stblRes!.decoded.kind !== 'STBL') throw new Error('expected STBL')
@@ -487,7 +488,7 @@ describe('a lamp carries its own light (LITE)', () => {
 // Live Sims 4 1.129.39.1030 measurements (ClientDeltaBuild0): OBJD and COBJ at group 0 with a bit-63 instance do not
 // resolve, a mesh with no scaleOffset MATD draws nothing, and a material with no UVScales draws one flat color.
 describe('live 1.129 render fixes: compileObjectPackage', () => {
-  it('writes OBJD and COBJ in group 0x80000000 and every MLOD with a scaleOffset MATD and UVScales', () => {
+  it('writes OBJD and COBJ in group 0 with bit-62 catalog instances, and every MLOD with a scaleOffset MATD and UVScales', () => {
     const compiled = compileObjectPackage(createGoldenCubeInput({ donor: MEASURED_TEST_DONOR }))
     expect(compiled.ok, compiled.ok ? '' : compiled.reasons.join('\n')).toBe(true)
     if (!compiled.ok) return
@@ -495,7 +496,16 @@ describe('live 1.129 render fixes: compileObjectPackage', () => {
     for (const type of [RESOURCE_TYPES.OBJD, RESOURCE_TYPES.COBJ]) {
       const entries = decoded.resources.filter((r) => r.entry.type === type)
       expect(entries).toHaveLength(1)
-      expect(entries[0]!.entry.group).toBe(0x80000000)
+      // Live 1.129 swatch test: group 0, bit 63 clear and bit 62 set (studio3dCatalogInstance).
+      expect(entries[0]!.entry.group).toBe(0)
+      const instance = entries[0]!.entry.instance
+      expect(instance >= 0x4000000000000000n && instance <= 0x7fffffffffffffffn).toBe(true)
+    }
+    // Everything else keeps bit 63 set.
+    for (const r of decoded.resources) {
+      if (r.entry.type === RESOURCE_TYPES.OBJD || r.entry.type === RESOURCE_TYPES.COBJ) continue
+      if (r.entry.type === RESOURCE_TYPES.STBL) continue
+      expect(r.entry.instance >= 0x8000000000000000n).toBe(true)
     }
     let mlods = 0
     for (const res of decoded.resources) {

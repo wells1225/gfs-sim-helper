@@ -1,7 +1,7 @@
 // Name seeds, instance IDs and string keys for the objects in a Theme Pack (plan §4.2). Every object resource's seed is
-// `simshelper:pack:<packId>:<objectId>:<rest>` and its instance is fnv64HighBit(seed), so two objects in one pack can
+// `simshelper:pack:<packId>:<objectId>:<rest>` and its instance is fnv64HighBit(seed) (OBJD and COBJ: fnv64Bit62), so two objects in one pack can
 // never share a seed or an instance: their seeds differ in the object id, which is unique across the pack.
-import { fnv32, fnv64HighBit } from '../../maker/pack.ts'
+import { fnv32, fnv64Bit62, fnv64HighBit } from '../../maker/pack.ts'
 import { THEMEPACK_ID_PATTERN, THEMEPACK_NAMESPACE_PREFIX, THEMEPACK_STRINGS_OWNER } from '../../../shared/themepack.ts'
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/
@@ -37,6 +37,17 @@ export function packObjectInstance(seed: string): bigint {
     throw new Error(`a Theme Pack seed must be printable ASCII starting with "${THEMEPACK_NAMESPACE_PREFIX}"`)
   }
   return fnv64HighBit(seed)
+}
+
+/**
+ * The 64-bit catalog instance of an object's OBJD and COBJ: fnv64 of the seed with bit 63 clear and bit 62 set. Live
+ * Sims 4 1.129: with bit 63 set, every swatch chip places the first swatch's texture; with it clear swatches switch.
+ */
+export function packCatalogObjectInstance(seed: string): bigint {
+  if (!isPrintableAsciiText(seed) || !seed.startsWith(THEMEPACK_NAMESPACE_PREFIX)) {
+    throw new Error(`a Theme Pack seed must be printable ASCII starting with "${THEMEPACK_NAMESPACE_PREFIX}"`)
+  }
+  return fnv64Bit62(seed)
 }
 
 /**

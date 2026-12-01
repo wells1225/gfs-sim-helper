@@ -17,6 +17,7 @@ import {
   fnv32,
   fnv32HighBit,
   fnv64,
+  fnv64Bit62,
   fnv64HighBit,
   packDbpf,
   packTs4Script,
@@ -56,6 +57,15 @@ describe('FNV-1 hashing (multiply then XOR)', () => {
 
     expect(fnv64('foobar') & 0x8000000000000000n).toBe(0n)
     expect(fnv64HighBit('foobar')).toBe(0xb40d8765a4dda9c2n)
+  })
+
+  it('clears bit 63 and sets bit 62 on fnv64Bit62, keeping the low 62 bits (object catalog IDs, live 1.129)', () => {
+    expect(fnv64Bit62('foobar')).toBe(0x740d8765a4dda9c2n)
+    for (const seed of ['a', 'foobar', 'simshelper:pack:cozy:lamp:obj:original', 'simshelper:studio3d:p1:obj:Ivory']) {
+      const id = fnv64Bit62(seed)
+      expect(id >= 0x4000000000000000n && id <= 0x7fffffffffffffffn).toBe(true)
+      expect(id & 0x3fffffffffffffffn).toBe(fnv64(seed) & 0x3fffffffffffffffn)
+    }
   })
 
   it('places the locale byte in the top byte of stblInstanceId', () => {

@@ -219,9 +219,15 @@ describe('compileSwatchPackage', () => {
         const posScale = mesh.scaleOffset?.matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.PosScale)
         expect(posScale?.value).toEqual({ kind: 'float', values: [1, 1, 1, 1] })
       }
-      // Live 1.129: OBJD and COBJ in group 0x80000000.
+      // Live 1.129 swatch test: OBJD and COBJ in group 0 with bit 63 clear and bit 62 set, so each chip places its
+      // own texture; MODL, MLOD and DST keep bit 63.
       for (const r of result.resources) {
-        if (r.type === RESOURCE_TYPES.OBJD || r.type === RESOURCE_TYPES.COBJ) expect(r.group).toBe(0x80000000)
+        if (r.type === RESOURCE_TYPES.OBJD || r.type === RESOURCE_TYPES.COBJ) {
+          expect(r.group).toBe(0)
+          expect(r.instance >= 0x4000000000000000n && r.instance <= 0x7fffffffffffffffn).toBe(true)
+        } else if (r.type === RESOURCE_TYPES.MODL || r.type === RESOURCE_TYPES.MLOD || r.type === RESOURCE_TYPES.DST) {
+          expect(r.instance >= 0x8000000000000000n).toBe(true)
+        }
       }
 
       expect(admitPackage({

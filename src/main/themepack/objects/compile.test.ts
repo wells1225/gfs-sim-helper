@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { fnv32, fnv64HighBit } from '../../maker/pack.ts'
+import { fnv32, fnv64Bit62, fnv64HighBit } from '../../maker/pack.ts'
 import { THEMEPACK_CAPS, THEMEPACK_OBJECT_TYPES as T } from '../../../shared/themepack.ts'
 import {
   decodeCobj,
@@ -17,7 +17,7 @@ import { MTST_SWATCH_STATE } from '../../studio3d/package/swatch.ts'
 import { MATD_PARAM_HASHES } from '../../studio3d/package/types.ts'
 import { shippedDonorProfile } from '../../studio3d/package/templates/donors-1128.ts'
 import { compilePackObject, type CompiledPackObject, type PackObjectInput, type PackObjectIssueCode } from './compile.ts'
-import { packStringKey } from './seeds.ts'
+import { packCatalogObjectInstance, packStringKey } from './seeds.ts'
 import { chairInput, lampInput, PACK_ID, swatch } from './test-fixtures.ts'
 
 function compiled(input: PackObjectInput): CompiledPackObject {
@@ -35,14 +35,15 @@ function refusal(input: PackObjectInput): PackObjectIssueCode[] {
 const ofType = (object: CompiledPackObject, type: number) => object.resources.filter((r) => r.entry.type === type)
 
 describe('compilePackObject resources', () => {
-  it('seeds every resource under the pack and object, with fnv64HighBit instances and exact byte lengths', () => {
+  it('seeds every resource under the pack and object, with fnv64HighBit instances (OBJD/COBJ: fnv64Bit62) and exact byte lengths', () => {
     for (const object of [compiled(lampInput()), compiled(chairInput())]) {
       const id = object.objectEntry.id
       for (const { resource, entry } of object.resources) {
         expect(entry.owner).toBe(id)
         expect(entry.nameSeed.startsWith(`simshelper:pack:${PACK_ID}:${id}:`)).toBe(true)
         expect(entry.nameSeed).toMatch(/^[\x20-\x7e]+$/)
-        expect(entry.instance).toBe(fnv64HighBit(entry.nameSeed))
+        const catalog = entry.type === T.OBJD || entry.type === T.COBJ
+        expect(entry.instance).toBe(catalog ? fnv64Bit62(entry.nameSeed) : fnv64HighBit(entry.nameSeed))
         expect(entry.byteLength).toBe(resource.data.length)
         expect([entry.type, entry.group, entry.instance]).toEqual([resource.type, resource.group, resource.instance])
       }
@@ -178,11 +179,20 @@ describe('live 1.129 render fixes (Theme Pack objects)', () => {
     swatch('rose', [220, 160, 170, 255]),
     swatch('cream', [245, 235, 215, 255])
   ]
-  it('puts every OBJD and COBJ in group 0x80000000', () => {
+  // Live 1.129 swatch test: group 0x80000000 with bit 63 set placed the first swatch's texture for every chip; group 0
+  // with bit 63 clear and bit 62 set switched cleanly. Only OBJD and COBJ change; MODL, MLOD, DST and LITE keep bit 63.
+  it('puts every OBJD and COBJ in group 0 at its bit-62 catalog instance, and keeps bit 63 on the rest', () => {
     for (const object of [compiled(lampInput()), compiled(chairInput({ swatches: threeColors() }))]) {
       const keyed = [...ofType(object, T.OBJD), ...ofType(object, T.COBJ)]
       expect(keyed.length).toBeGreaterThan(0)
-      for (const r of keyed) expect(r.entry.group).toBe(0x80000000)
+      for (const r of keyed) {
+        expect(r.entry.group).toBe(0)
+        expect(r.entry.instance).toBe(packCatalogObjectInstance(r.entry.nameSeed))
+        expect(r.entry.instance >= 0x4000000000000000n && r.entry.instance <= 0x7fffffffffffffffn).toBe(true)
+      }
+      for (const type of [T.MODL, T.MLOD, T.DST]) {
+        for (const r of ofType(object, type)) expect(r.entry.instance >= 0x8000000000000000n).toBe(true)
+      }
     }
   })
 

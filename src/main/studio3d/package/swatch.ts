@@ -20,7 +20,7 @@ import {
   materialMatdLiveProblems,
   type ResourceKey
 } from './decode.ts'
-import { fnv32, makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
+import { fnv32, makeStudio3dSeed, studio3dCatalogInstance, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
 import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import {
@@ -500,7 +500,8 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     const objInstances: bigint[] = []
     for (const { sw, variantName } of variants) {
       const objSeed = makeStudio3dSeed(projectId, 'obj', sw.name)
-      const objInstance = studio3dInstance(objSeed)
+      // OBJD/COBJ only: bit 63 clear, bit 62 set (live 1.129 swatch switching).
+      const objInstance = studio3dCatalogInstance(objSeed)
       objInstances.push(objInstance)
       const objd = encodeObjd({
         name: variantName,

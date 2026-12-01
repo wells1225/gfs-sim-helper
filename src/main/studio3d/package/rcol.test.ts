@@ -16,6 +16,7 @@ import {
   privateChunkRef
 } from './rcol.ts'
 import { shippedDonorProfile } from './templates/donors-1128.ts'
+import { fnv64Bit62, makeStudio3dSeed, studio3dCatalogInstance, studio3dInstance } from './hash.ts'
 import { MATD_PARAM_HASHES, MTST_STATE_HASHES, RESOURCE_TYPES, SHADER_HASHES } from './types.ts'
 
 describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixtures', () => {
@@ -338,14 +339,25 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
   }
 })
 
-describe('live 1.129 render fixes: OBJD and COBJ group', () => {
-  it('puts OBJD and COBJ in group 0x80000000 (group 0 with a bit-63 instance does not resolve in 1.129)', () => {
-    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.objd).toBe(0x80000000)
-    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.cobj).toBe(0x80000000)
+describe('live 1.129 swatch fix: OBJD and COBJ group', () => {
+  // Live 1.129 swatch test: group 0x80000000 with a bit-63 instance placed the first swatch's texture for every chip;
+  // group 0 with a bit-63-clear, bit-62-set instance switched cleanly.
+  it('keeps OBJD and COBJ in group 0', () => {
+    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.objd).toBe(0)
+    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.cobj).toBe(0)
     for (const archetype of ['lamp', 'dining-chair', 'rug'] as const) {
       const groups = shippedDonorProfile(archetype).rcol.groups
-      expect(groups.objd).toBe(0x80000000)
-      expect(groups.cobj).toBe(0x80000000)
+      expect(groups.objd).toBe(0)
+      expect(groups.cobj).toBe(0)
     }
+  })
+
+  it('derives Studio 3D catalog instances with bit 63 clear and bit 62 set, only from Studio 3D seeds', () => {
+    const seed = makeStudio3dSeed('p1', 'obj', 'original')
+    const id = studio3dCatalogInstance(seed)
+    expect(id).toBe(fnv64Bit62(seed))
+    expect(id >= 0x4000000000000000n && id <= 0x7fffffffffffffffn).toBe(true)
+    expect(id & 0x3fffffffffffffffn).toBe(studio3dInstance(seed) & 0x3fffffffffffffffn)
+    expect(() => studio3dCatalogInstance('simshelper:pack:cozy:lamp:obj')).toThrow()
   })
 })
