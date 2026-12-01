@@ -11,7 +11,15 @@ import { admitPackage } from './admit.ts'
 import { encodeDstImage, packNormalMapRgba } from './bc.ts'
 import { encodeCobj } from './cobj.ts'
 import { compileObjectPackage, type CompileObjectResult } from './compile.ts'
-import { decodeMatdChunk, decodeMtstChunk, decodePackage, findRefChunk, type ResourceKey } from './decode.ts'
+import {
+  decodeMatdChunk,
+  decodeMtstChunk,
+  decodePackage,
+  findRefChunk,
+  liveRenderProblems,
+  materialMatdLiveProblems,
+  type ResourceKey
+} from './decode.ts'
 import { fnv32, makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
 import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
@@ -23,8 +31,11 @@ import {
   encodeModlResource,
   encodeMtstChunk,
   encodeRcolContainer,
+  encodeScaleOffsetMatdChunk,
   encodeVbufChunk,
   encodeVrtfChunk,
+  MATERIAL_UV_SCALES,
+  matdUnknown2Option,
   privateChunkRef,
   type MatdParamInput,
   type RcolChunkEntry
@@ -255,9 +266,9 @@ export interface SwatchMaterial {
 
 /**
  * One MLOD resource whose mesh points at an MTST holding one MATD per color, laid out the way the game's own object
- * MLODs are: [MLOD, VRTF, VBUF, IBUF, MTST, MATD 0..k-1]. Chunk 0's refs read the same under both rules (§5.2). The
- * MTST's refs use the s4pi reading (chunk N), which every MTST in the game's packages follows, and its default ref is
- * 0, as in every one of them. The Theme Pack object compiler (themepack/objects/compile.ts) uses it too.
+ * MLODs are: [MLOD, VRTF, VBUF, IBUF, MTST, MATD 0..k-1, scaleOffset MATD]. Chunk 0's refs read the same under both
+ * rules (§5.2). The MTST's refs use the s4pi reading (chunk N), which every MTST in the game's packages follows, and
+ * its default ref is 0, as in every one of them. The Theme Pack object compiler (themepack/objects/compile.ts) uses it too.
  */
 export function encodeSwatchMlod(input: {
   mlodKey: TGIKey
@@ -272,11 +283,14 @@ export function encodeSwatchMlod(input: {
   const at = (type: number): TGIKey => ({ type, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance })
   const mtstIndex = 4
   const matdIndex = (i: number): number => 5 + i
+  // The untagged scaleOffset MATD every live 1.129 mesh has goes last, after the color MATDs.
+  const scaleOffsetIndex = matdIndex(materials.length)
 
   const matdChunks: RcolChunkEntry[] = materials.map((m) => {
     const params: MatdParamInput[] = [{ fieldHash: MATD_PARAM_HASHES.DiffuseMap, kind: 'texture', key: m.diffuseKey }]
     if (m.normalKey !== undefined) params.push({ fieldHash: MATD_PARAM_HASHES.NormalMap, kind: 'texture', key: m.normalKey })
     if (m.specularKey !== undefined) params.push({ fieldHash: MATD_PARAM_HASHES.SpecularMap, kind: 'texture', key: m.specularKey })
+    params.push(MATERIAL_UV_SCALES)
     return {
       key: at(RESOURCE_TYPES.MATD),
       data: encodeMatdChunk({
@@ -287,7 +301,7 @@ export function encodeSwatchMlod(input: {
         isPaintingSurface: rcol.isPaintingSurface,
         paramBlockTag: rcol.matdTag,
         unknown1: rcol.matdUnknown1,
-        unknown2: rcol.matdUnknown2,
+        ...matdUnknown2Option(rcol),
         unknown3: rcol.matdUnknown3,
         params
       })
@@ -326,7 +340,8 @@ export function encodeSwatchMlod(input: {
           minVertexIndex: 0,
           vertexCount,
           primitiveCount: mesh.indices.length / 3,
-          bounds: computeMeshBounds(mesh.positions)
+          bounds: computeMeshBounds(mesh.positions),
+          scaleOffsetRef: privateChunkRef(scaleOffsetIndex)
         }
       ]
     })
@@ -355,7 +370,13 @@ export function encodeSwatchMlod(input: {
     version: rcol.rcolVersion,
     publicChunks: 1,
     unused: 0,
-    chunks: [mlodChunk, ...geometry, mtstChunk, ...matdChunks],
+    chunks: [
+      mlodChunk,
+      ...geometry,
+      mtstChunk,
+      ...matdChunks,
+      { key: { type: RESOURCE_TYPES.MATD, group: rcol.chunkKeyGroup, instance: 0n }, data: encodeScaleOffsetMatdChunk(rcol) }
+    ],
     externalKeys: []
   })
 }
@@ -569,10 +590,11 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
         let vertices = 0
         let triangles = 0
         for (const mesh of d.value.lod.meshes) {
-          for (const field of ['vertexFormat', 'vertexBuffer', 'indexBuffer', 'material'] as const) {
+          for (const field of ['vertexFormat', 'vertexBuffer', 'indexBuffer', 'material', 'scaleOffset'] as const) {
             if (mesh.refRules[field] !== 'both') problems.push(`LOD${lod} ${field} ref resolved via "${mesh.refRules[field] ?? 'nothing'}" instead of "both"`)
           }
           problems.push(...mesh.problems.map((p) => `LOD${lod}: ${p}`))
+          problems.push(...liveRenderProblems(mesh).map((p) => `LOD${lod}: ${p}`))
           vertices += mesh.vertexCount
           triangles += mesh.primitiveCount
           // The mesh's material ref (chunk 0, read the same both ways) lands on the one MTST. Its default is 0 here as
@@ -601,6 +623,7 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
             }
             if (entry.state !== MTST_SWATCH_STATE) problems.push(`LOD${lod} MTST entry ${i} state is not the swatch state`)
             const matd = decodeMatdChunk(hit.chunk.data)
+            problems.push(...materialMatdLiveProblems(matd).map((p) => `LOD${lod} MTST entry ${i}: ${p}`))
             const m = materials[i]!
             const reaches = (got: ResourceKey | null, want: TGIKey | undefined) =>
               want === undefined ? got === null : got !== null && packedDsts.has(tgiMapKey(got)) && tgiMapKey(got) === tgiMapKey(want)

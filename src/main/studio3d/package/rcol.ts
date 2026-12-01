@@ -337,7 +337,8 @@ export function encodeMatdChunk(input: {
   writeTag4(blockBytes, 0, input.paramBlockTag)
   blockView.setUint32(4, (input.unknown1 ?? 0) >>> 0, true)
   if (input.paramBlockTag === 'MTRL') {
-    blockView.setUint16(8, (input.unknown2 ?? 0) & 0xffff, true)
+    // Every live 1.129 MTRL block (47,150 of 47,150) stores its value byte count here; a given value still wins.
+    blockView.setUint16(8, (input.unknown2 ?? valueBytesTotal) & 0xffff, true)
     blockView.setUint16(10, (input.unknown3 ?? 0) & 0xffff, true)
   } else {
     blockView.setUint32(8, valueBytesTotal >>> 0, true)
@@ -371,6 +372,39 @@ export function encodeMatdChunk(input: {
   }
   out.set(blockBytes, headerSize)
   return out
+}
+
+/**
+ * The untagged MATD every live 1.129 object mesh points at through its scaleOffset ref (measured over 12,446 live MLODs).
+ * Without it the game draws the mesh invisible. Our positions are Float3 and UVs Float2, so the scales are 1 and the
+ * offsets 0.
+ */
+export function encodeScaleOffsetMatdChunk(rcol: DonorRcolConfig): Uint8Array {
+  return encodeMatdChunk({
+    version: rcol.matdVersion,
+    materialNameHash: 0,
+    shaderHash: 0,
+    isVideoSurface: 0,
+    isPaintingSurface: 0,
+    paramBlockTag: rcol.matdTag,
+    unknown1: 0,
+    unknown2: 64,
+    unknown3: 0,
+    params: [
+      { fieldHash: MATD_PARAM_HASHES.PosOffset, kind: 'float', values: [0, 0, 0, 0] },
+      { fieldHash: MATD_PARAM_HASHES.PosScale, kind: 'float', values: [1, 1, 1, 1] },
+      { fieldHash: MATD_PARAM_HASHES.UVOffset, kind: 'float', values: [0, 0, 0, 0] },
+      { fieldHash: MATD_PARAM_HASHES.UVScale, kind: 'float', values: [1, 1, 1, 1] }
+    ]
+  })
+}
+
+/** UVScales for a material MATD: 12,445 of 12,446 live meshes carry it; without it UVs scale to 0 (one flat color). */
+export const MATERIAL_UV_SCALES: MatdParamInput = { fieldHash: MATD_PARAM_HASHES.UVScales, kind: 'float', values: [1, 1, 0, 0] }
+
+/** The donor's MTRL unknown2, or nothing when it is 0 so encodeMatdChunk writes the live value byte count. */
+export function matdUnknown2Option(rcol: DonorRcolConfig): { unknown2?: number } {
+  return rcol.matdUnknown2 !== 0 ? { unknown2: rcol.matdUnknown2 } : {}
 }
 
 export interface MtstEntryInput {
@@ -606,6 +640,7 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
     if (specularKey !== undefined) {
       params.push({ fieldHash: MATD_PARAM_HASHES.SpecularMap, kind: 'texture', key: specularKey })
     }
+    params.push(MATERIAL_UV_SCALES)
     return params
   }
 
@@ -635,7 +670,7 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
           isPaintingSurface: rcol.isPaintingSurface,
           paramBlockTag: rcol.matdTag,
           unknown1: rcol.matdUnknown1,
-          unknown2: rcol.matdUnknown2,
+          ...matdUnknown2Option(rcol),
           unknown3: rcol.matdUnknown3,
           params: buildMatdParams(sw.diffuseKey, sw.normalKey, sw.specularKey)
         })
@@ -644,7 +679,8 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
     const mtstBytes = encodeMtstChunk({
       version: rcol.mtstVersion,
       nameHash: input.mtstNameHash ?? input.materialNameHash,
-      defaultMaterialRef: privateChunkRef(5),
+      // 0 as in every live MTST; live Round Y showed a non-zero default hangs the world load.
+      defaultMaterialRef: 0,
       entries: mtstEntries
     })
     extraChunks.push({
@@ -663,7 +699,7 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
       isPaintingSurface: rcol.isPaintingSurface,
       paramBlockTag: rcol.matdTag,
       unknown1: rcol.matdUnknown1,
-      unknown2: rcol.matdUnknown2,
+      ...matdUnknown2Option(rcol),
       unknown3: rcol.matdUnknown3,
       params: buildMatdParams(input.diffuseKey, input.normalKey, input.specularKey)
     })
@@ -673,6 +709,8 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
     })
   }
 
+  // The scaleOffset MATD goes last, so the existing chunk indices stay put and chunk 0's ref reads the same both ways.
+  const scaleOffsetIndex = 4 + extraChunks.length
   const mlodBytes = encodeMlodChunk({
     version: rcol.mlodVersion,
     meshes: [
@@ -690,7 +728,8 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
         minVertexIndex: 0,
         vertexCount,
         primitiveCount,
-        bounds
+        bounds,
+        scaleOffsetRef: privateChunkRef(scaleOffsetIndex)
       }
     ]
   })
@@ -700,7 +739,8 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
     { key: { type: RESOURCE_TYPES.VRTF, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance }, data: vrtfBytes },
     { key: { type: RESOURCE_TYPES.VBUF, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance }, data: vbufBytes },
     { key: { type: RESOURCE_TYPES.IBUF, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance }, data: ibufBytes },
-    ...extraChunks
+    ...extraChunks,
+    { key: { type: RESOURCE_TYPES.MATD, group: rcol.chunkKeyGroup, instance: 0n }, data: encodeScaleOffsetMatdChunk(rcol) }
   ]
 
   return encodeRcolContainer({

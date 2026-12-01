@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { encodeCobj } from './cobj.ts'
-import { decodeCobj } from './decode.ts'
+import { decodeCobj, decodeMatdChunk, decodeMtstChunk, decodeRcol, resolveMlod } from './decode.ts'
 import { K1_DECOR_DONOR_PROFILE, buildCubeGeometry } from './k1-cube.ts'
 import { encodeObjd, encodeObjdKeyList } from './objd.ts'
 import {
@@ -12,8 +12,10 @@ import {
   encodeMlodResource,
   encodeModlResource,
   encodeMtstChunk,
+  encodeScaleOffsetMatdChunk,
   privateChunkRef
 } from './rcol.ts'
+import { shippedDonorProfile } from './templates/donors-1128.ts'
 import { MATD_PARAM_HASHES, MTST_STATE_HASHES, RESOURCE_TYPES, SHADER_HASHES } from './types.ts'
 
 describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixtures', () => {
@@ -199,7 +201,8 @@ describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixture
     const mlodView = new DataView(mlod.buffer)
     expect(mlodView.getInt32(4, true)).toBe(1) // publicChunks
     expect(mlodView.getInt32(12, true)).toBe(0) // externalCount
-    expect(mlodView.getInt32(16, true)).toBe(5) // MLOD, VRTF, VBUF, IBUF, MATD
+    // MLOD, VRTF, VBUF, IBUF, MATD, then the untagged scaleOffset MATD every live 1.129 mesh points at.
+    expect(mlodView.getInt32(16, true)).toBe(6)
 
     const modlKey = { type: RESOURCE_TYPES.MODL, group: 0, instance: 0x800000000000bbbbn }
     const modl = encodeModlResource({
@@ -211,5 +214,138 @@ describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixture
     const modlView = new DataView(modl.buffer)
     expect(modlView.getInt32(12, true)).toBe(1) // externalCount
     expect(modlView.getInt32(16, true)).toBe(1) // internalCount
+  })
+})
+
+// Live Sims 4 1.129.39.1030 (ClientDeltaBuild0) measurements behind these fixes: every one of 12,446 live object MLOD
+// meshes (shadow meshes aside) has a scaleOffset ref to an untagged MATD, 12,445 of them carry UVScales in their material
+// MATD, and all 47,150 live MTRL MATDs store unknown2 = the parameter value byte count. A live game test showed a mesh
+// with no scaleOffset MATD draws nothing, and a material with no UVScales draws one flat color.
+describe('live 1.129 render fixes: RCOL encoders', () => {
+  const diffuseKey = { type: RESOURCE_TYPES.DST, group: 0, instance: 0x800000000000aaaan }
+  const mlodKey = { type: RESOURCE_TYPES.MLOD, group: 0, instance: 0x800000000000bbbbn }
+  const geom = buildCubeGeometry(0.5)
+  const valueBytes = (matd: ReturnType<typeof decodeMatdChunk>): number =>
+    matd.parameters.reduce((sum, p) => sum + p.count * 4, 0)
+  const floatParam = (matd: ReturnType<typeof decodeMatdChunk>, hash: number): number[] | null => {
+    const p = matd.parameters.find((x) => x.fieldHash === hash)
+    return p !== undefined && p.value.kind === 'float' ? p.value.values : null
+  }
+
+  it('names the live scaleOffset and UV parameter hashes (fnv32 of the lowercase names)', () => {
+    expect(MATD_PARAM_HASHES.PosOffset).toBe(0x790ebf2c)
+    expect(MATD_PARAM_HASHES.PosScale).toBe(0x487648e5)
+    expect(MATD_PARAM_HASHES.UVOffset).toBe(0x57582869)
+    expect(MATD_PARAM_HASHES.UVScale).toBe(0x159ba53e)
+    expect(MATD_PARAM_HASHES.Diffuse).toBe(0x637daa05)
+    expect(MATD_PARAM_HASHES.UVScales).toBe(0x420520e9)
+  })
+
+  it('writes MTRL unknown2 as the value byte count unless one is given', () => {
+    const matd = decodeMatdChunk(
+      encodeMatdChunk({
+        version: 0x103,
+        materialNameHash: 1,
+        shaderHash: SHADER_HASHES.Phong,
+        paramBlockTag: 'MTRL',
+        params: [
+          { fieldHash: MATD_PARAM_HASHES.DiffuseMap, kind: 'texture', key: diffuseKey },
+          { fieldHash: MATD_PARAM_HASHES.UVScales, kind: 'float', values: [1, 1, 0, 0] }
+        ]
+      })
+    )
+    expect(matd.unknown2).toBe(32)
+    expect(matd.unknown2).toBe(valueBytes(matd))
+    const given = decodeMatdChunk(
+      encodeMatdChunk({ version: 0x103, materialNameHash: 1, shaderHash: 0, paramBlockTag: 'MTRL', unknown2: 7, params: [] })
+    )
+    expect(given.unknown2).toBe(7)
+  })
+
+  it('encodes the untagged scaleOffset MATD the way every live mesh has it', () => {
+    const rcol = K1_DECOR_DONOR_PROFILE.rcol
+    const matd = decodeMatdChunk(encodeScaleOffsetMatdChunk(rcol))
+    expect(matd.version).toBe(rcol.matdVersion)
+    expect(matd.materialNameHash).toBe(0)
+    expect(matd.shaderHash).toBe(0)
+    expect(matd.isVideoSurface).toBe(0)
+    expect(matd.isPaintingSurface).toBe(0)
+    expect(matd.blockTag).toBe(rcol.matdTag)
+    expect(matd.unknown1).toBe(0)
+    expect(matd.unknown2).toBe(64)
+    expect(matd.unknown3).toBe(0)
+    expect(matd.parameters.map((p) => [p.fieldHash, p.dataType, p.count])).toEqual([
+      [MATD_PARAM_HASHES.PosOffset, 1, 4],
+      [MATD_PARAM_HASHES.PosScale, 1, 4],
+      [MATD_PARAM_HASHES.UVOffset, 1, 4],
+      [MATD_PARAM_HASHES.UVScale, 1, 4]
+    ])
+    expect(floatParam(matd, MATD_PARAM_HASHES.PosOffset)).toEqual([0, 0, 0, 0])
+    expect(floatParam(matd, MATD_PARAM_HASHES.PosScale)).toEqual([1, 1, 1, 1])
+    expect(floatParam(matd, MATD_PARAM_HASHES.UVOffset)).toEqual([0, 0, 0, 0])
+    expect(floatParam(matd, MATD_PARAM_HASHES.UVScale)).toEqual([1, 1, 1, 1])
+  })
+
+  for (const swatchCount of [1, 2, 5]) {
+    it(`puts the scaleOffset MATD last and points the mesh at it under both readings (${swatchCount} color(s))`, () => {
+      const rcol = shippedDonorProfile('lamp').rcol
+      const swatchMaterials =
+        swatchCount > 1
+          ? Array.from({ length: swatchCount }, (_, i) => ({
+              materialNameHash: 0x100 + i,
+              variantHash: 0x200 + i,
+              stateHash: 0,
+              diffuseKey: { ...diffuseKey, instance: diffuseKey.instance + BigInt(i) }
+            }))
+          : undefined
+      const bytes = encodeMlodResource({
+        mlodKey,
+        meshNameHash: 0x44444444,
+        materialNameHash: 0x55555555,
+        mesh: { lod: 0, ...geom },
+        bounds: computeMeshBounds(geom.positions),
+        diffuseKey,
+        rcol,
+        ...(swatchMaterials !== undefined ? { swatchMaterials } : {})
+      })
+      const decoded = decodeRcol(bytes)
+      const materialTags = swatchCount > 1 ? ['MTST', ...Array<string>(swatchCount).fill('MATD')] : ['MATD']
+      expect(decoded.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', ...materialTags, 'MATD'])
+      const last = decoded.chunks[decoded.chunks.length - 1]!
+      expect(last.key).toEqual({ type: RESOURCE_TYPES.MATD, group: rcol.chunkKeyGroup, instance: 0n })
+
+      const resolved = resolveMlod(decoded, 0)
+      const mesh = resolved.meshes[0]!
+      expect(mesh.problems).toEqual([])
+      expect(resolved.mlod.meshes[0]!.scaleOffset).toBe(privateChunkRef(last.index))
+      expect(mesh.refRules.scaleOffset).toBe('both')
+      expect(mesh.scaleOffset?.matdChunkIndex).toBe(last.index)
+      expect(floatParam(mesh.scaleOffset!.matd, MATD_PARAM_HASHES.PosScale)).toEqual([1, 1, 1, 1])
+
+      // Every material MATD carries UVScales and the live unknown2.
+      const materialMatds = decoded.chunks.slice(4, decoded.chunks.length - 1).filter((c) => c.tag === 'MATD')
+      expect(materialMatds).toHaveLength(swatchCount)
+      for (const chunk of materialMatds) {
+        const matd = decodeMatdChunk(chunk.data)
+        expect(floatParam(matd, MATD_PARAM_HASHES.UVScales)).toEqual([1, 1, 0, 0])
+        expect(matd.unknown2).toBe(valueBytes(matd))
+      }
+      if (swatchCount > 1) {
+        // Live Round Y: a non-zero MTST default hangs the world load; every live MTST writes 0.
+        expect(decodeMtstChunk(decoded.chunks[4]!.data).defaultMaterial).toBe(0)
+      }
+    })
+  }
+})
+
+describe('live 1.129 render fixes: OBJD and COBJ group', () => {
+  it('puts OBJD and COBJ in group 0x80000000 (group 0 with a bit-63 instance does not resolve in 1.129)', () => {
+    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.objd).toBe(0x80000000)
+    expect(K1_DECOR_DONOR_PROFILE.rcol.groups.cobj).toBe(0x80000000)
+    for (const archetype of ['lamp', 'dining-chair', 'rug'] as const) {
+      const groups = shippedDonorProfile(archetype).rcol.groups
+      expect(groups.objd).toBe(0x80000000)
+      expect(groups.cobj).toBe(0x80000000)
+    }
   })
 })

@@ -143,7 +143,13 @@ export const MATD_PARAM_HASHES = {
   NormalMap: 0x6e56548a,
   SpecularMap: 0xad528a60,
   UVScales: 0x420520e9,
-  AlphaMap: 0xc3faac4f
+  AlphaMap: 0xc3faac4f,
+  Diffuse: 0x637daa05,
+  /** The four float[4] params of the untagged scaleOffset MATD every live 1.129 mesh points at. */
+  PosOffset: 0x790ebf2c,
+  PosScale: 0x487648e5,
+  UVOffset: 0x57582869,
+  UVScale: 0x159ba53e
 } as const
 
 /** MTST state hashes (§5.9). */
@@ -295,6 +301,7 @@ export interface DonorRcolConfig {
   matdVersion: number
   matdTag: 'MTRL' | 'MTNF'
   matdUnknown1: number
+  /** MTRL unknown2. 0 means the encoder writes the value byte count, as all 47,150 live 1.129 MTRL MATDs do. */
   matdUnknown2: number
   matdUnknown3: number
   isVideoSurface: number

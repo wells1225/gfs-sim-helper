@@ -3,7 +3,7 @@ import { encodeStbl, packDbpf, type DbpfResourceInput } from '../../maker/pack.t
 import { admitPackage } from './admit.ts'
 import { encodeDstImage, packNormalMapRgba } from './bc.ts'
 import { encodeCobj } from './cobj.ts'
-import { decodePackage } from './decode.ts'
+import { decodePackage, liveRenderProblems } from './decode.ts'
 import { makeStudio3dSeed, studio3dHash32, studio3dInstance, studio3dStblInstance } from './hash.ts'
 import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
@@ -343,6 +343,8 @@ export function compileObjectPackage(input: CompileObjectInput): CompileObjectRe
           if (mesh.problems.length > 0) {
             decodeProblems.push(...mesh.problems.map((p) => `LOD${lodLevel}: ${p}`))
           }
+          // What the live 1.129 game needs to draw the mesh: a scaleOffset MATD and a material MATD with UVScales.
+          decodeProblems.push(...liveRenderProblems(mesh).map((p) => `LOD${lodLevel}: ${p}`))
           for (const [refField, rule] of Object.entries(mesh.refRules)) {
             if (rule !== 'both') {
               decodeProblems.push(`LOD${lodLevel} ${refField} ref resolved via "${rule}" instead of "both"`)

@@ -20,7 +20,7 @@ import {
   tintTexture,
   withSwatches
 } from './swatch.ts'
-import { COMPILER_CAPS, RESOURCE_TYPES, type CompileObjectInput, type LiteLight, type RgbaImage } from './types.ts'
+import { COMPILER_CAPS, MATD_PARAM_HASHES, RESOURCE_TYPES, type CompileObjectInput, type LiteLight, type RgbaImage } from './types.ts'
 
 const ORIGINAL: Studio3dSwatch = { index: 0, name: 'Original', colorHex: '#c88a4a' }
 const PALETTE = ['#e8b4b8', '#a3c4bc', '#f2d388', '#7d9ec0', '#b5838d', '#6b705c', '#cb997e']
@@ -206,7 +206,22 @@ describe('compileSwatchPackage', () => {
           expect(entry.state).toBe(MTST_SWATCH_STATE)
           const hit = findRefChunk(rcol, entry.material, 4, ['MATD'])
           expect(hit?.chunk.index).toBe(5 + i)
+          // Live 1.129: every material MATD has UVScales and unknown2 = its value byte count.
+          const matd = decodeMatdChunk(hit!.chunk.data)
+          const uv = matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.UVScales)
+          expect(uv?.value).toEqual({ kind: 'float', values: [1, 1, 0, 0] })
+          expect(matd.unknown2).toBe(matd.parameters.reduce((sum, p) => sum + p.count * 4, 0))
         })
+        // Live 1.129: the untagged scaleOffset MATD is the last chunk, reached from the mesh under both readings.
+        expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', ...Array<string>(count).fill('MATD'), 'MATD'])
+        expect(mesh.refRules.scaleOffset).toBe('both')
+        expect(mesh.scaleOffset?.matdChunkIndex).toBe(5 + count)
+        const posScale = mesh.scaleOffset?.matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.PosScale)
+        expect(posScale?.value).toEqual({ kind: 'float', values: [1, 1, 1, 1] })
+      }
+      // Live 1.129: OBJD and COBJ in group 0x80000000.
+      for (const r of result.resources) {
+        if (r.type === RESOURCE_TYPES.OBJD || r.type === RESOURCE_TYPES.COBJ) expect(r.group).toBe(0x80000000)
       }
 
       expect(admitPackage({
@@ -276,7 +291,8 @@ describe('compileSwatchPackage', () => {
     // Every color's material points at its own diffuse and the one shared normal and shiny map.
     const lod0 = decodePackage(result.bytes).resources.find((r) => r.entry.type === RESOURCE_TYPES.MLOD)!
     const rcol = decodeRcol(lod0.entry.data)
-    const matds = rcol.chunks.slice(5).map((c) => decodeMatdChunk(c.data))
+    // The color MATDs sit at 5..5+k-1; the last chunk is the untagged scaleOffset MATD (live 1.129 layout).
+    const matds = rcol.chunks.slice(5, -1).map((c) => decodeMatdChunk(c.data))
     expect(matds).toHaveLength(STUDIO3D_SWATCHES_AT_MOST)
     expect(new Set(matds.map((m) => m.diffuseMap!.instance)).size).toBe(STUDIO3D_SWATCHES_AT_MOST)
     expect(new Set(matds.map((m) => m.normalMap?.instance)).size).toBe(1)

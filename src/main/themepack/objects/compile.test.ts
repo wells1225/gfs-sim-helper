@@ -9,9 +9,12 @@ import {
   decodeMtstChunk,
   decodeObjd,
   decodeRcol,
-  findRefChunk
+  findRefChunk,
+  liveRenderProblems,
+  resolveMlod
 } from '../../studio3d/package/decode.ts'
 import { MTST_SWATCH_STATE } from '../../studio3d/package/swatch.ts'
+import { MATD_PARAM_HASHES } from '../../studio3d/package/types.ts'
 import { shippedDonorProfile } from '../../studio3d/package/templates/donors-1128.ts'
 import { compilePackObject, type CompiledPackObject, type PackObjectInput, type PackObjectIssueCode } from './compile.ts'
 import { packStringKey } from './seeds.ts'
@@ -135,7 +138,8 @@ describe('multi-color MLOD (swatch.ts encodeSwatchMlod)', () => {
     expect(mlods).toHaveLength(3)
     for (const mlod of mlods) {
       const rcol = decodeRcol(mlod.resource.data)
-      expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', 'MATD', 'MATD', 'MATD'])
+      // The last MATD is the untagged scaleOffset MATD every live 1.129 mesh points at (rcol.ts encodeScaleOffsetMatdChunk).
+      expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', 'MATD', 'MATD', 'MATD', 'MATD'])
       const mesh = decodeMlodChunk(rcol.chunks[0]!.data).meshes[0]!
       const mtstHit = findRefChunk(rcol, mesh.material, 0, ['MTST'])
       expect(mtstHit?.rule).toBe('both')
@@ -163,6 +167,43 @@ describe('multi-color MLOD (swatch.ts encodeSwatchMlod)', () => {
   it('points a one-color object straight at its MATD, with no MTST', () => {
     const lamp = compiled(lampInput())
     for (const mlod of ofType(lamp, T.MLOD)) expect(decodeRcol(mlod.resource.data).chunks.some((c) => c.tag === 'MTST')).toBe(false)
+  })
+})
+
+// Live Sims 4 1.129.39.1030 (ClientDeltaBuild0): OBJD/COBJ at group 0 with a bit-63 instance do not resolve, a mesh with
+// no scaleOffset MATD draws nothing, and a material with no UVScales draws one flat color.
+describe('live 1.129 render fixes (Theme Pack objects)', () => {
+  const threeColors = () => [
+    swatch('sage', [150, 180, 140, 255]),
+    swatch('rose', [220, 160, 170, 255]),
+    swatch('cream', [245, 235, 215, 255])
+  ]
+  it('puts every OBJD and COBJ in group 0x80000000', () => {
+    for (const object of [compiled(lampInput()), compiled(chairInput({ swatches: threeColors() }))]) {
+      const keyed = [...ofType(object, T.OBJD), ...ofType(object, T.COBJ)]
+      expect(keyed.length).toBeGreaterThan(0)
+      for (const r of keyed) expect(r.entry.group).toBe(0x80000000)
+    }
+  })
+
+  it('gives every LOD mesh a scaleOffset MATD and every material MATD UVScales, for one color and for several', () => {
+    for (const object of [compiled(lampInput()), compiled(chairInput({ swatches: threeColors() }))]) {
+      for (const mlod of ofType(object, T.MLOD)) {
+        const rcol = decodeRcol(mlod.resource.data)
+        const resolved = resolveMlod(rcol, 0)
+        const mesh = resolved.meshes[0]!
+        expect(mesh.problems).toEqual([])
+        expect(mesh.refRules.scaleOffset).toBe('both')
+        expect(mesh.scaleOffset?.matdChunkIndex).toBe(rcol.chunks.length - 1)
+        expect(liveRenderProblems(mesh)).toEqual([])
+        for (const chunk of rcol.chunks.slice(4, -1)) {
+          if (chunk.tag !== 'MATD') continue
+          const matd = decodeMatdChunk(chunk.data)
+          expect(matd.parameters.some((p) => p.fieldHash === MATD_PARAM_HASHES.UVScales)).toBe(true)
+          expect(matd.unknown2).toBe(matd.parameters.reduce((sum, p) => sum + p.count * 4, 0))
+        }
+      }
+    }
   })
 })
 
