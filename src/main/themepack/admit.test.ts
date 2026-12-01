@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { admitThemePack } from './admit.ts'
-import { fnv32, fnv64, fnv64HighBit, stblInstanceId, TUNING_TYPE_IDS } from '../maker/pack.ts'
+import { fnv32, fnv64, fnv64Bit62, fnv64HighBit, stblInstanceId, TUNING_TYPE_IDS } from '../maker/pack.ts'
 import { fnv24 } from '../simdata/hash.ts'
 import { COMPILER_CAPS } from '../studio3d/package/types.ts'
 import {
@@ -38,9 +38,10 @@ const MIB = 1024 * 1024
 const seedFor = (pack: string, owner: string, rest: string): string => `${THEMEPACK_NAMESPACE_PREFIX}${pack}:${owner}:${rest}`
 
 const id64 = (seed: string): bigint => fnv64HighBit(seed)
+const id63 = (seed: string): bigint => fnv64Bit62(seed)
 const id32 = (seed: string): bigint => BigInt((fnv32(seed) | 0x80000000) >>> 0)
 const id31 = (seed: string): bigint => BigInt(((fnv32(seed) & 0x3fffffff) | 0x40000000) >>> 0)
-const idFor = (width: ThemePackIdWidth, seed: string): bigint => (width === 64 ? id64(seed) : width === 32 ? id32(seed) : id31(seed))
+const idFor = (width: ThemePackIdWidth, seed: string): bigint => (width === 64 ? id64(seed) : width === 63 ? id63(seed) : width === 32 ? id32(seed) : id31(seed))
 
 interface ObjectSpec {
   id: string
@@ -55,7 +56,9 @@ function objectResources(pack: string, spec: ObjectSpec): ThemePackResourceEntry
   const owner = spec.id
   const res = (type: number, rest: string, group = 0): ThemePackResourceEntry => {
     const nameSeed = seedFor(pack, owner, rest)
-    return { type, group, instance: id64(nameSeed), byteLength: 256, nameSeed, owner }
+    // Catalog resources (OBJD and COBJ) use 63-bit IDs; every other object resource uses 64-bit IDs.
+    const id = type === T.OBJD || type === T.COBJ ? id63 : id64
+    return { type, group, instance: id(nameSeed), byteLength: 256, nameSeed, owner }
   }
   const swatches = spec.swatches ?? 1
   const out: ThemePackResourceEntry[] = []
@@ -643,6 +646,30 @@ describe('admitThemePack: resource rules', () => {
     expectOnly(patchResource(golden(), modl, { instance: id64(seedFor(PACK, 'chair', 'other')) }), 'instance-hash')
   })
 
+  it('allows an OBJD and COBJ only in group 0 with a 63-bit ID', () => {
+    for (const [type, rest] of [[T.OBJD, 'objd:0'], [T.COBJ, 'cobj:0']] as const) {
+      const pred = isRes('chair', type)
+      const seed = seedFor(PACK, 'chair', rest)
+      expect(id63(seed) >= 0x4000000000000000n && id63(seed) <= 0x7fffffffffffffffn).toBe(true)
+      // Bit 63 set: the 64-bit hash of the same seed.
+      expectOnly(patchResource(golden(), pred, { instance: id64(seed) }), 'instance-width')
+      expectOnly(patchResource(golden(), pred, { instance: id63(seed) | 0x8000000000000000n }), 'instance-width')
+      // Bit 62 clear: EA's low range, and the seed's own hash with both top bits cleared.
+      expectOnly(patchResource(golden(), pred, { instance: 0xceb2n }), 'instance-width')
+      expectOnly(patchResource(golden(), pred, { instance: id63(seed) & 0x3fffffffffffffffn }), 'instance-width')
+      // In range but not the seed's hash.
+      expectOnly(patchResource(golden(), pred, { instance: id63(seedFor(PACK, 'chair', 'other')) }), 'instance-hash')
+      // Any group other than 0, even with the right instance.
+      for (const group of [0x80000000, 1, 0xffffffff]) expectOnly(patchResource(golden(), pred, { group }), 'group')
+    }
+  })
+
+  it('still denies a MODL, MLOD, DST or LITE with a 63-bit ID', () => {
+    for (const [owner, type, rest] of [['chair', T.MODL, 'model'], ['chair', T.MLOD, 'model'], ['chair', T.DST, 'dst:0:0'], ['lamp', T.LITE, 'model']] as const) {
+      expectDenied(patchResource(golden(), isRes(owner, type), { instance: id63(seedFor(PACK, owner, rest)) }), 'instance-width')
+    }
+  })
+
   it('keeps checking a resource after one of its fields is bad, and collects every reason', () => {
     const codes = codesOf(admit(patchResource(golden(), isRes('lamp', T.MODL), { group: -1, byteLength: -1, nameSeed: 'nope' })))
     expect(codes).toEqual(expect.arrayContaining(['group', 'byte-length', 'name-seed']))
@@ -917,7 +944,7 @@ describe('admitThemePack: review round 1 boundaries', () => {
 
   it('denies more COBJs than OBJDs, and strings as an object id', () => {
     const extra = seedFor(PACK, 'lamp', 'cobj:extra')
-    expectOnly(addResources(golden(), { type: T.COBJ, group: 0, instance: id64(extra), byteLength: 64, nameSeed: extra, owner: 'lamp' }), 'object-swatches')
+    expectOnly(addResources(golden(), { type: T.COBJ, group: 0, instance: id63(extra), byteLength: 64, nameSeed: extra, owner: 'lamp' }), 'object-swatches')
     expectDenied(patchObject(golden(), 'lamp', { id: THEMEPACK_STRINGS_OWNER }), 'part-id')
   })
 

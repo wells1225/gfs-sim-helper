@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { admitPackage } from './admit.ts'
-import { fnv64HighBit, STBL_GROUP, stblInstanceId } from './hash.ts'
+import { fnv64Bit62, fnv64HighBit, STBL_GROUP, stblInstanceId } from './hash.ts'
 import { COMPILER_CAPS, RESOURCE_TYPES, STUDIO3D_NAMESPACE_PREFIX } from './types.ts'
 import type { AdmitPackageInput, AdmitResourceEntry, AdmitVerdict } from './types.ts'
 
@@ -9,7 +9,10 @@ const seed = (suffix: string): string => `${STUDIO3D_NAMESPACE_PREFIX}cube:${suf
 
 function entry(type: number, suffix: string, over: Partial<AdmitResourceEntry> = {}): AdmitResourceEntry {
   const nameSeed = seed(suffix)
-  return { type, group: 0, instance: fnv64HighBit(nameSeed), byteLength: 128, nameSeed, ...over }
+  // Catalog resources (OBJD and COBJ) use the bit-62 hash; every other non-STBL resource uses the high-bit hash.
+  const catalog = type === RESOURCE_TYPES.OBJD || type === RESOURCE_TYPES.COBJ
+  const instance = catalog ? fnv64Bit62(nameSeed) : fnv64HighBit(nameSeed)
+  return { type, group: 0, instance, byteLength: 128, nameSeed, ...over }
 }
 
 function stbl(suffix: string, locale?: number): AdmitResourceEntry {
@@ -177,7 +180,39 @@ describe('admitPackage', () => {
     denied(withResource(2, { instance: real & 0x7fffffffffffffffn }), /bit 63/)
     denied(withResource(2, { instance: real ^ 1n }), /hash/)
     // A hand-picked base-game style instance is refused even with a well-formed seed.
-    denied(withResource(0, { instance: 0x000000000000a1b2n }), /bit 63/)
+    denied(withResource(2, { instance: 0x000000000000a1b2n }), /bit 63/)
+  })
+
+  it('allows an OBJD and COBJ only in group 0 with bit 63 clear and bit 62 set', () => {
+    for (const [index, suffix] of [[0, 'objd:0'], [1, 'cobj:0']] as const) {
+      const real = fnv64Bit62(seed(suffix))
+      expect(real >= 0x4000000000000000n && real <= 0x7fffffffffffffffn).toBe(true)
+      // Bit 63 set: the old high-bit hash of the same seed.
+      denied(withResource(index, { instance: fnv64HighBit(seed(suffix)) }), /bit 63 clear and bit 62 set/)
+      denied(withResource(index, { instance: real | 0x8000000000000000n }), /bit 63 clear and bit 62 set/)
+      // Bit 62 clear: EA's low range, and the seed's own hash with both top bits cleared.
+      denied(withResource(index, { instance: 0xceb2n }), /bit 63 clear and bit 62 set/)
+      denied(withResource(index, { instance: real & 0x3fffffffffffffffn }), /bit 63 clear and bit 62 set/)
+      // In range but not the seed's hash.
+      denied(withResource(index, { instance: real ^ 1n }), /bit-62 hash/)
+      // Any group other than 0, even with the right instance.
+      for (const group of [0x80000000, 1, 0xffffffff]) {
+        const verdict = admitPackage(withResource(index, { group }))
+        expect(reasons(verdict)).toEqual([`resources[${index}] catalog group is not 0`])
+      }
+    }
+  })
+
+  it('still denies a MODL, MLOD, DST or LITE with bit 63 clear', () => {
+    for (const [index, suffix] of [[2, 'modl'], [3, 'mlod:0'], [4, 'dst:0']] as const) {
+      const verdict = admitPackage(withResource(index, { instance: fnv64Bit62(seed(suffix)) }))
+      expect(reasons(verdict)).toEqual(expect.arrayContaining([expect.stringMatching(/instance does not have bit 63 set/)]))
+    }
+    const modlSeed = seed('modl')
+    const resources = good().resources.map((r, i) => (i === 2 ? { ...r, instance: fnv64Bit62(modlSeed) } : r))
+    const lite = { type: RESOURCE_TYPES.LITE, group: 0, instance: fnv64Bit62(modlSeed), byteLength: 44 + 16 + 128, nameSeed: modlSeed }
+    const verdict = admitPackage(good({ emitsLight: true, light: { lightCount: 1, recordCount: 0 }, resources: [...resources, lite] }))
+    expect(reasons(verdict)).toEqual(expect.arrayContaining([expect.stringMatching(/resources\[6\] instance does not have bit 63 set/)]))
   })
 
   it('denies an STBL with the wrong group, locale or instance', () => {

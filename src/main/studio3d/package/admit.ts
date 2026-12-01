@@ -1,4 +1,4 @@
-import { fnv64HighBit, isPrintableAscii, STBL_GROUP, stblInstanceId } from './hash.ts'
+import { fnv64Bit62, fnv64HighBit, isPrintableAscii, STBL_GROUP, stblInstanceId } from './hash.ts'
 import { COMPILER_CAPS, RESOURCE_TYPES, STUDIO3D_ALLOWED_PACKAGE_TYPES, STUDIO3D_NAMESPACE_PREFIX } from './types.ts'
 import type { AdmitPackageInput, AdmitVerdict } from './types.ts'
 
@@ -6,6 +6,7 @@ type Loose = Record<string, unknown>
 const U32_MAX = 0xffffffff
 const U64_MAX = 0xffffffffffffffffn
 const BIT_63 = 0x8000000000000000n
+const BIT_62 = 0x4000000000000000n
 const REQUIRED = ['OBJD', 'COBJ', 'MODL', 'MLOD', 'DST', 'STBL'] as const
 /** A lamp's LITE: RCOL wrapper (44 bytes) + LITE chunk header (16) + 128 per emitter, and no occluder records. */
 const liteByteLength = (lightCount: number): number => 44 + 16 + 128 * lightCount
@@ -80,12 +81,16 @@ function checkResources(
     const isStbl = type === RESOURCE_TYPES.STBL
     // LITE is outside the allowlist and never counted: it passes by type only on a lamp, then meets every check below.
     const isLite = type === RESOURCE_TYPES.LITE
+    // Catalog resources (OBJD and COBJ) live in group 0 with bit 63 clear and bit 62 set: live Sims 4 1.129 fails to
+    // resolve them at group 0 with bit 63 set, and places the first swatch's texture for every swatch at any other group.
+    const isCatalog = type === RESOURCE_TYPES.OBJD || type === RESOURCE_TYPES.COBJ
     if (typeOk) counts.set(type, (counts.get(type) ?? 0) + 1)
     else if (!isLite) deny(`${at} type is not an allowed Studio 3D resource type`)
     else if (!lamp) deny(`${at} type LITE is allowed only on a lamp`)
     if (isLite) lites.push({ at, group, instance, byteLength })
     if (type === RESOURCE_TYPES.MODL) modlInstances.push(instance)
     if (!isInt(group, 0, U32_MAX)) deny(`${at} group is not a uint32`)
+    if (isCatalog && group !== 0) deny(`${at} catalog group is not 0`)
     if (!isInt(byteLength, 0, COMPILER_CAPS.maxPackageBytes)) deny(`${at} byteLength is out of range`)
     const instanceOk = isU64(instance)
     if (!instanceOk) deny(`${at} instance is not a uint64`)
@@ -96,7 +101,11 @@ function checkResources(
       if (donors.some((d) => d.type === type && d.instance === instance && (!isStbl || d.group === group))) {
         deny(`${at} collides with a donor key`)
       }
-      if (!isStbl && (instance & BIT_63) === 0n) deny(`${at} instance does not have bit 63 set`)
+      if (isCatalog) {
+        if ((instance & BIT_63) !== 0n || (instance & BIT_62) === 0n) {
+          deny(`${at} catalog instance does not have bit 63 clear and bit 62 set`)
+        }
+      } else if (!isStbl && (instance & BIT_63) === 0n) deny(`${at} instance does not have bit 63 set`)
     }
     const seedOk = typeof nameSeed === 'string' && isPrintableAscii(nameSeed) &&
       nameSeed.startsWith(STUDIO3D_NAMESPACE_PREFIX) && nameSeed.length > STUDIO3D_NAMESPACE_PREFIX.length
@@ -105,8 +114,9 @@ function checkResources(
     if (isStbl && group !== STBL_GROUP) deny(`${at} STBL group is not the string table group`)
     if (!isInt(locale, 0, 0xff)) { deny(`${at} stblLocale is not a byte`); continue }
     if (!instanceOk || !seedOk || typeof nameSeed !== 'string') continue
-    const expected = isStbl ? stblInstanceId(nameSeed, locale) : fnv64HighBit(nameSeed)
-    if (instance !== expected) deny(`${at} instance is not the ${isStbl ? 'STBL' : 'high-bit'} hash of its nameSeed`)
+    const expected = isStbl ? stblInstanceId(nameSeed, locale) : isCatalog ? fnv64Bit62(nameSeed) : fnv64HighBit(nameSeed)
+    const hashName = isStbl ? 'STBL' : isCatalog ? 'bit-62' : 'high-bit'
+    if (instance !== expected) deny(`${at} instance is not the ${hashName} hash of its nameSeed`)
   }
   for (const name of REQUIRED) if (!counts.has(RESOURCE_TYPES[name])) deny(`resources are missing ${name}`)
   const swatches = counts.get(RESOURCE_TYPES.OBJD) ?? 0
