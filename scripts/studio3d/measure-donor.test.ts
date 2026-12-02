@@ -83,10 +83,10 @@ describe('scripts/studio3d/measure-donor', () => {
     expect(report.mlods.length).toBe(3)
     expect(report.textures.length).toBe(1)
 
-    // Verify VRTF offset-gap widths are measured accurately
+    // Verify VRTF offset-gap widths are measured accurately (Pos Float3@0, Normal UByte4N@12, UV Float2@16)
     const lod0 = report.mlods[0]!
-    expect(lod0.meshes[0]!.vrtf?.stride).toBe(32)
-    expect(lod0.meshes[0]!.vrtf?.elements.map((e) => e.measuredWidth)).toEqual([12, 12, 8])
+    expect(lod0.meshes[0]!.vrtf?.stride).toBe(24)
+    expect(lod0.meshes[0]!.vrtf?.elements.map((e) => e.measuredWidth)).toEqual([12, 4, 8])
 
     // Verify JSON serialization succeeds cleanly (no raw BigInts or Uint8Arrays leaked)
     const serialized = JSON.stringify(report)
@@ -130,7 +130,21 @@ describe('scripts/studio3d/measure-donor', () => {
   })
 
   it('keeps float format codes for a float-VRTF primary mesh', () => {
-    const report = measureDecodedPackage(goldenCube())
+    const decoded = goldenCube()
+    const mlodRes = decoded.resources.find((r) => r.decoded.kind === 'MLOD')!
+    if (mlodRes.decoded.kind !== 'MLOD') throw new Error('no MLOD')
+    const primary = mlodRes.decoded.value.lod.meshes[0]!
+    primary.vrtf = {
+      ...primary.vrtf!,
+      stride: 32,
+      elements: [
+        { usage: 0, usageIndex: 0, format: VRTF_FORMAT.Float3, offset: 0, measuredWidth: 12, formatWidth: 12 },
+        { usage: 1, usageIndex: 0, format: VRTF_FORMAT.Float3, offset: 12, measuredWidth: 12, formatWidth: 12 },
+        { usage: 2, usageIndex: 0, format: VRTF_FORMAT.Float2, offset: 24, measuredWidth: 8, formatWidth: 8 }
+      ]
+    }
+    primary.vertices = { ...primary.vertices!, normalEncoding: 'float3' }
+    const report = measureDecodedPackage(decoded)
     expect(report.mlods[0]!.primaryMeshIndex).toBe(0)
     expect(report.mlods[0]!.meshes[0]!.vertexEncoding).toEqual({ position: 'float3', normal: 'float3', uv: 'float2', packed: false })
     expect(report.donorProfile!.rcol!.vrtfFormatCodes).toEqual({

@@ -17,7 +17,7 @@ import {
 } from './rcol.ts'
 import { shippedDonorProfile } from './templates/donors-1128.ts'
 import { fnv64Bit62, makeStudio3dSeed, studio3dCatalogInstance, studio3dInstance } from './hash.ts'
-import { MATD_PARAM_HASHES, MTST_STATE_HASHES, RESOURCE_TYPES, SHADER_HASHES } from './types.ts'
+import { MATD_PARAM_HASHES, MTST_STATE_HASHES, RESOURCE_TYPES, SHADER_HASHES, VRTF_FORMAT, VRTF_USAGE } from './types.ts'
 
 describe('OBJD, COBJ, and RCOL encoders against studio3d-formats.md byte fixtures', () => {
   it('matches the hand-built OBJD key list bytes in studio3d-formats.md §3.3', () => {
@@ -382,6 +382,46 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
     expect(decodeMatdChunk(decoded.chunks[6]!.data).diffuseMap?.instance).toBe(reverseSwatches[2]!.diffuseKey.instance)
     expect(decodeMatdChunk(decoded.chunks[7]!.data).diffuseMap?.instance).toBe(reverseSwatches[1]!.diffuseKey.instance)
     expect(decodeMatdChunk(decoded.chunks[8]!.data).diffuseMap?.instance).toBe(reverseSwatches[0]!.diffuseKey.instance)
+  })
+
+  it('encodes VRTF/VBUF normals as EA UByte4N [128 + round(n*127), w=128] at stride 24 and includes C45A5F41/449A3A67', () => {
+    const rcol = shippedDonorProfile('side-table').rcol
+    const bytes = encodeMlodResource({
+      mlodKey,
+      meshNameHash: 0x44444444,
+      materialNameHash: 0x55555555,
+      mesh: {
+        lod: 0,
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0]),
+        normals: new Float32Array([0, 1, 0, 1, 0, 0, -1, 0, 0, 0, 0, 1, 0, -1, 0]),
+        uvs: new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]),
+        indices: new Uint16Array([0, 1, 2, 2, 3, 4])
+      },
+      bounds: { min: [0, -1, 0], max: [1, 1, 1] },
+      diffuseKey,
+      rcol
+    })
+    const decoded = decodeRcol(bytes)
+    const mesh = resolveMlod(decoded, 0).meshes[0]!
+    expect(mesh.problems).toEqual([])
+    expect(mesh.vrtf?.stride).toBe(24)
+    expect(mesh.vrtf?.elements.map((e) => [e.usage, e.format, e.offset])).toEqual([
+      [VRTF_USAGE.Position, VRTF_FORMAT.Float3, 0],
+      [VRTF_USAGE.Normal, VRTF_FORMAT.UByte4N, 12],
+      [VRTF_USAGE.UV, VRTF_FORMAT.Float2, 16]
+    ])
+    expect(mesh.vertices?.normalEncoding).toBe('ubyte4')
+    expect(Array.from(mesh.vertices?.normalBytes ?? [])).toEqual([
+      128, 255, 128, 128,
+      255, 128, 128, 128,
+      1, 128, 128, 128,
+      128, 128, 255, 128,
+      128, 1, 128, 128
+    ])
+    const matd = mesh.material!.matd
+    expect(floatParam(matd, 0xc45a5f41)).toEqual([0])
+    const p449a = matd.parameters.find((p) => p.fieldHash === 0x449a3a67)
+    expect(p449a?.value).toEqual({ kind: 'int', values: [0] })
   })
 })
 
