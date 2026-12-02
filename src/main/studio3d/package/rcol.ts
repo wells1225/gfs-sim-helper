@@ -9,6 +9,7 @@ import {
   RESOURCE_TYPES,
   SHADER_HASHES,
   type TGIKey,
+  VRTF_FORMAT,
   VRTF_USAGE
 } from './types.ts'
 
@@ -161,7 +162,7 @@ export interface VrtfElementSpec {
   offset: number
 }
 
-/** Encodes a VRTF chunk (§5.5). Default layout is §5.10: Position Float3@0, Normal Float3@12, UV0 Float2@24 (stride 32). */
+/** Encodes a VRTF chunk (§5.5). Default layout: Position Float3@0, Normal UByte4N@12, UV0 Float2@16 (stride 24). */
 export function encodeVrtfChunk(input: {
   version: number
   stride: number
@@ -186,7 +187,13 @@ export function encodeVrtfChunk(input: {
   return out
 }
 
-/** Encodes an interleaved 32-byte/vertex VBUF chunk (§5.6, §5.10: Pos Float3 + Norm Float3 + UV Float2). */
+/** Packs one unit normal component [-1, +1] to EA's UByte4N byte: 128 + round(n * 127) (1 -> -1, 128 -> 0, 255 -> +1). */
+function packNormalByte(n: number): number {
+  const clamped = Math.max(-1, Math.min(1, n))
+  return Math.max(0, Math.min(255, 128 + Math.round(clamped * 127)))
+}
+
+/** Encodes an interleaved 24-byte/vertex VBUF chunk (Pos Float3 @0 + Normal UByte4N @12 + UV Float2 @16, matching live 1.130 EA normals). */
 export function encodeVbufChunk(
   mesh: Pick<MeshLodInput, 'positions' | 'normals' | 'uvs'>,
   options: { version: number; flags?: number; swizzleInfo?: number }
@@ -202,7 +209,7 @@ export function encodeVbufChunk(
     throw new Error(`VBUF uvs length ${mesh.uvs.length} does not match ${vertexCount * 2}`)
   }
 
-  const stride = 32
+  const stride = 24
   const out = new Uint8Array(16 + vertexCount * stride)
   const view = new DataView(out.buffer)
   writeTag4(out, 0, 'VBUF')
@@ -230,11 +237,16 @@ export function encodeVbufChunk(
     view.setFloat32(off, px, true)
     view.setFloat32(off + 4, py, true)
     view.setFloat32(off + 8, pz, true)
-    view.setFloat32(off + 12, nx, true)
-    view.setFloat32(off + 16, ny, true)
-    view.setFloat32(off + 20, nz, true)
-    view.setFloat32(off + 24, u, true)
-    view.setFloat32(off + 28, vt, true)
+    const nLen = Math.hypot(nx, ny, nz)
+    const unx = nLen > 0 ? nx / nLen : 0
+    const uny = nLen > 0 ? ny / nLen : 0
+    const unz = nLen > 0 ? nz / nLen : 0
+    out[off + 12] = packNormalByte(unx)
+    out[off + 13] = packNormalByte(uny)
+    out[off + 14] = packNormalByte(unz)
+    out[off + 15] = 128
+    view.setFloat32(off + 16, u, true)
+    view.setFloat32(off + 20, vt, true)
   }
 
   return out
@@ -429,7 +441,9 @@ const UNIVERSAL_PHONG_PARAMS: readonly MatdParamInput[] = [
   { fieldHash: 0x0950e7d4, kind: 'int', value: 0 },
   { fieldHash: 0x4992bfd0, kind: 'int', value: 0 },
   { fieldHash: 0x9fa4ce37, kind: 'float', values: [1] },
-  { fieldHash: MATD_PARAM_HASHES.Diffuse, kind: 'float', values: [1, 1, 1, 1] }
+  { fieldHash: MATD_PARAM_HASHES.Diffuse, kind: 'float', values: [1, 1, 1, 1] },
+  { fieldHash: 0xc45a5f41, kind: 'float', values: [0] },
+  { fieldHash: 0x449a3a67, kind: 'int', value: 0 }
 ]
 
 /** Builds the MATD parameter list for a material chunk (universal Phong constants + textures, or UVScales + Diffuse + textures). */
@@ -671,12 +685,12 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
 
   const vrtfBytes = encodeVrtfChunk({
     version: rcol.vrtfVersion,
-    stride: 32,
+    stride: 24,
     extendedFormat: 0,
     elements: [
       { usage: VRTF_USAGE.Position, usageIndex: 0, format: rcol.vrtfFormatCodes.positionFloat3, offset: 0 },
-      { usage: VRTF_USAGE.Normal, usageIndex: 0, format: rcol.vrtfFormatCodes.normalFloat3, offset: 12 },
-      { usage: VRTF_USAGE.UV, usageIndex: 0, format: rcol.vrtfFormatCodes.uvFloat2, offset: 24 }
+      { usage: VRTF_USAGE.Normal, usageIndex: 0, format: VRTF_FORMAT.UByte4N, offset: 12 },
+      { usage: VRTF_USAGE.UV, usageIndex: 0, format: rcol.vrtfFormatCodes.uvFloat2, offset: 16 }
     ]
   })
   const vbufBytes = encodeVbufChunk(mesh, { version: rcol.vbufVersion, flags: 0, swizzleInfo: 0 })

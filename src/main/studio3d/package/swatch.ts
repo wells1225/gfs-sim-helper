@@ -43,6 +43,7 @@ import {
 import {
   PRIMITIVE_TYPE,
   RESOURCE_TYPES,
+  VRTF_FORMAT,
   VRTF_USAGE,
   type AdmitLightStats,
   type AdmitMeshStats,
@@ -352,12 +353,12 @@ export function encodeSwatchMlod(input: {
       key: at(RESOURCE_TYPES.VRTF),
       data: encodeVrtfChunk({
         version: rcol.vrtfVersion,
-        stride: 32,
+        stride: 24,
         extendedFormat: 0,
         elements: [
           { usage: VRTF_USAGE.Position, usageIndex: 0, format: rcol.vrtfFormatCodes.positionFloat3, offset: 0 },
-          { usage: VRTF_USAGE.Normal, usageIndex: 0, format: rcol.vrtfFormatCodes.normalFloat3, offset: 12 },
-          { usage: VRTF_USAGE.UV, usageIndex: 0, format: rcol.vrtfFormatCodes.uvFloat2, offset: 24 }
+          { usage: VRTF_USAGE.Normal, usageIndex: 0, format: VRTF_FORMAT.UByte4N, offset: 12 },
+          { usage: VRTF_USAGE.UV, usageIndex: 0, format: rcol.vrtfFormatCodes.uvFloat2, offset: 16 }
         ]
       })
     },
@@ -644,7 +645,7 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
             const reaches = (got: ResourceKey | null, want: TGIKey | undefined) =>
               want === undefined ? got === null : got !== null && packedDsts.has(tgiMapKey(got)) && tgiMapKey(got) === tgiMapKey(want)
             if (!reaches(matd.diffuseMap, m.diffuseKey) || !reaches(matd.normalMap, m.normalKey) || !reaches(matd.specularMap, m.specularKey)) {
-              problems.push(`LOD${lod} MTST entry ${i} does not reach color's textures`)
+              problems.push(`LOD${lod} MTST entry ${i} (variant 0x${expectedEntries[i]!.variantHash.toString(16)}) does not reach its textures`)
             }
           })
         }
