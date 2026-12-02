@@ -2,7 +2,7 @@
 // Maker's classifier: an idea it sends to the 3D Creator (decor, plants, lamps, chairs, paintings, rugs) is exactly
 // what a pack's objects are made of, so a pack takes it. Anything it marks as needing CAS, animations or objects the
 // Creator cannot make (beds, doors, windows, plumbing) stays refused.
-import { classifyMakerPrompt } from '../../maker/classify.ts'
+import { isThemePackPromptSupported } from '../../maker/classify.ts'
 import type { ThemePackRefusal } from './types.ts'
 
 /** Her idea, once redacted, may be this long at most. Matches the Mod Maker's bounded request. */
@@ -27,7 +27,5 @@ function refused(why: ThemePackRefusal): ThemePackIdeaClassification {
 export function classifyThemePackIdea(idea: unknown): ThemePackIdeaClassification {
   if (typeof idea !== 'string' || idea.trim() === '') return refused('empty')
   if (idea.length > THEMEPACK_IDEA_CHARS_AT_MOST) return refused('too-long')
-  const maker = classifyMakerPrompt(idea)
-  if (maker.supported || maker.why === 'use-3d-creator') return { supported: true }
-  return refused('needs-3d-or-cas')
+  return isThemePackPromptSupported(idea) ? { supported: true } : refused('needs-3d-or-cas')
 }
