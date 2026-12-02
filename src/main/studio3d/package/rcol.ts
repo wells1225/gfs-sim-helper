@@ -162,7 +162,7 @@ export interface VrtfElementSpec {
   offset: number
 }
 
-/** Encodes a VRTF chunk (§5.5). Default layout is §5.10: Position Float3@0, Normal Float3@12, UV0 Float2@24 (stride 32). */
+/** Encodes a VRTF chunk (§5.5). Default layout: Position Float3@0, Normal UByte4N@12, UV0 Float2@16 (stride 24). */
 export function encodeVrtfChunk(input: {
   version: number
   stride: number
@@ -237,9 +237,13 @@ export function encodeVbufChunk(
     view.setFloat32(off, px, true)
     view.setFloat32(off + 4, py, true)
     view.setFloat32(off + 8, pz, true)
-    out[off + 12] = packNormalByte(nx)
-    out[off + 13] = packNormalByte(ny)
-    out[off + 14] = packNormalByte(nz)
+    const nLen = Math.hypot(nx, ny, nz)
+    const unx = nLen > 0 ? nx / nLen : 0
+    const uny = nLen > 0 ? ny / nLen : 0
+    const unz = nLen > 0 ? nz / nLen : 0
+    out[off + 12] = packNormalByte(unx)
+    out[off + 13] = packNormalByte(uny)
+    out[off + 14] = packNormalByte(unz)
     out[off + 15] = 128
     view.setFloat32(off + 16, u, true)
     view.setFloat32(off + 20, vt, true)

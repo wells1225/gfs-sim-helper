@@ -392,10 +392,10 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
       materialNameHash: 0x55555555,
       mesh: {
         lod: 0,
-        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0]),
-        normals: new Float32Array([0, 1, 0, 1, 0, 0, -1, 0, 0, 0, 0, 1, 0, -1, 0]),
-        uvs: new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]),
-        indices: new Uint16Array([0, 1, 2, 2, 3, 4])
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0, 1, 1, 0]),
+        normals: new Float32Array([0, 1, 0, 1, 0, 0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 3, 4, 0]),
+        uvs: new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 0.5, 0.5]),
+        indices: new Uint16Array([0, 1, 2, 2, 3, 4, 3, 4, 5])
       },
       bounds: { min: [0, -1, 0], max: [1, 1, 1] },
       diffuseKey,
@@ -416,12 +416,15 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
       255, 128, 128, 128,
       1, 128, 128, 128,
       128, 128, 255, 128,
-      128, 1, 128, 128
+      128, 1, 128, 128,
+      204, 230, 128, 128 // (3, 4, 0) normalized to (0.6, 0.8, 0) -> 128 + round(0.6*127)=204, 128 + round(0.8*127)=230
     ])
     const matd = mesh.material!.matd
     expect(floatParam(matd, 0xc45a5f41)).toEqual([0])
     const p449a = matd.parameters.find((p) => p.fieldHash === 0x449a3a67)
     expect(p449a?.value).toEqual({ kind: 'int', values: [0] })
+    expect(matd.parameters.length).toBe(24)
+    expect(matd.unknown2).toBe(valueBytes(matd))
   })
 })
 

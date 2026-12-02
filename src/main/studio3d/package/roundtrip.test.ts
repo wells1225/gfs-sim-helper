@@ -170,7 +170,7 @@ describe('Neon encoder + Fable admitPackage + Opus independent decoder cross-val
       expect(Array.from(mesh.positions!)).toEqual(Array.from(expectedGeom.positions))
       expect(mesh.vertices?.normalEncoding).toBe('ubyte4')
       for (let i = 0; i < expectedGeom.normals.length; i += 1) {
-        expect(mesh.normals![i]!).toBeCloseTo(expectedGeom.normals[i]!, 1)
+        expect(Math.abs(mesh.normals![i]! - expectedGeom.normals[i]!)).toBeLessThan(0.01)
       }
       expect(Array.from(mesh.uvs!)).toEqual(Array.from(expectedGeom.uvs))
       expect(Array.from(mesh.indices!)).toEqual(Array.from(expectedGeom.indices))
