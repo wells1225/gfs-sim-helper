@@ -181,12 +181,12 @@ async function previewAndPlan(h: ReturnType<typeof themePackHandlers>, idea = ID
   return { preview, outcome: await h['themepack:plan']({ previewId: preview.id }) }
 }
 
-describe('themePackHandlers while THEMEPACK_READY is off', () => {
-  it('ships off until Gate 3 passes in the live game', () => {
-    expect(THEMEPACK_READY).toBe(false)
+describe('themePackHandlers ready flag and disabled guard', () => {
+  it('ships enabled in v0.7.0 after Gate 3 and live 1.130 checks passed', () => {
+    expect(THEMEPACK_READY).toBe(true)
   })
 
-  it('answers not-ready on every channel, sends nothing and writes nothing', async () => {
+  it('answers not-ready on every channel when disabled, sends nothing and writes nothing', async () => {
     const w = await makeWorld()
     const h = w.handlers(gameplayOnly, false)
     const answers: { [C in ThemePackChannel]: IpcInvoke[C]['res'] } = {
@@ -211,10 +211,13 @@ describe('themePackHandlers while THEMEPACK_READY is off', () => {
     expect(await filesUnder(w.stateDir)).toEqual([])
   })
 
-  it('is off by default', async () => {
+  it('is on by default when enabled is omitted', async () => {
     const w = await makeWorld()
     const h = themePackHandlers(w.ctx)
-    expect(await h['themepack:status']()).toEqual({ ready: false, hasKey: false, budget: null })
+    const status = await h['themepack:status']()
+    expect(status.ready).toBe(true)
+    expect(status.hasKey).toBe(true)
+    expect(status.budget).toMatchObject({ monthlyCapReached: false, damaged: false })
   })
 })
 

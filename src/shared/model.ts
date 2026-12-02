@@ -1169,10 +1169,11 @@ export type Studio3dJobCancel = { status: 'cancelled' } | { status: 'nothing-run
 // ── v0.7.0 Theme Packs (TP-6). Plan: docs/plan/v0.7.0-theme-pack.md
 
 /**
- * Off until Gate 3 passes in the live game (plan §1). While false, every themepack:* channel answers a clean
- * not-ready shape and changes nothing, and the nav hides Theme Packs. Shared so main and the renderer read one flag.
+ * Live since v0.7.0 after Gate 3 and live Sims 4 1.130.60.1030 checks passed (plan §1). When false, every
+ * themepack:* channel answers a clean not-ready shape and changes nothing, and the nav hides Theme Packs.
+ * Shared so main and the renderer read one flag.
  */
-export const THEMEPACK_READY: boolean = false
+export const THEMEPACK_READY: boolean = true
 
 export interface ThemePackStatus {
   ready: boolean // THEMEPACK_READY
