@@ -389,7 +389,7 @@ const EXISTING_OBJECT_SWATCH_PATTERN =
 
 /** Asking a Theme Pack to include an object the Creator cannot build (even without a creation verb, alongside gameplay). */
 const PACK_UNSUPPORTED_OBJECT_PATTERN =
-  /\b(?:with|includes?|including|featuring|holding)\s+(?:[a-z0-9'-]+\s+){0,3}(?:beds?|cribs?|bunk\s+beds?|sinks?|doors?|windows?|roofs?|stairs|staircases?|toilets?|showers?|bathtubs?|fridges?|refrigerators?|stoves?|ovens?|counters?|cabinets?|fences?|fireplaces?|wardrobes?|dressers?|curtains?)\b/i
+  /\b(?:beds?|cribs?|bunk\s+beds?|sinks?|doors?|windows?|roofs?|stairs|staircases?|toilets?|showers?|bathtubs?|fridges?|refrigerators?|stoves?|ovens?|counters?|cabinets?|fences?|fireplaces?|wardrobes?|dressers?|curtains?)\b/i
 
 /** Pure classifier checking whether a Theme Pack prompt fits supported decor/furniture plus gameplay. */
 export function isThemePackPromptSupported(prompt: string): boolean {
