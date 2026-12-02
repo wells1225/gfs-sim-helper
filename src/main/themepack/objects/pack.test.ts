@@ -208,12 +208,14 @@ describe('golden Theme Pack: lamp + chair + object tuning + shared STBL', () => 
         const raw = lod.mlod.meshes[mesh.meshIndex]!.material
         const mtstHit = findRefChunk(rcol, raw, lod.chunkIndex, ['MTST'])
         expect(mtstHit?.rule).toBe('both')
+        expect(mtstHit?.chunk.key.group).not.toBe(0)
         const mtst = decodeMtstChunk(mtstHit!.chunk.data)
         expect(mtst.defaultMaterial).toBe(0)
-        expect(mtst.entries).toHaveLength(3)
+        const expectedVariants = [0, ...variants.map((v) => fnv32(v)).sort((a, b) => (a >>> 0) - (b >>> 0))]
+        expect(mtst.entries).toHaveLength(4)
+        expect(mtst.entries.map((e) => e.materialVariant)).toEqual(expectedVariants)
         mtst.entries.forEach((entry, i) => {
           expect(entry.state).toBe(MTST_SWATCH_STATE)
-          expect(entry.materialVariant).toBe(fnv32(variants[i]!))
           const hit = findRefChunk(rcol, entry.material, mtstHit!.chunk.index, ['MATD'])
           expect(hit?.chunk.index).toBe(5 + i)
           const matd = decodeMatdChunk(hit!.chunk.data)
@@ -222,7 +224,7 @@ describe('golden Theme Pack: lamp + chair + object tuning + shared STBL', () => 
           expect(matd.normalMap).not.toBeNull()
           expect(packedDsts.has(keyOf(matd.normalMap!))).toBe(true)
         })
-        // Each color has its own diffuse map; all three share the one normal map.
+        // Each color has its own diffuse map (variant-0 default shares swatch 0's); all three share the one normal map.
         const diffuse = new Set(mtst.entries.map((e) => keyOf(decodeMatdChunk(findRefChunk(rcol, e.material, mtstHit!.chunk.index, ['MATD'])!.chunk.data).diffuseMap!)))
         expect(diffuse.size).toBe(3)
       }

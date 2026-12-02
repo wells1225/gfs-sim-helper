@@ -137,28 +137,32 @@ describe('multi-color MLOD (swatch.ts encodeSwatchMlod)', () => {
 
     const mlods = ofType(chair, T.MLOD)
     expect(mlods).toHaveLength(3)
+    const swatchByHash = new Map(variants.map((v, i) => [fnv32(v), { sw: swatches[i]!, origIndex: i }]))
+    const expectedVariants = [0, ...variants.map((v) => fnv32(v)).sort((a, b) => (a >>> 0) - (b >>> 0))]
     for (const mlod of mlods) {
       const rcol = decodeRcol(mlod.resource.data)
-      // The last MATD is the untagged scaleOffset MATD every live 1.129 mesh points at (rcol.ts encodeScaleOffsetMatdChunk).
-      expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', 'MATD', 'MATD', 'MATD', 'MATD'])
+      // Chunk 5 = variant-0 default MATD, 6..8 = sorted swatch MATDs, 9 = untagged scaleOffset MATD.
+      expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', 'MATD', 'MATD', 'MATD', 'MATD', 'MATD'])
       const mesh = decodeMlodChunk(rcol.chunks[0]!.data).meshes[0]!
       const mtstHit = findRefChunk(rcol, mesh.material, 0, ['MTST'])
       expect(mtstHit?.rule).toBe('both')
       expect(mtstHit?.chunk.index).toBe(4)
+      expect(mtstHit?.chunk.key.group).not.toBe(0)
       const mtst = decodeMtstChunk(mtstHit!.chunk.data)
       expect(mtst.defaultMaterial).toBe(0)
       expect(mtst.trailingBytes).toBe(0)
-      expect(mtst.entries).toHaveLength(3)
+      expect(mtst.entries).toHaveLength(4)
+      expect(mtst.entries.map((e) => e.materialVariant)).toEqual(expectedVariants)
       mtst.entries.forEach((entry, i) => {
         expect(entry.state).toBe(MTST_SWATCH_STATE)
-        expect(entry.materialVariant).toBe(fnv32(variants[i]!))
         const hit = findRefChunk(rcol, entry.material, 4, ['MATD'])
         expect(hit === null ? null : hit.chunk.index).toBe(5 + i)
         expect(hit!.rule === 's4pi' || hit!.rule === 'ambiguous').toBe(true)
         const matd = decodeMatdChunk(hit!.chunk.data)
-        expect(matd.diffuseMap !== null && tgi(matd.diffuseMap)).toBe(diffuseOf(swatches[i]!.name))
+        const target = entry.materialVariant === 0 ? { sw: swatches[0]!, origIndex: 0 } : swatchByHash.get(entry.materialVariant!)!
+        expect(matd.diffuseMap !== null && tgi(matd.diffuseMap)).toBe(diffuseOf(target.sw.name))
         expect(matd.diffuseMap !== null && dsts.has(tgi(matd.diffuseMap))).toBe(true)
-        if (i < 2) expect(matd.normalMap !== null && tgi(matd.normalMap)).toBe(tgi(normal.entry))
+        if (target.origIndex < 2) expect(matd.normalMap !== null && tgi(matd.normalMap)).toBe(tgi(normal.entry))
         else expect(matd.normalMap).toBeNull()
         expect(matd.specularMap).toBeNull()
       })

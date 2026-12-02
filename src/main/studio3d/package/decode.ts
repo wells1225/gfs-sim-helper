@@ -1322,6 +1322,8 @@ export const MATD_PARAM_HASHES = {
   UVScales: 0x420520e9,
   AlphaMap: 0xc3faac4f,
   Diffuse: 0x637daa05,
+  Specular: 0x2ce11842,
+  Shininess: 0xf755f7ff,
   /** The four float[4] params of the untagged scaleOffset MATD every live 1.129 mesh points at. */
   PosOffset: 0x790ebf2c,
   PosScale: 0x487648e5,
@@ -1789,10 +1791,17 @@ const hasFloatParam = (matd: DecodedMatd, hash: number): boolean =>
 /** A MATD's stored parameter value bytes, which every live 1.129 MTRL block writes as unknown2. */
 export const matdValueBytes = (matd: DecodedMatd): number => matd.parameters.reduce((sum, p) => sum + p.count * 4, 0)
 
-/** What a live 1.129 material MATD has that this one lacks: UVScales, and (MTRL) unknown2 = the value byte count. */
+const PHONG_SHADER_HASH = 0xb9105a6d
+
+/** What a live 1.130 material MATD has that this one lacks: UVScales, Phong shader constants, and (MTRL) unknown2 = value byte count. */
 export function materialMatdLiveProblems(matd: DecodedMatd): string[] {
   const problems: string[] = []
   if (!hasFloatParam(matd, MATD_PARAM_HASHES.UVScales)) problems.push('material MATD has no UVScales (draws one flat color)')
+  if (matd.shaderHash === PHONG_SHADER_HASH) {
+    if (!hasFloatParam(matd, MATD_PARAM_HASHES.Diffuse)) problems.push('Phong MATD has no Diffuse color')
+    if (!hasFloatParam(matd, MATD_PARAM_HASHES.Specular)) problems.push('Phong MATD has no Specular color')
+    if (!hasFloatParam(matd, MATD_PARAM_HASHES.Shininess)) problems.push('Phong MATD has no Shininess')
+  }
   if (matd.blockTag === 'MTRL' && matd.unknown2 !== matdValueBytes(matd)) {
     problems.push(`material MATD unknown2 ${matd.unknown2} is not its value byte count ${matdValueBytes(matd)}`)
   }
