@@ -310,7 +310,7 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
         ...(swatchMaterials !== undefined ? { swatchMaterials } : {})
       })
       const decoded = decodeRcol(bytes)
-      const materialTags = swatchCount > 1 ? ['MTST', ...Array<string>(swatchCount).fill('MATD')] : ['MATD']
+      const materialTags = swatchCount > 1 ? ['MTST', ...Array<string>(swatchCount + 1).fill('MATD')] : ['MATD']
       expect(decoded.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', ...materialTags, 'MATD'])
       const last = decoded.chunks[decoded.chunks.length - 1]!
       expect(last.key).toEqual({ type: RESOURCE_TYPES.MATD, group: rcol.chunkKeyGroup, instance: 0n })
@@ -323,20 +323,66 @@ describe('live 1.129 render fixes: RCOL encoders', () => {
       expect(mesh.scaleOffset?.matdChunkIndex).toBe(last.index)
       expect(floatParam(mesh.scaleOffset!.matd, MATD_PARAM_HASHES.PosScale)).toEqual([1, 1, 1, 1])
 
-      // Every material MATD carries UVScales and the live unknown2.
+      // Every material MATD carries the universal live Phong shader constants, UVScales, and unknown2 = value byte count.
       const materialMatds = decoded.chunks.slice(4, decoded.chunks.length - 1).filter((c) => c.tag === 'MATD')
-      expect(materialMatds).toHaveLength(swatchCount)
+      expect(materialMatds).toHaveLength(swatchCount > 1 ? swatchCount + 1 : 1)
       for (const chunk of materialMatds) {
         const matd = decodeMatdChunk(chunk.data)
         expect(floatParam(matd, MATD_PARAM_HASHES.UVScales)).toEqual([1, 1, 0, 0])
+        expect(floatParam(matd, MATD_PARAM_HASHES.Diffuse)).toEqual([1, 1, 1, 1])
+        expect(floatParam(matd, MATD_PARAM_HASHES.Specular)).toEqual([0.5, 0.5, 0.5])
+        expect(floatParam(matd, MATD_PARAM_HASHES.Shininess)).toEqual([20])
+        expect(matd.parameters.length).toBeGreaterThanOrEqual(22)
         expect(matd.unknown2).toBe(valueBytes(matd))
       }
       if (swatchCount > 1) {
-        // Live Round Y: a non-zero MTST default hangs the world load; every live MTST writes 0.
-        expect(decodeMtstChunk(decoded.chunks[4]!.data).defaultMaterial).toBe(0)
+        // Live Round Y: a non-zero MTST default hangs the world load; every live MTST writes 0,
+        // carries a non-zero chunk-key group, starts with a variant-0 default entry, and sorts ascending by variant.
+        expect(decoded.chunks[4]!.key.group).not.toBe(0)
+        const mtst = decodeMtstChunk(decoded.chunks[4]!.data)
+        expect(mtst.defaultMaterial).toBe(0)
+        expect(mtst.entries).toHaveLength(swatchCount + 1)
+        expect(mtst.entries[0]!.materialVariant).toBe(0)
+        expect(mtst.entries[0]!.state).toBe(0)
+        const variants = mtst.entries.map((e) => e.materialVariant!)
+        for (let i = 1; i < variants.length; i += 1) {
+          expect(variants[i]!).toBeGreaterThan(variants[i - 1]!)
+        }
       }
     })
   }
+
+  it('sorts multi-swatch MTST entries ascending by unsigned variant hash with a leading variant-0 default (Run 4 lamp order)', () => {
+    const rcol = shippedDonorProfile('lamp').rcol
+    // Exact Run 4 reverse-sorted hashes where unsorted binary search missed both Original and Sage.
+    const reverseSwatches = [
+      { materialNameHash: 0x101, variantHash: 0xff4f0a6c, stateHash: 0, diffuseKey: { ...diffuseKey, instance: diffuseKey.instance + 1n } },
+      { materialNameHash: 0x102, variantHash: 0x4abafad5, stateHash: 0, diffuseKey: { ...diffuseKey, instance: diffuseKey.instance + 2n } },
+      { materialNameHash: 0x103, variantHash: 0x3b54573d, stateHash: 0, diffuseKey: { ...diffuseKey, instance: diffuseKey.instance + 3n } }
+    ]
+    const bytes = encodeMlodResource({
+      mlodKey,
+      meshNameHash: 0x44444444,
+      materialNameHash: 0x55555555,
+      mtstNameHash: 0x2f631e8b,
+      mesh: { lod: 0, ...geom },
+      bounds: computeMeshBounds(geom.positions),
+      diffuseKey,
+      rcol,
+      swatchMaterials: reverseSwatches
+    })
+    const decoded = decodeRcol(bytes)
+    const mtst = decodeMtstChunk(decoded.chunks[4]!.data)
+    expect(mtst.entries.map((e) => e.materialVariant)).toEqual([0, 0x3b54573d, 0x4abafad5, 0xff4f0a6c])
+    // Entry 0 (variant 0) points to its own MATD chunk (5) matching swatch 0's diffuse and the MTST nameHash.
+    const defaultMatd = decodeMatdChunk(decoded.chunks[5]!.data)
+    expect(defaultMatd.materialNameHash).toBe(0x2f631e8b)
+    expect(defaultMatd.diffuseMap?.instance).toBe(reverseSwatches[0]!.diffuseKey.instance)
+    // Sorted entries point to chunks 6, 7, 8 matching Sage, Blush, Original diffuses respectively.
+    expect(decodeMatdChunk(decoded.chunks[6]!.data).diffuseMap?.instance).toBe(reverseSwatches[2]!.diffuseKey.instance)
+    expect(decodeMatdChunk(decoded.chunks[7]!.data).diffuseMap?.instance).toBe(reverseSwatches[1]!.diffuseKey.instance)
+    expect(decodeMatdChunk(decoded.chunks[8]!.data).diffuseMap?.instance).toBe(reverseSwatches[0]!.diffuseKey.instance)
+  })
 })
 
 describe('live 1.129 swatch fix: OBJD and COBJ group', () => {

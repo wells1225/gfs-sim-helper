@@ -199,23 +199,28 @@ describe('compileSwatchPackage', () => {
         expect(mesh.refRules.material).toBe('both')
         const mtstChunk = rcol.chunks[4]!
         expect(mtstChunk.tag).toBe('MTST')
+        expect(mtstChunk.key.group).not.toBe(0)
         const mtst = decodeMtstChunk(mtstChunk.data)
         expect(mtst.defaultMaterial).toBe(0)
-        expect(mtst.entries.map((e) => e.materialVariant)).toEqual(variants.map((v) => fnv32(v)))
+        const expectedVariants = [0, ...variants.map((v) => fnv32(v)).sort((a, b) => (a >>> 0) - (b >>> 0))]
+        expect(mtst.entries.map((e) => e.materialVariant)).toEqual(expectedVariants)
         mtst.entries.forEach((entry, i) => {
           expect(entry.state).toBe(MTST_SWATCH_STATE)
           const hit = findRefChunk(rcol, entry.material, 4, ['MATD'])
           expect(hit?.chunk.index).toBe(5 + i)
-          // Live 1.129: every material MATD has UVScales and unknown2 = its value byte count.
+          // Live 1.130: every Phong material MATD has UVScales, Diffuse, Specular, Shininess, and unknown2 = value byte count.
           const matd = decodeMatdChunk(hit!.chunk.data)
           const uv = matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.UVScales)
           expect(uv?.value).toEqual({ kind: 'float', values: [1, 1, 0, 0] })
+          expect(matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.Diffuse)?.value).toEqual({ kind: 'float', values: [1, 1, 1, 1] })
+          expect(matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.Specular)?.value).toEqual({ kind: 'float', values: [0.5, 0.5, 0.5] })
+          expect(matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.Shininess)?.value).toEqual({ kind: 'float', values: [20] })
           expect(matd.unknown2).toBe(matd.parameters.reduce((sum, p) => sum + p.count * 4, 0))
         })
-        // Live 1.129: the untagged scaleOffset MATD is the last chunk, reached from the mesh under both readings.
-        expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', ...Array<string>(count).fill('MATD'), 'MATD'])
+        // Live 1.130: chunk 5 is variant-0 default MATD, 6..5+count are sorted swatch MATDs, last chunk is scaleOffset MATD.
+        expect(rcol.chunks.map((c) => c.tag)).toEqual(['MLOD', 'VRTF', 'VBUF', 'IBUF', 'MTST', ...Array<string>(count + 1).fill('MATD'), 'MATD'])
         expect(mesh.refRules.scaleOffset).toBe('both')
-        expect(mesh.scaleOffset?.matdChunkIndex).toBe(5 + count)
+        expect(mesh.scaleOffset?.matdChunkIndex).toBe(6 + count)
         const posScale = mesh.scaleOffset?.matd.parameters.find((p) => p.fieldHash === MATD_PARAM_HASHES.PosScale)
         expect(posScale?.value).toEqual({ kind: 'float', values: [1, 1, 1, 1] })
       }
@@ -297,9 +302,9 @@ describe('compileSwatchPackage', () => {
     // Every color's material points at its own diffuse and the one shared normal and shiny map.
     const lod0 = decodePackage(result.bytes).resources.find((r) => r.entry.type === RESOURCE_TYPES.MLOD)!
     const rcol = decodeRcol(lod0.entry.data)
-    // The color MATDs sit at 5..5+k-1; the last chunk is the untagged scaleOffset MATD (live 1.129 layout).
+    // Chunk 5 is the variant-0 default MATD, 6..5+k are the sorted color MATDs, and the last chunk is the untagged scaleOffset MATD.
     const matds = rcol.chunks.slice(5, -1).map((c) => decodeMatdChunk(c.data))
-    expect(matds).toHaveLength(STUDIO3D_SWATCHES_AT_MOST)
+    expect(matds).toHaveLength(STUDIO3D_SWATCHES_AT_MOST + 1)
     expect(new Set(matds.map((m) => m.diffuseMap!.instance)).size).toBe(STUDIO3D_SWATCHES_AT_MOST)
     expect(new Set(matds.map((m) => m.normalMap?.instance)).size).toBe(1)
     expect(new Set(matds.map((m) => m.specularMap?.instance)).size).toBe(1)

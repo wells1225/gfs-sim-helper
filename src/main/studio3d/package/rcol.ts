@@ -7,6 +7,7 @@ import {
   type MeshLodInput,
   PRIMITIVE_TYPE,
   RESOURCE_TYPES,
+  SHADER_HASHES,
   type TGIKey,
   VRTF_USAGE
 } from './types.ts'
@@ -402,6 +403,59 @@ export function encodeScaleOffsetMatdChunk(rcol: DonorRcolConfig): Uint8Array {
 /** UVScales for a material MATD: 12,445 of 12,446 live meshes carry it; without it UVs scale to 0 (one flat color). */
 export const MATERIAL_UV_SCALES: MatdParamInput = { fieldHash: MATD_PARAM_HASHES.UVScales, kind: 'float', values: [1, 1, 0, 0] }
 
+/**
+ * The 21 Phong shader constants present on every live EA 1.130 Phong MATD (50,779 of 50,779 in ClientDeltaBuild0),
+ * with neutral end-table defaults and Float2 UV scales (1, 1). Without Shininess/Specular/Diffuse, the Phong shader
+ * floods placed objects with flat sky-cyan specular light in the live world.
+ */
+const UNIVERSAL_PHONG_PARAMS: readonly MatdParamInput[] = [
+  { fieldHash: 0xe77a2b60, kind: 'float', values: [0] },
+  { fieldHash: 0xb95c43eb, kind: 'float', values: [1, 1] },
+  { fieldHash: 0x1b9d3ac5, kind: 'int', value: 0 },
+  { fieldHash: 0x4f7dcb9b, kind: 'float', values: [4] },
+  { fieldHash: 0x521aa100, kind: 'int', value: 0 },
+  { fieldHash: 0x49be90cf, kind: 'int', value: 0 },
+  { fieldHash: MATD_PARAM_HASHES.Shininess, kind: 'float', values: [20] },
+  { fieldHash: MATD_PARAM_HASHES.Specular, kind: 'float', values: [0.5, 0.5, 0.5] },
+  { fieldHash: 0x6a05ed6a, kind: 'float', values: [1] },
+  { fieldHash: 0xb439742c, kind: 'float', values: [0] },
+  { fieldHash: 0xf0dbd810, kind: 'int', value: 0 },
+  { fieldHash: 0xafc3355f, kind: 'float', values: [1, -5] },
+  { fieldHash: 0x05d22fd3, kind: 'float', values: [1] },
+  { fieldHash: 0x583df357, kind: 'float', values: [1] },
+  MATERIAL_UV_SCALES,
+  { fieldHash: 0xf2eea6ec, kind: 'float', values: [0, 0] },
+  { fieldHash: 0xa0bcbe31, kind: 'int', value: 0 },
+  { fieldHash: 0x0950e7d4, kind: 'int', value: 0 },
+  { fieldHash: 0x4992bfd0, kind: 'int', value: 0 },
+  { fieldHash: 0x9fa4ce37, kind: 'float', values: [1] },
+  { fieldHash: MATD_PARAM_HASHES.Diffuse, kind: 'float', values: [1, 1, 1, 1] }
+]
+
+/** Builds the MATD parameter list for a material chunk (universal Phong constants + textures, or UVScales + Diffuse + textures). */
+export function buildMaterialMatdParams(
+  shaderHash: number,
+  textures: { diffuseKey: TGIKey; normalKey?: TGIKey; specularKey?: TGIKey }
+): MatdParamInput[] {
+  const params: MatdParamInput[] =
+    shaderHash === SHADER_HASHES.Phong
+      ? [...UNIVERSAL_PHONG_PARAMS]
+      : [MATERIAL_UV_SCALES, { fieldHash: MATD_PARAM_HASHES.Diffuse, kind: 'float', values: [1, 1, 1, 1] }]
+  params.push({ fieldHash: MATD_PARAM_HASHES.DiffuseMap, kind: 'texture', key: textures.diffuseKey })
+  if (textures.normalKey !== undefined) {
+    params.push({ fieldHash: MATD_PARAM_HASHES.NormalMap, kind: 'texture', key: textures.normalKey })
+  }
+  if (textures.specularKey !== undefined) {
+    params.push({ fieldHash: MATD_PARAM_HASHES.SpecularMap, kind: 'texture', key: textures.specularKey })
+  }
+  return params
+}
+
+/** Non-zero 24-bit chunk-key group for an MTST chunk (7,986 of 7,986 live 1.130 EA MTSTs carry a non-zero group). */
+export function mtstChunkGroup(mtstNameHash: number): number {
+  return (mtstNameHash & 0x00ffffff) || 1
+}
+
 /** The donor's MTRL unknown2, or nothing when it is 0 so encodeMatdChunk writes the live value byte count. */
 export function matdUnknown2Option(rcol: DonorRcolConfig): { unknown2?: number } {
   return rcol.matdUnknown2 !== 0 ? { unknown2: rcol.matdUnknown2 } : {}
@@ -632,39 +686,42 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
     displayListUsage: 0
   })
 
-  const buildMatdParams = (diffuseKey: TGIKey, normalKey?: TGIKey, specularKey?: TGIKey): MatdParamInput[] => {
-    const params: MatdParamInput[] = [{ fieldHash: MATD_PARAM_HASHES.DiffuseMap, kind: 'texture', key: diffuseKey }]
-    if (normalKey !== undefined) {
-      params.push({ fieldHash: MATD_PARAM_HASHES.NormalMap, kind: 'texture', key: normalKey })
-    }
-    if (specularKey !== undefined) {
-      params.push({ fieldHash: MATD_PARAM_HASHES.SpecularMap, kind: 'texture', key: specularKey })
-    }
-    params.push(MATERIAL_UV_SCALES)
-    return params
-  }
+  const buildMatdParams = (diffuseKey: TGIKey, normalKey?: TGIKey, specularKey?: TGIKey): MatdParamInput[] =>
+    buildMaterialMatdParams(rcol.shaderHash, {
+      diffuseKey,
+      ...(normalKey !== undefined ? { normalKey } : {}),
+      ...(specularKey !== undefined ? { specularKey } : {})
+    })
 
   const extraChunks: RcolChunkEntry[] = []
   let materialRef: number
 
   if (input.swatchMaterials !== undefined && input.swatchMaterials.length > 1) {
-    // Chunk 4 = MTST, Chunks 5..5+k-1 = MATD per swatch.
+    // Chunk 4 = MTST, Chunk 5 = variant-0 default MATD (copy of swatch 0 with MTST nameHash),
+    // Chunks 6..5+k = MATD per swatch sorted ascending by unsigned materialVariant (matches 7,986 / 7,986 live 1.130 EA MTSTs).
     materialRef = privateChunkRef(4)
+    const mtstNameHash = input.mtstNameHash ?? input.materialNameHash
+    const first = input.swatchMaterials[0]!
+    const sorted = [...input.swatchMaterials].sort((a, b) => {
+      const av = a.variantHash >>> 0
+      const bv = b.variantHash >>> 0
+      if (av !== bv) return av - bv
+      return (a.stateHash >>> 0) - (b.stateHash >>> 0)
+    })
     const mtstEntries: MtstEntryInput[] = []
     const matdChunks: RcolChunkEntry[] = []
-    for (let i = 0; i < input.swatchMaterials.length; i += 1) {
-      const sw = input.swatchMaterials[i]!
-      const matdChunkIdx = 5 + i
-      mtstEntries.push({
-        materialRef: privateChunkRef(matdChunkIdx),
-        state: sw.stateHash,
-        materialVariant: sw.variantHash
-      })
+    const pushMatd = (
+      materialNameHash: number,
+      diffuseKey: TGIKey,
+      normalKey: TGIKey | undefined,
+      specularKey: TGIKey | undefined
+    ): number => {
+      const chunkIdx = 5 + matdChunks.length
       matdChunks.push({
         key: { type: RESOURCE_TYPES.MATD, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance },
         data: encodeMatdChunk({
           version: rcol.matdVersion,
-          materialNameHash: sw.materialNameHash,
+          materialNameHash,
           shaderHash: rcol.shaderHash,
           isVideoSurface: rcol.isVideoSurface,
           isPaintingSurface: rcol.isPaintingSurface,
@@ -672,19 +729,30 @@ export function encodeMlodResource(input: BuildMlodResourceInput): Uint8Array {
           unknown1: rcol.matdUnknown1,
           ...matdUnknown2Option(rcol),
           unknown3: rcol.matdUnknown3,
-          params: buildMatdParams(sw.diffuseKey, sw.normalKey, sw.specularKey)
+          params: buildMatdParams(diffuseKey, normalKey, specularKey)
         })
+      })
+      return chunkIdx
+    }
+    const defaultIdx = pushMatd(mtstNameHash, first.diffuseKey, first.normalKey, first.specularKey)
+    mtstEntries.push({ materialRef: privateChunkRef(defaultIdx), state: 0, materialVariant: 0 })
+    for (const sw of sorted) {
+      const chunkIdx = pushMatd(sw.materialNameHash, sw.diffuseKey, sw.normalKey, sw.specularKey)
+      mtstEntries.push({
+        materialRef: privateChunkRef(chunkIdx),
+        state: sw.stateHash,
+        materialVariant: sw.variantHash >>> 0
       })
     }
     const mtstBytes = encodeMtstChunk({
       version: rcol.mtstVersion,
-      nameHash: input.mtstNameHash ?? input.materialNameHash,
+      nameHash: mtstNameHash,
       // 0 as in every live MTST; live Round Y showed a non-zero default hangs the world load.
       defaultMaterialRef: 0,
       entries: mtstEntries
     })
     extraChunks.push({
-      key: { type: RESOURCE_TYPES.MTST, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance },
+      key: { type: RESOURCE_TYPES.MTST, group: mtstChunkGroup(mtstNameHash), instance: input.mlodKey.instance },
       data: mtstBytes
     })
     extraChunks.push(...matdChunks)

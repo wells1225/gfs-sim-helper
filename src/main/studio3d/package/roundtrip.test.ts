@@ -557,6 +557,12 @@ describe('live 1.129 render fixes: compileObjectPackage', () => {
     const mat = mesh.material!
     const noUvScales = { ...mat, matd: { ...mat.matd, parameters: mat.matd.parameters.filter((p) => p.fieldHash !== MATD_PARAM_HASHES.UVScales) } }
     expect(liveRenderProblems({ ...mesh, material: noUvScales }).join('\n')).toMatch(/UVScales/)
+    const noDiffuse = { ...mat, matd: { ...mat.matd, parameters: mat.matd.parameters.filter((p) => p.fieldHash !== MATD_PARAM_HASHES.Diffuse) } }
+    expect(liveRenderProblems({ ...mesh, material: noDiffuse }).join('\n')).toMatch(/Diffuse/)
+    const noSpecular = { ...mat, matd: { ...mat.matd, parameters: mat.matd.parameters.filter((p) => p.fieldHash !== MATD_PARAM_HASHES.Specular) } }
+    expect(liveRenderProblems({ ...mesh, material: noSpecular }).join('\n')).toMatch(/Specular/)
+    const noShininess = { ...mat, matd: { ...mat.matd, parameters: mat.matd.parameters.filter((p) => p.fieldHash !== MATD_PARAM_HASHES.Shininess) } }
+    expect(liveRenderProblems({ ...mesh, material: noShininess }).join('\n')).toMatch(/Shininess/)
     const zeroUnknown2 = { ...mat, matd: { ...mat.matd, unknown2: 0 } }
     expect(liveRenderProblems({ ...mesh, material: zeroUnknown2 }).join('\n')).toMatch(/unknown2/)
   })

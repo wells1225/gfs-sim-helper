@@ -145,6 +145,8 @@ export const MATD_PARAM_HASHES = {
   UVScales: 0x420520e9,
   AlphaMap: 0xc3faac4f,
   Diffuse: 0x637daa05,
+  Specular: 0x2ce11842,
+  Shininess: 0xf755f7ff,
   /** The four float[4] params of the untagged scaleOffset MATD every live 1.129 mesh points at. */
   PosOffset: 0x790ebf2c,
   PosScale: 0x487648e5,

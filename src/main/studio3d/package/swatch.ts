@@ -24,6 +24,7 @@ import { fnv32, makeStudio3dSeed, studio3dCatalogInstance, studio3dHash32, studi
 import { encodeLiteResource, lampLights } from './lite.ts'
 import { encodeObjd } from './objd.ts'
 import {
+  buildMaterialMatdParams,
   computeMeshBounds,
   encodeIbufChunk,
   encodeMatdChunk,
@@ -34,14 +35,12 @@ import {
   encodeScaleOffsetMatdChunk,
   encodeVbufChunk,
   encodeVrtfChunk,
-  MATERIAL_UV_SCALES,
   matdUnknown2Option,
+  mtstChunkGroup,
   privateChunkRef,
-  type MatdParamInput,
   type RcolChunkEntry
 } from './rcol.ts'
 import {
-  MATD_PARAM_HASHES,
   PRIMITIVE_TYPE,
   RESOURCE_TYPES,
   VRTF_USAGE,
@@ -265,10 +264,11 @@ export interface SwatchMaterial {
 }
 
 /**
- * One MLOD resource whose mesh points at an MTST holding one MATD per color, laid out the way the game's own object
- * MLODs are: [MLOD, VRTF, VBUF, IBUF, MTST, MATD 0..k-1, scaleOffset MATD]. Chunk 0's refs read the same under both
- * rules (§5.2). The MTST's refs use the s4pi reading (chunk N), which every MTST in the game's packages follows, and
- * its default ref is 0, as in every one of them. The Theme Pack object compiler (themepack/objects/compile.ts) uses it too.
+ * One MLOD resource whose mesh points at an MTST holding one MATD per color, laid out the way the game's own 1.130
+ * object MLODs are: [MLOD, VRTF, VBUF, IBUF, MTST, variant-0 default MATD, sorted swatch MATDs 0..k-1, scaleOffset MATD].
+ * Chunk 0's refs read the same under both rules (§5.2). The MTST's chunk-key group is non-zero, its default ref is 0,
+ * and its entries are sorted ascending by unsigned materialVariant with a leading variant-0 entry pointing at its own
+ * MATD copy of swatch 0 (matching 7,986 / 7,986 live EA MTSTs). The Theme Pack object compiler uses it too.
  */
 export function encodeSwatchMlod(input: {
   mlodKey: TGIKey
@@ -282,38 +282,39 @@ export function encodeSwatchMlod(input: {
   const vertexCount = mesh.positions.length / 3
   const at = (type: number): TGIKey => ({ type, group: rcol.chunkKeyGroup, instance: input.mlodKey.instance })
   const mtstIndex = 4
+  const sortedMaterials = [...materials].sort((a, b) => (a.variantHash >>> 0) - (b.variantHash >>> 0))
+  const first = materials[0]!
+  // Chunk 5 = variant-0 default MATD (copy of swatch 0 with MTST nameHash), Chunks 6..5+k = sorted swatch MATDs.
+  const orderedMaterials: readonly { materialNameHash: number; variantHash: number; material: SwatchMaterial }[] = [
+    { materialNameHash: input.mtstNameHash, variantHash: 0, material: first },
+    ...sortedMaterials.map((m) => ({ materialNameHash: m.materialNameHash, variantHash: m.variantHash >>> 0, material: m }))
+  ]
   const matdIndex = (i: number): number => 5 + i
-  // The untagged scaleOffset MATD every live 1.129 mesh has goes last, after the color MATDs.
-  const scaleOffsetIndex = matdIndex(materials.length)
+  // The untagged scaleOffset MATD every live mesh has goes last, after the material MATDs.
+  const scaleOffsetIndex = matdIndex(orderedMaterials.length)
 
-  const matdChunks: RcolChunkEntry[] = materials.map((m) => {
-    const params: MatdParamInput[] = [{ fieldHash: MATD_PARAM_HASHES.DiffuseMap, kind: 'texture', key: m.diffuseKey }]
-    if (m.normalKey !== undefined) params.push({ fieldHash: MATD_PARAM_HASHES.NormalMap, kind: 'texture', key: m.normalKey })
-    if (m.specularKey !== undefined) params.push({ fieldHash: MATD_PARAM_HASHES.SpecularMap, kind: 'texture', key: m.specularKey })
-    params.push(MATERIAL_UV_SCALES)
-    return {
-      key: at(RESOURCE_TYPES.MATD),
-      data: encodeMatdChunk({
-        version: rcol.matdVersion,
-        materialNameHash: m.materialNameHash,
-        shaderHash: rcol.shaderHash,
-        isVideoSurface: rcol.isVideoSurface,
-        isPaintingSurface: rcol.isPaintingSurface,
-        paramBlockTag: rcol.matdTag,
-        unknown1: rcol.matdUnknown1,
-        ...matdUnknown2Option(rcol),
-        unknown3: rcol.matdUnknown3,
-        params
-      })
-    }
-  })
+  const matdChunks: RcolChunkEntry[] = orderedMaterials.map(({ materialNameHash, material }) => ({
+    key: at(RESOURCE_TYPES.MATD),
+    data: encodeMatdChunk({
+      version: rcol.matdVersion,
+      materialNameHash,
+      shaderHash: rcol.shaderHash,
+      isVideoSurface: rcol.isVideoSurface,
+      isPaintingSurface: rcol.isPaintingSurface,
+      paramBlockTag: rcol.matdTag,
+      unknown1: rcol.matdUnknown1,
+      ...matdUnknown2Option(rcol),
+      unknown3: rcol.matdUnknown3,
+      params: buildMaterialMatdParams(rcol.shaderHash, material)
+    })
+  }))
   const mtstChunk: RcolChunkEntry = {
-    key: at(RESOURCE_TYPES.MTST),
+    key: { type: RESOURCE_TYPES.MTST, group: mtstChunkGroup(input.mtstNameHash), instance: input.mlodKey.instance },
     data: encodeMtstChunk({
       version: rcol.mtstVersion,
       nameHash: input.mtstNameHash,
       defaultMaterialRef: 0,
-      entries: materials.map((m, i) => ({
+      entries: orderedMaterials.map((m, i) => ({
         materialRef: privateChunkRef(matdIndex(i)),
         state: MTST_SWATCH_STATE,
         materialVariant: m.variantHash
@@ -608,13 +609,21 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
             problems.push(`LOD${lod} mesh material is not an MTST with a 0 default`)
             continue
           }
-          if (mtst.trailingBytes !== 0 || mtst.entries.length !== materials.length) {
-            problems.push(`LOD${lod} MTST does not hold one entry per color`)
+          if (mtstHit.chunk.key.group === 0) {
+            problems.push(`LOD${lod} MTST chunk key group is 0`)
+          }
+          const sortedMaterials = [...materials].sort((a, b) => (a.variantHash >>> 0) - (b.variantHash >>> 0))
+          const expectedEntries: readonly { variantHash: number; material: SwatchMaterial }[] = [
+            { variantHash: 0, material: materials[0]! },
+            ...sortedMaterials.map((m) => ({ variantHash: m.variantHash >>> 0, material: m }))
+          ]
+          if (mtst.trailingBytes !== 0 || mtst.entries.length !== expectedEntries.length) {
+            problems.push(`LOD${lod} MTST does not hold a variant-0 default plus one entry per color`)
             continue
           }
           mtstVariants.push(mtst.entries.map((e) => e.materialVariant ?? 0))
           mtst.entries.forEach((entry, i) => {
-            // The s4pi reading is the game's (measured on every MTST it ships). With five or more colors the relative
+            // The s4pi reading is the game's (measured on every MTST it ships). With four or more colors the relative
             // reading also lands on some MATD, which the decoder calls ambiguous; `hit.chunk` is the s4pi one.
             const hit = findRefChunk(rcol, entry.material, mtstHit.chunk.index, ['MATD'])
             const want = 5 + i
@@ -623,13 +632,19 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
               return
             }
             if (entry.state !== MTST_SWATCH_STATE) problems.push(`LOD${lod} MTST entry ${i} state is not the swatch state`)
+            if ((entry.materialVariant ?? -1) !== expectedEntries[i]!.variantHash) {
+              problems.push(`LOD${lod} MTST entry ${i} variant is out of sorted order`)
+            }
+            if (i > 0 && (entry.materialVariant ?? 0) <= (mtst.entries[i - 1]!.materialVariant ?? 0)) {
+              problems.push(`LOD${lod} MTST entries are not strictly ascending by variant`)
+            }
             const matd = decodeMatdChunk(hit.chunk.data)
             problems.push(...materialMatdLiveProblems(matd).map((p) => `LOD${lod} MTST entry ${i}: ${p}`))
-            const m = materials[i]!
+            const m = expectedEntries[i]!.material
             const reaches = (got: ResourceKey | null, want: TGIKey | undefined) =>
               want === undefined ? got === null : got !== null && packedDsts.has(tgiMapKey(got)) && tgiMapKey(got) === tgiMapKey(want)
             if (!reaches(matd.diffuseMap, m.diffuseKey) || !reaches(matd.normalMap, m.normalKey) || !reaches(matd.specularMap, m.specularKey)) {
-              problems.push(`LOD${lod} MTST entry ${i} does not reach color ${i}'s textures`)
+              problems.push(`LOD${lod} MTST entry ${i} does not reach color's textures`)
             }
           })
         }
@@ -641,8 +656,9 @@ export function compileSwatchPackage(input: CompileObjectInput, options: Compile
     variants.forEach(({ sw, variantName }, i) => {
       const instance = objInstances[i]!
       if (variantByInstance.get(instance) !== variantName) problems.push(`color ${i} OBJD MaterialVariant is missing`)
+      const wantHash = fnv32(variantName)
       for (const lodVariants of mtstVariants) {
-        if (lodVariants[i] !== fnv32(variantName)) problems.push(`color ${i} MTST entry does not match its OBJD MaterialVariant`)
+        if (!lodVariants.includes(wantHash)) problems.push(`color ${i} MTST entry does not match its OBJD MaterialVariant`)
       }
       const colors = colorsByInstance.get(instance)
       if (colors?.length !== 1 || colors[0] !== sw.colorArgb >>> 0) problems.push(`color ${i} COBJ chip is not its color`)
