@@ -212,6 +212,37 @@ describe('ThemePackScreen', () => {
     expect(screen.getByTestId('route')).toHaveTextContent('"screen":"history"')
   })
 
+  it('waits for the refreshed pack list before showing Added to your game or re-enabling the card', async () => {
+    const user = userEvent.setup()
+    const done: FixOutcome = { status: 'done', entry: sampleJournalEntry({ id: 'entry-1', action: 'install-mod' }) }
+    let listCalls = 0
+    let finishRefresh!: (packs: ThemePackView[]) => void
+    renderScreen({
+      'themepack:list': () => {
+        listCalls += 1
+        if (listCalls === 1) return [pack()]
+        return new Promise<ThemePackView[]>((resolve) => (finishRefresh = resolve))
+      },
+      'themepack:install': () => done
+    })
+
+    const card = await screen.findByTestId(`themepack-${PACK_ID}`)
+    await user.click(within(card).getByRole('button', { name: 'Add to my game' }))
+    await waitFor(() => expect(listCalls).toBe(2))
+
+    // While the post-install refresh is still in flight, the card stays busy and does not show a stale Ready + Added pair.
+    expect(screen.queryByText('Added to your game')).toBeNull()
+    expect(within(card).getByRole('button', { name: 'Adding…' })).toBeDisabled()
+
+    await act(async () => {
+      finishRefresh([pack({ status: 'installed', installedFolder: 'Sims Helper - Reading Nook', lastEntryId: 'entry-1' })])
+    })
+    expect(screen.getByText('Added to your game')).toBeInTheDocument()
+    const installed = screen.getByTestId(`themepack-${PACK_ID}`)
+    expect(within(installed).getByText('In your game')).toBeInTheDocument()
+    expect(within(installed).queryByRole('button', { name: 'Add to my game' })).toBeNull()
+  })
+
   it('never offers Delete while an older version is in her game', async () => {
     renderScreen({ 'themepack:list': [pack({ status: 'ready', installedFolder: 'Sims Helper - Reading Nook', lastEntryId: 'entry-1' })] })
     const card = await screen.findByTestId(`themepack-${PACK_ID}`)

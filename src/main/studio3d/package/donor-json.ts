@@ -205,6 +205,14 @@ export function parseDonorProfileJson(rawJson: string, base: DonorProfile = K1_D
   }
   const category = obj.archetypeCategory ?? base.archetypeCategory
 
+  const objdGroup = parseU32Field(groupsRaw.objd, base.rcol.groups.objd, 'rcol.groups.objd')
+  if (objdGroup !== 0) {
+    throw new Error(`rcol.groups.objd must be 0x0, got 0x${objdGroup.toString(16)}`)
+  }
+  const cobjGroup = parseU32Field(groupsRaw.cobj, base.rcol.groups.cobj, 'rcol.groups.cobj')
+  if (cobjGroup !== 0) {
+    throw new Error(`rcol.groups.cobj must be 0x0, got 0x${cobjGroup.toString(16)}`)
+  }
   const stblGroup = parseU32Field(groupsRaw.stbl, STBL_GROUP, 'rcol.groups.stbl')
   if (stblGroup !== STBL_GROUP) {
     throw new Error(`rcol.groups.stbl must be 0x${STBL_GROUP.toString(16)}, got 0x${stblGroup.toString(16)}`)
@@ -413,8 +421,8 @@ export function parseDonorProfileJson(rawJson: string, base: DonorProfile = K1_D
         )
       },
       groups: {
-        objd: parseU32Field(groupsRaw.objd, base.rcol.groups.objd, 'rcol.groups.objd'),
-        cobj: parseU32Field(groupsRaw.cobj, base.rcol.groups.cobj, 'rcol.groups.cobj'),
+        objd: objdGroup,
+        cobj: cobjGroup,
         modl: parseU32Field(groupsRaw.modl, base.rcol.groups.modl, 'rcol.groups.modl'),
         mlodByLod,
         dst: parseU32Field(groupsRaw.dst, base.rcol.groups.dst, 'rcol.groups.dst'),

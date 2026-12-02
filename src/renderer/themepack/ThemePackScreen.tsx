@@ -182,15 +182,21 @@ export function ThemePackScreen() {
     fileBusy.current = true
     setInstallingId(pack.packId)
     setNotice(null)
+    let nextNotice: Notice = UNEXPECTED
     try {
       const outcome = await api.invoke('themepack:install', { packId: pack.packId })
-      if (mounted.current) setNotice(installNotice(outcome))
+      nextNotice = installNotice(outcome)
     } catch {
-      if (mounted.current) setNotice(UNEXPECTED)
+      nextNotice = UNEXPECTED
+    }
+    try {
+      await refresh()
     } finally {
       fileBusy.current = false
-      if (mounted.current) setInstallingId(null)
-      await refresh()
+      if (mounted.current) {
+        setInstallingId(null)
+        setNotice(nextNotice)
+      }
     }
   }
 
@@ -200,15 +206,21 @@ export function ThemePackScreen() {
     fileBusy.current = true
     setBuildingId(pack.packId)
     setNotice(null)
+    let nextNotice: Notice = UNEXPECTED
     try {
       const outcome = await api.invoke('themepack:build', { packId: pack.packId })
-      if (mounted.current) setNotice(buildNotice(outcome))
+      nextNotice = buildNotice(outcome)
     } catch {
-      if (mounted.current) setNotice(UNEXPECTED)
+      nextNotice = UNEXPECTED
+    }
+    try {
+      await refresh()
     } finally {
       fileBusy.current = false
-      if (mounted.current) setBuildingId(null)
-      await refresh()
+      if (mounted.current) {
+        setBuildingId(null)
+        setNotice(nextNotice)
+      }
     }
   }
 
@@ -217,20 +229,24 @@ export function ThemePackScreen() {
     fileBusy.current = true
     setDeletingId(pack.packId)
     setNotice(null)
+    let nextNotice: Notice = UNEXPECTED
     try {
       const outcome = await api.invoke('themepack:delete', { packId: pack.packId })
       // Sims Helper's own copy is gone when there is nothing left to do: nothing in her game changed.
       const gone = outcome.status === 'refused' && outcome.refusal.why === 'out-of-date' && outcome.refusal.detail === 'nothing-to-do'
-      if (mounted.current) setNotice(gone ? DELETED : NOT_DELETED)
+      nextNotice = gone ? DELETED : NOT_DELETED
     } catch {
-      if (mounted.current) setNotice(UNEXPECTED)
+      nextNotice = UNEXPECTED
+    }
+    try {
+      await refresh()
     } finally {
       fileBusy.current = false
       if (mounted.current) {
         setDeletingId(null)
         setConfirmDeleteId(null)
+        setNotice(nextNotice)
       }
-      await refresh()
     }
   }
 

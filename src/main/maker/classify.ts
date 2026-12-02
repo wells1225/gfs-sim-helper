@@ -380,6 +380,66 @@ function needs3dOrCas(): PromptClassification {
   }
 }
 
+/** Theme Pack swatch phrases describing color variants of new pack items (e.g. "in 3 rustic color swatches", "with 4 swatches"). */
+const PACK_SWATCH_VARIANT_PHRASE = /\b(?:in|with)\s+(?:(?:\d+|one|two|three|four|several|multiple|different|matching|cozy|warm|pastel|rustic|earthy|neutral|bright|dark|light|vibrant|soft|rich|muted)\s+){0,3}(?:colou?r\s+)?swatch(?:es)?\b/gi
+
+/** Requests asking to add swatches onto existing game objects stay refused even in Theme Packs. */
+const EXISTING_OBJECT_SWATCH_PATTERN =
+  /\b(?:add|make|create|give|more|extra|new|custom)\s+(?:[a-z0-9'-]+\s+){0,2}swatch(?:es)?\s+(?:for|to|on)\b|\bswatch(?:es)?\s+(?:for|to|on)\s+(?:the\s+)?(?:base[\s-]?game|existing|ea|maxis)\b/i
+
+/** Asking a Theme Pack to include an object the Creator cannot build (even without a creation verb, alongside gameplay). */
+const PACK_UNSUPPORTED_OBJECT_PATTERN =
+  /\b(?:with|includes?|including|featuring|holding)\s+(?:[a-z0-9'-]+\s+){0,3}(?:beds?|cribs?|bunk\s+beds?|sinks?|doors?|windows?|roofs?|stairs|staircases?|toilets?|showers?|bathtubs?|fridges?|refrigerators?|stoves?|ovens?|counters?|cabinets?|fences?|fireplaces?|wardrobes?|dressers?|curtains?)\b/i
+
+/** Pure classifier checking whether a Theme Pack prompt fits supported decor/furniture plus gameplay. */
+export function isThemePackPromptSupported(prompt: string): boolean {
+  const trimmed = prompt.trim()
+  if (trimmed === '') return true
+
+  const withoutNegated = trimmed.replace(NEGATED_ASSET_DISCLAIMER, ' ').trim()
+  if (withoutNegated === '') return true
+
+  // Adding swatches to existing game items is a recolor, not a new Theme Pack object.
+  if (EXISTING_OBJECT_SWATCH_PATTERN.test(withoutNegated)) return false
+
+  // Strip benign multi-swatch descriptions on new pack objects ("in 3 rustic color swatches", "with 4 swatches")
+  // before running the shared recolor/CAS/animation checks.
+  const normalized = withoutNegated.replace(PACK_SWATCH_VARIANT_PHRASE, ' ').trim()
+  if (normalized === '') return true
+
+  const hits = new Set<string>()
+  for (const rule of DIRECT_3D_CAS_RULES) {
+    if (rule.pattern.test(normalized)) hits.add(rule.id)
+  }
+
+  const hasGameplayCue = GAMEPLAY_CUE_PATTERN.test(normalized)
+
+  for (const category of COMPILED_CATEGORIES) {
+    if (
+      category.creationPattern.test(normalized) ||
+      category.customAssetPattern.test(normalized) ||
+      (!hasGameplayCue && category.allowBareDescription && category.bareTermPattern.test(normalized))
+    ) {
+      hits.add(category.id)
+    }
+  }
+
+  // Always refuse CAS, animations, recolors/wallpapers/flooring, and pro 3D tools.
+  if ([...hits].some((id) => NOT_FOR_CREATOR_RULES.has(id) || NOT_FOR_CREATOR_CATEGORIES.has(id))) {
+    return false
+  }
+
+  // Refuse unsupported build/buy objects (beds, doors, windows, sinks, counters, etc.) whenever the prompt asks for objects.
+  if (
+    ((hits.has('build-buy-objects') || hits.has('3d-and-meshes')) && NOT_FOR_CREATOR_PATTERN.test(normalized)) ||
+    PACK_UNSUPPORTED_OBJECT_PATTERN.test(normalized)
+  ) {
+    return false
+  }
+
+  return true
+}
+
 /** Pure classifier checking whether a mod request needs 3D modeling, CAS assets, build/buy meshes, or custom animations. */
 export function classifyMakerPrompt(prompt: string): PromptClassification {
   const trimmed = prompt.trim()

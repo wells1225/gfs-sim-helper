@@ -332,6 +332,22 @@ describe('Neon encoder + Fable admitPackage + Opus independent decoder cross-val
       parseDonorProfileJson(JSON.stringify({ id: 'incomplete', tuningName: 'x' }))
     ).toThrow(/rigKey|required/i)
 
+    // Reject non-zero OBJD/COBJ catalog groups early at parse time
+    const validBase = {
+      id: 'bad-group-donor',
+      tuningName: 'object_sculpture_vase',
+      tuningId: '0x0000000000004321',
+      rigKey: { type: '0x8eaf13de', group: '0x00000000', instance: '0x0000000012345678' },
+      slotKey: { type: '0xd3044521', group: '0x00000000', instance: '0x0000000012345679' },
+      footprintKey: { type: '0xd382bf57', group: '0x00000000', instance: '0x000000001234567a' }
+    }
+    expect(() =>
+      parseDonorProfileJson(JSON.stringify({ ...validBase, rcol: { groups: { objd: 0x80000000 } } }))
+    ).toThrow(/rcol\.groups\.objd/i)
+    expect(() =>
+      parseDonorProfileJson(JSON.stringify({ ...validBase, rcol: { groups: { cobj: 0x80000000 } } }))
+    ).toThrow(/rcol\.groups\.cobj/i)
+
     // Accept full measured donor JSON with custom envelope
     const customDonor = parseDonorProfileJson(
       JSON.stringify({

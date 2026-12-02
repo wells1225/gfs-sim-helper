@@ -31,7 +31,7 @@ export function packObjectSeed(packId: string, objectId: string, part: string, s
   return `${THEMEPACK_NAMESPACE_PREFIX}${packId}:${objectId}:${rest}`
 }
 
-/** The 64-bit instance every object resource uses (rule 24): fnv64 of the seed with bit 63 set. */
+/** The 64-bit instance non-catalog object resources (MODL, MLOD, DST, LITE) use (rule 24): fnv64 with bit 63 set. OBJD and COBJ use packCatalogObjectInstance (bit 62). */
 export function packObjectInstance(seed: string): bigint {
   if (!isPrintableAsciiText(seed) || !seed.startsWith(THEMEPACK_NAMESPACE_PREFIX)) {
     throw new Error(`a Theme Pack seed must be printable ASCII starting with "${THEMEPACK_NAMESPACE_PREFIX}"`)
