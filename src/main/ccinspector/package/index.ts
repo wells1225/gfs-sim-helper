@@ -1,0 +1,273 @@
+// Package inspection entry point for v0.8.0 CC Inspector (docs/plan/v0.8.0-cc-inspector.md §4.1-§4.4).
+import { CC_CAPS, CC_TYPES, type CcItemKind, type CcPackageRead } from '../../../shared/ccinspector.ts'
+import { decodeCaspMeta, type CcResourceRef } from './casp.ts'
+import { decodeCobjMeta, decodeObjdMeta } from './objects.ts'
+import {
+  formatInstanceHex,
+  readPackageIndexFromHandle,
+  readResourceRange,
+  withPackageFile,
+  type DbpfRangeEntry
+} from './reader.ts'
+import { decodeEnglishStbl, isEnglishStblInstance } from './stbl.ts'
+import { findEmbeddedThumbEntry } from './thumb.ts'
+
+export { decodeRefPack, type RefPackFailure, type RefPackResult } from './refpack.ts'
+export {
+  formatInstanceHex,
+  mapWithReaderLimit,
+  readPackageIndexFromHandle,
+  readResourceRange,
+  withPackageFile,
+  type DbpfIndexReadResult,
+  type DbpfRangeEntry,
+  type ReadResourceResult
+} from './reader.ts'
+export { decodeCaspMeta, type CaspDecodeResult, type CcResourceRef, type DecodedCaspMeta } from './casp.ts'
+export { decodeCobjMeta, decodeObjdMeta, type DecodedCobjMeta, type DecodedObjdMeta } from './objects.ts'
+export { decodeEnglishStbl, isEnglishStblInstance, sanitizeCcName } from './stbl.ts'
+export { extractEmbeddedThumbImage, validateThumbImage, type ImageCheckResult, type ValidatedImage } from './image.ts'
+export { LocalThumbCacheReader, ThumbLruCache } from './thumbcache.ts'
+export { findEmbeddedThumbEntry, loadItemThumbnail, preferredThumbTypes } from './thumb.ts'
+
+export interface DecodedPackageItem {
+  kind: CcItemKind
+  name: string | null
+  group: number
+  instance: bigint
+  instanceHex: string
+  fullDecode: boolean
+  meshRefs: CcResourceRef[]
+  embeddedThumb: DbpfRangeEntry | null
+}
+
+export interface DefinedKeyEntry {
+  type: number
+  group: number
+  instance: bigint
+  instanceHex: string
+}
+
+export interface InspectedPackage {
+  read: CcPackageRead
+  /** True only for proven damage (§6.1): bad header/index, NONE size mismatch, or ZLIB inflate/size failure. */
+  damaged: boolean
+  /** True when the package was truncated at CC_CAPS.maxItemsPerPackage. */
+  itemsTruncated: boolean
+  /** True when at least one CASP/COBJ item exists and every item decoded in full without hitting a cap. */
+  allItemsDecoded: boolean
+  /** Distinct DBPF resource type IDs seen in the package index. */
+  resourceTypes: number[]
+  /** CASP, COBJ, and OBJD keys defined by this package (for shared-key and EA override checks). */
+  definedItemKeys: DefinedKeyEntry[]
+  /** GEOM, MODL, and MLOD resources supplied by this package (for missing-mesh and mesh-provider checks). */
+  suppliedMeshes: Array<{ type: number; instance: bigint }>
+  /** Decoded CAS and Build/Buy items (at most CC_CAPS.maxItemsPerPackage). */
+  items: DecodedPackageItem[]
+}
+
+const DEFINED_KEY_TYPES = new Set<number>([CC_TYPES.CASP, CC_TYPES.COBJ, CC_TYPES.OBJD])
+const SUPPLIED_MESH_TYPES = new Set<number>([CC_TYPES.GEOM, CC_TYPES.MODL, CC_TYPES.MLOD])
+
+/**
+ * Inspects one Mods `.package` file selectively via range reads:
+ * - Reads only the DBPF index first, then reads only English STBL, CASP, COBJ, and joined OBJD resources.
+ * - Never reads thumbnail bytes during the scan (keeps only the index locator for on-demand loading).
+ * - Never throws.
+ */
+export async function inspectPackageFile(
+  filePath: string,
+  options: { maxItems?: number; maxResourceBytes?: number } = {}
+): Promise<InspectedPackage> {
+  const maxItems = options.maxItems ?? CC_CAPS.maxItemsPerPackage
+  const maxResourceBytes = options.maxResourceBytes ?? CC_CAPS.maxResourceBytes
+
+  const empty = (read: CcPackageRead, damaged: boolean): InspectedPackage => ({
+    read,
+    damaged,
+    itemsTruncated: false,
+    allItemsDecoded: false,
+    resourceTypes: [],
+    definedItemKeys: [],
+    suppliedMeshes: [],
+    items: []
+  })
+
+  const opened = await withPackageFile(filePath, async (fh): Promise<InspectedPackage> => {
+    const indexed = await readPackageIndexFromHandle(fh)
+    if (indexed.status === 'broken') return empty('broken', true)
+    if (indexed.status === 'unreadable') return empty('unreadable', false)
+    if (indexed.status === 'too-big') return empty('too-big', false)
+    if (indexed.status === 'wrong-game') return empty('unreadable', false)
+
+    const entries = indexed.entries
+    const typeSet = new Set<number>()
+    const definedItemKeys: DefinedKeyEntry[] = []
+    const suppliedMeshes: Array<{ type: number; instance: bigint }> = []
+    const stblEntries: DbpfRangeEntry[] = []
+    const caspEntries: DbpfRangeEntry[] = []
+    const cobjEntries: DbpfRangeEntry[] = []
+    const objdByInstance = new Map<bigint, DbpfRangeEntry>()
+    const thumbEntries: DbpfRangeEntry[] = []
+
+    for (const e of entries) {
+      typeSet.add(e.type)
+      if (DEFINED_KEY_TYPES.has(e.type)) {
+        definedItemKeys.push({ type: e.type, group: e.group, instance: e.instance, instanceHex: e.instanceHex })
+      }
+      if (SUPPLIED_MESH_TYPES.has(e.type)) {
+        suppliedMeshes.push({ type: e.type, instance: e.instance })
+      }
+      if (e.type === CC_TYPES.STBL && isEnglishStblInstance(e.instance)) {
+        stblEntries.push(e)
+      } else if (e.type === CC_TYPES.CASP) {
+        caspEntries.push(e)
+      } else if (e.type === CC_TYPES.COBJ) {
+        cobjEntries.push(e)
+      } else if (e.type === CC_TYPES.OBJD) {
+        if (!objdByInstance.has(e.instance)) objdByInstance.set(e.instance, e)
+      } else if (
+        e.type === CC_TYPES.THUM_CAS ||
+        e.type === CC_TYPES.THUM_BB ||
+        e.type === CC_TYPES.THUM_GENERIC
+      ) {
+        thumbEntries.push(e)
+      }
+    }
+
+    let damaged = false
+    let allItemsDecoded = true
+
+    // 1. Decode English STBL tables for object names.
+    const stblMap = new Map<number, string>()
+    for (const e of stblEntries) {
+      const read = await readResourceRange(fh, e, maxResourceBytes)
+      if (!read.ok) {
+        if (read.damaged) damaged = true
+        continue
+      }
+      decodeEnglishStbl(read.bytes, stblMap)
+    }
+
+    // 2. Decode CASP items (up to maxItems).
+    const items: DecodedPackageItem[] = []
+    let itemsTruncated = false
+
+    for (const e of caspEntries) {
+      if (items.length >= maxItems) {
+        itemsTruncated = true
+        break
+      }
+      const read = await readResourceRange(fh, e, maxResourceBytes)
+      const embeddedThumb = findEmbeddedThumbEntry(thumbEntries, 'cas', e.instance)
+      if (!read.ok) {
+        if (read.damaged) damaged = true
+        allItemsDecoded = false
+        items.push({
+          kind: 'cas',
+          name: null,
+          group: e.group,
+          instance: e.instance,
+          instanceHex: e.instanceHex,
+          fullDecode: false,
+          meshRefs: [],
+          embeddedThumb
+        })
+        continue
+      }
+      const meta = decodeCaspMeta(read.bytes)
+      if (!meta.ok) {
+        allItemsDecoded = false
+        items.push({
+          kind: 'cas',
+          name: null,
+          group: e.group,
+          instance: e.instance,
+          instanceHex: e.instanceHex,
+          fullDecode: false,
+          meshRefs: [],
+          embeddedThumb
+        })
+        continue
+      }
+      const fullDecode = meta.value.read === 'full'
+      if (!fullDecode) allItemsDecoded = false
+      items.push({
+        kind: 'cas',
+        name: meta.value.name,
+        group: e.group,
+        instance: e.instance,
+        instanceHex: e.instanceHex,
+        fullDecode,
+        meshRefs: meta.value.geomRefs,
+        embeddedThumb
+      })
+    }
+
+    // 3. Decode COBJ items and join OBJD by instance (up to maxItems).
+    for (const e of cobjEntries) {
+      if (items.length >= maxItems) {
+        itemsTruncated = true
+        break
+      }
+      const cobjRead = await readResourceRange(fh, e, maxResourceBytes)
+      let nameHash: number | null = null
+      let cobjDecoded = false
+      if (!cobjRead.ok) {
+        if (cobjRead.damaged) damaged = true
+      } else {
+        const meta = decodeCobjMeta(cobjRead.bytes)
+        if (meta.ok) {
+          cobjDecoded = true
+          nameHash = meta.value.nameHash
+        }
+      }
+
+      const objdEntry = objdByInstance.get(e.instance)
+      let objdDecoded = false
+      let fallbackName: string | null = null
+      let meshRefs: CcResourceRef[] = []
+      if (objdEntry) {
+        const objdRead = await readResourceRange(fh, objdEntry, maxResourceBytes)
+        if (!objdRead.ok) {
+          if (objdRead.damaged) damaged = true
+        } else {
+          const meta = decodeObjdMeta(objdRead.bytes)
+          if (meta.ok) {
+            objdDecoded = true
+            fallbackName = meta.value.fallbackName
+            meshRefs = meta.value.meshRefs
+          }
+        }
+      }
+
+      const name = (nameHash !== null ? stblMap.get(nameHash) : undefined) ?? fallbackName ?? null
+      const fullDecode = objdDecoded
+      if (!cobjDecoded || !objdDecoded) allItemsDecoded = false
+
+      items.push({
+        kind: 'object',
+        name,
+        group: e.group,
+        instance: e.instance,
+        instanceHex: formatInstanceHex(e.instance),
+        fullDecode,
+        meshRefs,
+        embeddedThumb: findEmbeddedThumbEntry(thumbEntries, 'object', e.instance)
+      })
+    }
+
+    return {
+      read: damaged ? 'broken' : 'ok',
+      damaged,
+      itemsTruncated,
+      allItemsDecoded: items.length > 0 && allItemsDecoded && !itemsTruncated,
+      resourceTypes: [...typeSet].sort((a, b) => a - b),
+      definedItemKeys,
+      suppliedMeshes,
+      items
+    }
+  })
+
+  return opened.ok ? opened.value : empty('unreadable', false)
+}
