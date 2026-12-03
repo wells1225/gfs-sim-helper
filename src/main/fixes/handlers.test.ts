@@ -1064,6 +1064,10 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
     expect(isFixCall({ ...validCall, packageIds: [1] })).toBe(false)
     // Duplicate packageIds
     expect(isFixCall({ ...validCall, packageIds: ['p1', 'p1'] })).toBe(false)
+    // Missing required keys
+    expect(isFixCall({ via: 'cc-inspector', fix: 'set-aside-files', snapshotId: validCall.snapshotId })).toBe(false)
+    expect(isFixCall({ via: 'cc-inspector', fix: 'set-aside-files', packageIds: ['p1'] })).toBe(false)
+    expect(isFixCall({ via: 'cc-inspector', snapshotId: validCall.snapshotId, packageIds: ['p1'] })).toBe(false)
     // Extra unexpected keys
     expect(isFixCall({ ...validCall, files: ['bad.package'] })).toBe(false)
     // Sparse array, null-prototype object, getter property, extra symbol key

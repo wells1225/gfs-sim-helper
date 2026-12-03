@@ -36,12 +36,95 @@ async function collectNonTestTsFiles(dir: string): Promise<string[]> {
   return out
 }
 
-function extractStringLiterals(source: string): string[] {
-  const found: string[] = []
+const FORBIDDEN_IMPORT_SEGMENTS = /(?:^|\/)(?:safety|fixes|share)(?:\/|$)/
+const FORBIDDEN_IDENTIFIERS = /\b(runGate|runAction|reveal|openWeb|openGame|pickFolder)\b/
+const FORBIDDEN_CTX_ACCESS =
+  /(?:\.\s*|\[['"`])(gate|safety|fixes|share|keyStore|updater|pickImage|reveal|openWeb|openGame|pickFolder)\b/
+const FORBIDDEN_CTX_DESTRUCTURE =
+  /\{[^}]*\b(gate|safety|fixes|share|keyStore|updater|pickImage|reveal|openWeb|openGame|pickFolder)\b[^}]*\}\s*=/
+const FORBIDDEN_SAVES = /saves/i
+
+function decodeJsStringEscapes(raw: string): string {
+  return raw.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([nrtbfv'"\\`]))/g,
+    (match, braceHex?: string, u4?: string, x2?: string, simple?: string) => {
+      if (braceHex) {
+        const cp = Number.parseInt(braceHex, 16)
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : match
+      }
+      if (u4) return String.fromCharCode(Number.parseInt(u4, 16))
+      if (x2) return String.fromCharCode(Number.parseInt(x2, 16))
+      switch (simple) {
+        case 'n':
+          return '\n'
+        case 'r':
+          return '\r'
+        case 't':
+          return '\t'
+        case 'b':
+          return '\b'
+        case 'f':
+          return '\f'
+        case 'v':
+          return '\v'
+        default:
+          return simple ?? match
+      }
+    }
+  )
+}
+
+/**
+ * Strips comments and extracts decoded string literals, template chunks, and regex literals while
+ * tracking nested template `${...}` expressions and regex slash boundaries.
+ */
+function scanSource(source: string): { code: string; literals: string[]; regexes: string[] } {
+  const codeOut: string[] = []
+  const literals: string[] = []
+  const regexes: string[] = []
+  const templateBraceStack: number[] = []
+  let braceDepth = 0
+  let lastSig = ''
   let i = 0
+
+  const canStartRegex = (prev: string): boolean =>
+    prev === '' || '(=,:[!&|?{};+-*%^~<>'.includes(prev)
+
+  const readTemplateChunk = (): void => {
+    let raw = ''
+    while (i < source.length) {
+      const ch = source[i]!
+      if (ch === '\\' && i + 1 < source.length) {
+        raw += ch + source[i + 1]!
+        i += 2
+        continue
+      }
+      if (ch === '`') {
+        literals.push(decodeJsStringEscapes(raw))
+        codeOut.push('""')
+        i += 1
+        lastSig = '"'
+        return
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        literals.push(decodeJsStringEscapes(raw))
+        codeOut.push('""+')
+        templateBraceStack.push(braceDepth)
+        braceDepth += 1
+        i += 2
+        lastSig = '{'
+        return
+      }
+      raw += ch
+      i += 1
+    }
+    literals.push(decodeJsStringEscapes(raw))
+  }
+
   while (i < source.length) {
     const ch = source[i]!
     const next = source[i + 1]
+
     if (ch === '/' && next === '/') {
       i += 2
       while (i < source.length && source[i] !== '\n') i += 1
@@ -53,26 +136,131 @@ function extractStringLiterals(source: string): string[] {
       i += 2
       continue
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === "'" || ch === '"') {
       const quote = ch
-      let buf = ''
+      let raw = ''
       i += 1
-      while (i < source.length && source[i] !== quote) {
+      while (i < source.length && source[i] !== quote && source[i] !== '\n') {
         if (source[i] === '\\' && i + 1 < source.length) {
-          buf += source[i + 1]!
+          raw += source[i]! + source[i + 1]!
           i += 2
           continue
         }
-        buf += source[i]!
+        raw += source[i]!
         i += 1
       }
-      found.push(buf)
+      if (source[i] === quote) i += 1
+      const decoded = decodeJsStringEscapes(raw)
+      literals.push(decoded)
+      // Preserve decoded quote token in codeOut so import/bracket checks see decoded strings.
+      codeOut.push(`${quote}${decoded.replaceAll(quote, '')}${quote}`)
+      lastSig = quote
+      continue
+    }
+    if (ch === '`') {
+      i += 1
+      readTemplateChunk()
+      continue
+    }
+    if (ch === '/' && canStartRegex(lastSig)) {
+      let body = ''
+      let inClass = false
+      i += 1
+      while (i < source.length && source[i] !== '\n') {
+        const rc = source[i]!
+        if (rc === '\\' && i + 1 < source.length) {
+          body += rc + source[i + 1]!
+          i += 2
+          continue
+        }
+        if (rc === '[') inClass = true
+        else if (rc === ']') inClass = false
+        else if (rc === '/' && !inClass) {
+          i += 1
+          while (i < source.length && /[a-z]/i.test(source[i]!)) i += 1
+          break
+        }
+        body += rc
+        i += 1
+      }
+      regexes.push(decodeJsStringEscapes(body))
+      codeOut.push('/_/')
+      lastSig = '/'
+      continue
+    }
+    if (ch === '{') {
+      braceDepth += 1
+      codeOut.push(ch)
+      lastSig = ch
       i += 1
       continue
     }
+    if (ch === '}') {
+      if (braceDepth > 0) braceDepth -= 1
+      if (templateBraceStack.length > 0 && templateBraceStack[templateBraceStack.length - 1] === braceDepth) {
+        templateBraceStack.pop()
+        codeOut.push('+')
+        i += 1
+        readTemplateChunk()
+        continue
+      }
+      codeOut.push(ch)
+      lastSig = ch
+      i += 1
+      continue
+    }
+
+    codeOut.push(ch)
+    if (!/\s/.test(ch)) lastSig = ch
     i += 1
   }
-  return found
+
+  return { code: codeOut.join(''), literals, regexes }
+}
+
+function findImportSpecifiers(code: string): string[] {
+  const specs: string[] = []
+  for (const m of code.matchAll(/\bfrom\s*(['"])([^'"`]*)\1/g)) specs.push(m[2]!)
+  for (const m of code.matchAll(/\bimport\s*\(\s*(['"])([^'"`]*)\1/g)) specs.push(m[2]!)
+  for (const m of code.matchAll(/\bimport\s*(['"])([^'"`]*)\1/g)) specs.push(m[2]!)
+  return specs
+}
+
+/** Checks a single TypeScript source file against §2 read-only isolation rules. */
+function checkReadOnlySource(source: string): string[] {
+  const { code, literals, regexes } = scanSource(source)
+  const violations: string[] = []
+
+  for (const specifier of findImportSpecifiers(code)) {
+    if (FORBIDDEN_IMPORT_SEGMENTS.test(specifier)) {
+      violations.push(`forbidden import "${specifier}"`)
+    }
+  }
+  const idMatch = FORBIDDEN_IDENTIFIERS.exec(code)
+  if (idMatch) {
+    violations.push(`forbidden identifier "${idMatch[1]}"`)
+  }
+  const propMatch = FORBIDDEN_CTX_ACCESS.exec(code)
+  if (propMatch) {
+    violations.push(`forbidden write/shell property access "${propMatch[1]}"`)
+  }
+  const destructureMatch = FORBIDDEN_CTX_DESTRUCTURE.exec(code)
+  if (destructureMatch) {
+    violations.push(`forbidden write/shell destructuring "${destructureMatch[1]}"`)
+  }
+  for (const literal of literals) {
+    if (FORBIDDEN_SAVES.test(literal)) {
+      violations.push('forbidden string literal matching /saves/i')
+      break
+    }
+  }
+  for (const rx of regexes) {
+    if (FORBIDDEN_SAVES.test(rx)) {
+      violations.push('forbidden regex literal matching /saves/i')
+      break
+    }
+  }
+  return violations
 }
 
 describe('v0.8.0 CC Inspector contract (§2, §3, §5)', () => {
@@ -115,22 +303,30 @@ describe('v0.8.0 CC Inspector contract (§2, §3, §5)', () => {
     expect(CC_CAPS.maxMissingMeshShare).toBeLessThan(1)
   })
 
+  it('self-tests the §2 source checker against evasion tricks and indirect write routes', () => {
+    expect(checkReadOnlySource("const a = '\\x53aves'")).not.toEqual([])
+    expect(checkReadOnlySource("const a = '\\u0053aves'")).not.toEqual([])
+    expect(checkReadOnlySource("const a = '\\u{53}aves'")).not.toEqual([])
+    expect(checkReadOnlySource('const re = /^Saves\\//')).not.toEqual([])
+    expect(checkReadOnlySource('const re = /["\']/; const b = "Saves"')).not.toEqual([])
+    expect(checkReadOnlySource('const t = `a ${`b`} Saves`')).not.toEqual([])
+    expect(checkReadOnlySource('ctx.gate.run(req)')).not.toEqual([])
+    expect(checkReadOnlySource('ctx["safety"].undo(id)')).not.toEqual([])
+    expect(checkReadOnlySource('const { fixes } = ctx')).not.toEqual([])
+    expect(checkReadOnlySource("import { runAction } from '../safety/index.ts'")).not.toEqual([])
+    expect(checkReadOnlySource("import { applyFix } from '../fixes/index.ts'")).not.toEqual([])
+    expect(checkReadOnlySource("import { createShare } from '../share/index.ts'")).not.toEqual([])
+    expect(checkReadOnlySource("import { openForRead } from '../fs-read.ts'\nexport const x = 'Tray'")).toEqual([])
+  })
+
   it('enforces §2 read-only isolation across every non-test file under src/main/ccinspector/', async () => {
     const files = await collectNonTestTsFiles(THIS_DIR)
     expect(files.length).toBeGreaterThan(0)
 
-    const forbiddenGateImport = /safety\/gate(?:\.ts)?/
-    const forbiddenNames = /\b(runGate|runAction|reveal|openWeb|openGame|pickFolder)\b/
-    const forbiddenSaves = /saves/i
-
     for (const file of files) {
       const rel = relative(THIS_DIR, file)
       const source = await readFile(file, 'utf8')
-      expect(source, `${rel} must not reference safety/gate`).not.toMatch(forbiddenGateImport)
-      expect(source, `${rel} must not name forbidden write/shell symbols`).not.toMatch(forbiddenNames)
-      for (const literal of extractStringLiterals(source)) {
-        expect(literal, `${rel} must not contain a string matching /saves/i`).not.toMatch(forbiddenSaves)
-      }
+      expect(checkReadOnlySource(source), `${rel} violated §2 read-only rules`).toEqual([])
     }
   })
 })
