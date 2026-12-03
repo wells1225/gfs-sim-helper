@@ -10,7 +10,7 @@ import { buildInventory } from '../inventory/index.ts'
 import { analyzeCcCollection, type PackageAnalysisInput } from './analyze.ts'
 import { buildEaKeyIndex, type EaIndexResult } from './ea-index.ts'
 import { formatInstanceHex, inspectPackageFile, type DecodedPackageItem, type InspectedPackage } from './package/index.ts'
-import { assembleSnapshot, querySnapshotItems, querySnapshotTrayDetail } from './snapshot.ts'
+import { assembleSnapshot, querySnapshotItems, querySnapshotTrayDetail, querySnapshotTrayList } from './snapshot.ts'
 import { scanTrayFolder, type TrayScanResult } from './tray/index.ts'
 
 const tempDirs: string[] = []
@@ -189,23 +189,46 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     expect(withTooBig.meshCheck).toEqual({ state: 'off', why: 'too-many' })
     expect(withTooBig.packages[0]!.health).toEqual([])
 
-    // 4. 25% cut-off fuse: 6/20 (30% > 25%) drops ALL flags and reports decoder-unsure
-    const twenty: PackageAnalysisInput[] = []
+    // 4. 25% cut-off fuse: exact 5/20 (25% >= 25%) drops ALL flags and reports decoder-unsure (§6.2 rule 6)
+    const twentyExact: PackageAnalysisInput[] = []
     for (let i = 0; i < 20; i += 1) {
-      twenty.push(
+      twentyExact.push(
         makePkgInput(`item_${i}.package`, [
-          makeItem(0x1000000200000000n + BigInt(i), { meshRefs: i < 6 ? missingRef : eaRef })
+          makeItem(0x1000000200000000n + BigInt(i), { meshRefs: i < 5 ? missingRef : eaRef })
         ])
       )
     }
     const fused = analyzeCcCollection({
-      packages: twenty,
+      packages: twentyExact,
       tray: cleanTray(),
       eaIndex: makeEaComplete(),
       truncated: false
     })
     expect(fused.meshCheck).toEqual({ state: 'off', why: 'decoder-unsure' })
     expect(fused.packages.every((p) => !p.health.includes('missing-mesh'))).toBe(true)
+
+    // 4/20 (20% < 25%) stays on and flags the 4 items
+    const twentyBelow = twentyExact.map((p, i) =>
+      i === 4 ? makePkgInput(`item_${i}.package`, [makeItem(0x1000000200000000n + BigInt(i), { meshRefs: eaRef })]) : p
+    )
+    const below = analyzeCcCollection({
+      packages: twentyBelow,
+      tray: cleanTray(),
+      eaIndex: makeEaComplete(),
+      truncated: false
+    })
+    expect(below.meshCheck).toEqual({ state: 'on' })
+    expect(below.packages.filter((p) => p.health.includes('missing-mesh'))).toHaveLength(4)
+
+    // 5. EA too-many maps to game-files-unreadable per §6.2 rule 1
+    const eaTooMany = analyzeCcCollection({
+      packages: [pkgMissing],
+      tray: cleanTray(),
+      eaIndex: { status: 'unavailable', why: 'too-many' },
+      truncated: false
+    })
+    expect(eaTooMany.meshCheck).toEqual({ state: 'off', why: 'game-files-unreadable' })
+    expect(eaTooMany.notInTray).toEqual({ state: 'off', why: 'game-files-unreadable' })
   })
 
   it('§6.3 shared-key: flags distinct packages sharing a key, stays silent for byte-identical duplicates', () => {
@@ -292,6 +315,21 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     })
     expect(badHousehold.notInTray).toEqual({ state: 'off', why: 'library-unreadable' })
     expect(badHousehold.packages[0]!.trayUse).toBe('unknown')
+
+    // Clause 6 hidden-refs safety: when another package has a partial CASP (meshRefs unknown),
+    // a mesh-supplying package MUST stay 'unknown' (never 'not-used').
+    const pPartialRecolor = makePkgInput('partial-recolor.package', [
+      makeItem(0x1000000100000099n, { fullDecode: false, meshRefs: [] })
+    ])
+    const hiddenRefsOut = analyzeCcCollection({
+      packages: [pMeshHost, pPartialRecolor, pUnused],
+      tray: cleanTray(),
+      eaIndex: makeEaComplete(),
+      truncated: false
+    })
+    expect(hiddenRefsOut.notInTray).toEqual({ state: 'on' })
+    expect(hiddenRefsOut.packages[0]!.trayUse).toBe('unknown') // mesh-host protected!
+    expect(hiddenRefsOut.packages[2]!.trayUse).toBe('not-used') // non-mesh package unaffected
   })
 
   it('end-to-end integration on the generated v08-cc-inspector fixture and snapshot pagination/filtering', async () => {
@@ -397,12 +435,22 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     const detail = querySnapshotTrayDetail(snap2, sunny.id)!
     expect(detail.items.map((i) => i.name)).toEqual(['Wavy Hair Mesh'])
 
-    // Setting aside EaMeshRecolor_Unused hides it from querySnapshotItems
+    // Setting aside EaMeshRecolor_Unused hides it from querySnapshotItems, and text filter matches fileName (not folder)
     const unusedPkg = byRel.get('Tops/EaMeshRecolor_Unused.package')!
     const beforeSetAside = querySnapshotItems(snap2, 0, 50, { text: 'Cozy EA Recolor' })!
     expect(beforeSetAside.total).toBe(1)
+    // Folder segment 'Tops' does not match fileName ('EaMeshRecolor_Unused.package') unless groupLabel is 'Tops'
+    expect(querySnapshotItems(snap2, 0, 50, { text: 'eameshrecolor_unused' })!.total).toBe(1)
     unusedPkg.setAside = true
     const afterSetAside = querySnapshotItems(snap2, 0, 50, { text: 'Cozy EA Recolor' })!
     expect(afterSetAside.total).toBe(0)
+
+    // querySnapshotTrayList ccItemCount agrees with querySnapshotTrayDetail after set-aside
+    const wavyPkg = byRel.get('Hair/♡_WavyMesh.package')!
+    wavyPkg.setAside = true
+    const listAfter = querySnapshotTrayList(snap2).find((t) => t.id === sunny.id)!
+    const detailAfter = querySnapshotTrayDetail(snap2, sunny.id)!
+    expect(listAfter.ccItemCount).toBe(0)
+    expect(detailAfter.trayItem.ccItemCount).toBe(0)
   })
 })

@@ -259,7 +259,7 @@ export function querySnapshotItems(
     if (filter?.tray === 'not-in-tray' && item.trayUse !== 'not-used') continue
     if (needle.length > 0) {
       const nameHit = item.name !== null && item.name.toLowerCase().includes(needle)
-      const fileHit = pkg.relPath.toLowerCase().includes(needle)
+      const fileHit = fileNameOf(pkg.relPath).toLowerCase().includes(needle)
       const groupHit = pkg.groupLabel.toLowerCase().includes(needle)
       if (!nameHit && !fileHit && !groupHit) continue
     }
@@ -283,6 +283,27 @@ export function querySnapshotItems(
     items: slice,
     packages: pagePackages
   }
+}
+
+/**
+ * Returns the Library list with active `ccItemCount` matching `querySnapshotTrayDetail` (excluding set-aside packages).
+ */
+export function querySnapshotTrayList(snapshot: CcSnapshot): CcTrayItem[] {
+  const itemById = new Map<string, CcItem>()
+  for (const it of snapshot.items) itemById.set(it.id, it)
+
+  return snapshot.trayItems.map((trayItem) => {
+    const entry = snapshot.trayItemIdsById.get(trayItem.id)
+    if (!entry) return { ...trayItem, ccItemCount: 0 }
+    let count = 0
+    for (const id of entry.itemIds) {
+      const item = itemById.get(id)
+      if (!item) continue
+      const pkg = snapshot.packageById.get(item.packageId)
+      if (pkg && !pkg.setAside) count += 1
+    }
+    return { ...trayItem, ccItemCount: count }
+  })
 }
 
 /**

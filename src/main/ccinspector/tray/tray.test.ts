@@ -142,6 +142,10 @@ describe('walkProtobufWire (§4.5)', () => {
     const deepRes = walkProtobufWire(deep, { maxDepth: 4 })
     expect(deepRes.status).toBe('ok')
     expect(deepRes.candidates.has(0x2000000100000001n)).toBe(false)
+
+    // Overlong top-level string (> maxNameChars after trim) is rejected rather than truncated (§4.5)
+    const overlong = fieldBytes(3, Buffer.from('A'.repeat(121)))
+    expect(walkProtobufWire(overlong).topStrings.has(3)).toBe(false)
   })
 })
 
@@ -204,5 +208,11 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
     const capped = await scanTrayFolder(root, { maxTrayItems: 1 })
     expect(capped.truncated).toBe(true)
     expect(capped.items.length).toBeLessThanOrEqual(1)
+
+    // Pre-aborted scan returns status: 'unreadable' (never 'ok')
+    const ac = new AbortController()
+    ac.abort()
+    const aborted = await scanTrayFolder(root, { signal: ac.signal })
+    expect(aborted.status).toBe('unreadable')
   })
 })

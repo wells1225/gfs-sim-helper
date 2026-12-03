@@ -201,7 +201,7 @@ export function analyzeCcCollection(input: {
   if (eaIndex.status !== 'complete') {
     meshCheck = {
       state: 'off',
-      why: eaIndex.why === 'no-game-files' ? 'no-game-files' : eaIndex.why === 'too-many' ? 'too-many' : 'game-files-unreadable'
+      why: eaIndex.why === 'no-game-files' ? 'no-game-files' : 'game-files-unreadable'
     }
   } else if (truncated || anyPackageTooBigOrSkipped) {
     meshCheck = { state: 'off', why: 'too-many' }
@@ -229,8 +229,8 @@ export function analyzeCcCollection(input: {
       }
     }
 
-    // Rule 6: 25% sanity fuse once at least minMeshCheckedItems were checked.
-    if (checkedCount >= minMeshCheckedItems && flaggedFlatIndices.length / checkedCount > maxMissingMeshShare) {
+    // Rule 6: keep flags only when fewer than maxMissingMeshShare (strictly < 25%) were flagged.
+    if (checkedCount >= minMeshCheckedItems && flaggedFlatIndices.length / checkedCount >= maxMissingMeshShare) {
       meshCheck = { state: 'off', why: 'decoder-unsure' }
     } else {
       for (const idx of flaggedFlatIndices) {
@@ -267,6 +267,17 @@ export function analyzeCcCollection(input: {
   // §6.4 notInTray gate check.
   const notInTray = evaluateNotInTrayState(eaIndex, tray, modsCaspInstances, modsObjectInstances)
 
+  // Clause 6 safety: a mesh-supplying package can only be proven unused by other Mods if every Mods package's
+  // mesh references were decoded in full (otherwise a partial/broken/capped recolor could depend on it).
+  const refsComplete =
+    !truncated &&
+    packages.every(
+      (p) =>
+        p.inspected.read === 'ok' &&
+        !p.inspected.itemsTruncated &&
+        p.inspected.items.every((i) => i.fullDecode)
+    )
+
   // Determine per-package trayUse.
   const pkgTrayUse: CcTrayUse[] = packages.map((pkg, p) => {
     if (usedPackages.has(p)) return 'used'
@@ -290,6 +301,7 @@ export function analyzeCcCollection(input: {
     }
     // Clause 5: no Library candidate equals any item instance (already guaranteed because !usedPackages.has(p)).
     // Clause 6: no OTHER Mods package refers to any GEOM/MODL/MLOD supplied by this package.
+    if (ins.suppliedMeshes.length > 0 && !refsComplete) return 'unknown'
     for (const m of ins.suppliedMeshes) {
       const callers = referencedMeshesByOtherPkg.get(meshKey(m.type, m.instance))
       if (callers) {
@@ -338,7 +350,7 @@ function evaluateNotInTrayState(
   if (eaIndex.status !== 'complete') {
     return {
       state: 'off',
-      why: eaIndex.why === 'no-game-files' ? 'no-game-files' : eaIndex.why === 'too-many' ? 'too-many' : 'game-files-unreadable'
+      why: eaIndex.why === 'no-game-files' ? 'no-game-files' : 'game-files-unreadable'
     }
   }
   if (tray.status !== 'ok') {

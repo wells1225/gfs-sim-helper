@@ -1,6 +1,6 @@
 // @vitest-environment node
 // PR 3 tests for read-only EA game-install key index (docs/plan/v0.8.0-cc-inspector.md §4.6).
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -99,5 +99,14 @@ describe('buildEaKeyIndex & EaKeyIndexCache (§4.6)', () => {
     expect(second).toBe(first)
     const third = await cache.getOrBuild(install, '1.131.0.1030', { minEaGeomKeys: 3 })
     expect(third).not.toBe(first)
+
+    // Symlinked Client*Build*.package makes EA index unavailable rather than silently complete
+    const targetFile = join(install, 'outside_client.package')
+    await writeFile(targetFile, writeDbpf({ keys: baseKeys }))
+    await symlink(targetFile, join(install, 'Data', 'Client', 'ClientFullBuild99.package'))
+    expect(await buildEaKeyIndex(install, '1.130.60.1030', { minEaGeomKeys: 3 })).toEqual({
+      status: 'unavailable',
+      why: 'game-files-unreadable'
+    })
   })
 })

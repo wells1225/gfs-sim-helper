@@ -1,6 +1,6 @@
 // Read-only EA game-install key index using sorted BigUint64Arrays (docs/plan/v0.8.0-cc-inspector.md §4.6).
 // Index-only: never reads EA resource payloads, never follows symlinks, caches per (installPath, version).
-import { lstat, readdir } from 'node:fs/promises'
+import { lstat, readdir, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { CC_CAPS, CC_TYPES } from '../../shared/ccinspector.ts'
 import { mapWithReaderLimit, readPackageIndexFromHandle, withPackageFile } from './package/reader.ts'
@@ -130,9 +130,23 @@ async function discoverEaPackages(
       try {
         info = await lstat(full)
       } catch {
+        unreadable = true
         continue
       }
-      if (info.isSymbolicLink()) continue
+      if (info.isSymbolicLink()) {
+        // Never follow links, and never report complete if a link could hide a client package or pack folder.
+        if (EA_CLIENT_PATTERN.test(name)) {
+          unreadable = true
+        } else {
+          try {
+            const target = await stat(full)
+            if (target.isDirectory()) unreadable = true
+          } catch {
+            unreadable = true
+          }
+        }
+        continue
+      }
 
       if (info.isDirectory()) {
         if (depth < MAX_WALK_DEPTH) {

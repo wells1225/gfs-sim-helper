@@ -51,6 +51,8 @@ function tryDecodeUtf8String(bytes: Uint8Array, start: number, end: number): str
         return null
       }
     }
+    // §4.5: accept only if at most maxNameChars after trimming (reject overlong strings instead of cutting).
+    if (raw.trim().length > CC_CAPS.maxNameChars) return null
     return sanitizeCcName(raw)
   } catch {
     return null

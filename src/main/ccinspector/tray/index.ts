@@ -118,7 +118,7 @@ export async function scanTrayFolder(
 
   for (const name of names) {
     if (options.signal?.aborted) {
-      return { status: 'ok', items: [], skipped, truncated }
+      return { status: 'unreadable', items: [], skipped, truncated }
     }
     const match = CC_TRAY_FILE_PATTERN.exec(name)
     if (!match) continue
@@ -241,6 +241,7 @@ export async function scanTrayFolder(
       }
 
       // 2. Parse the primary data file (.householdbinary / .blueprint / .room).
+      // Per §4.5: any data file that does not parse cleanly from byte 0 is unreadable.
       const dataRead = await readSafeTrayFile(dataPath, maxTrayFileBytes)
       if (!dataRead.ok) {
         readState = 'unreadable'
@@ -248,8 +249,7 @@ export async function scanTrayFolder(
         const walked = walkProtobufWire(dataRead.bytes)
         for (const c of walked.candidates) candidates.add(c)
         if (walked.status !== 'ok') {
-          // If zero bytes decoded into valid fields, treat as unreadable; otherwise partial.
-          readState = walked.candidates.size === 0 ? 'unreadable' : 'partial'
+          readState = 'unreadable'
         }
       }
 
@@ -267,7 +267,10 @@ export async function scanTrayFolder(
     { signal: options.signal }
   )
 
-  const items = parsed.filter((x): x is ScannedTrayItem => x !== undefined)
+  if (options.signal?.aborted || parsed.some((x) => x === undefined)) {
+    return { status: 'unreadable', items: [], skipped, truncated }
+  }
+  const items = parsed as ScannedTrayItem[]
   // Deterministic order: newest first, then instanceHex ascending.
   items.sort((a, b) =>
     a.modifiedAt === b.modifiedAt
