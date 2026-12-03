@@ -11,6 +11,7 @@ import type {
   UpdateState
 } from '../shared/model.ts'
 import { clearKey, generateVisionWithKey, generateWithKey, keyStatus, sendWithKey, setKey } from './assist/key-store.ts'
+import { attachCcInspector } from './ccinspector/service.ts'
 import { applyFix, clearCaches, disabledGroups, putBack, setAside } from './fixes/index.ts'
 import { buildInventory } from './inventory/index.ts'
 import type { Host } from './locate/host.ts'
@@ -380,7 +381,7 @@ export function createContext(input: CreateContextInput): AppContext {
     paths
   }
 
-  return {
+  const ctx: AppContext = {
     host,
     clock,
     paths,
@@ -407,4 +408,6 @@ export function createContext(input: CreateContextInput): AppContext {
     emit,
     reveal
   }
+  attachCcInspector(ctx)
+  return ctx
 }

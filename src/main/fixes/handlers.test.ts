@@ -1092,4 +1092,36 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
     expect(outcome).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } })
     expect(applySpy).not.toHaveBeenCalled()
   })
+
+  it('PR 4 (§7 steps 3-5): when enabled, resolves opaque packageIds, calls fixes.apply with set-aside-files, marks set aside, and refuses unknown ids', async () => {
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({ status: 'done', entry: sampleJournalEntry() }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    ctx.session.scan = sampleScan()
+    const marked: Array<{ snapshotId: string; packageIds: string[] }> = []
+    ctx.ccInspector = {
+      resolveSetAside: (snapshotId, packageIds) =>
+        snapshotId === validCall.snapshotId && packageIds.every((id) => id === 'p0' || id === 'p12')
+          ? ['Hair/A.package', 'Hair/B.package']
+          : null,
+      markSetAside: (snapshotId, packageIds) => {
+        marked.push({ snapshotId, packageIds })
+      }
+    }
+    const handlers = fixHandlers(ctx, { ccInspectorReady: true })
+
+    // Unknown package id -> file-changed refusal without calling fixes.apply
+    const badRes = await handlers['fix:apply']({ ...validCall, packageIds: ['p99'] })
+    expect(badRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(applySpy).not.toHaveBeenCalled()
+
+    // Valid opaque ids -> resolves paths, delegates to fixes.apply, and marks set aside
+    const okRes = await handlers['fix:apply'](validCall)
+    expect(okRes.status).toBe('done')
+    expect(applySpy).toHaveBeenCalledTimes(1)
+    expect(applySpy.mock.calls[0]![1]).toEqual({
+      fix: 'set-aside-files',
+      files: ['Hair/A.package', 'Hair/B.package']
+    })
+    expect(marked).toEqual([{ snapshotId: validCall.snapshotId, packageIds: ['p0', 'p12'] }])
+  })
 })

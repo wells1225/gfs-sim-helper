@@ -1,0 +1,189 @@
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { CcCheckState, CcItem, CcPackage, CcSnapshotSummary, CcTrayItem } from '../../shared/ccinspector.ts'
+import { sampleJournalEntry } from '../../shared/testing/sample.ts'
+import { ApiProvider } from '../api.tsx'
+import { NavProvider } from '../nav.tsx'
+import { fakeApi } from '../testing/fake-api.ts'
+import { CcInspectorScreen } from './CcInspectorScreen.tsx'
+import { checkStateNotice, NOT_IN_TRAY_LABEL, NOT_IN_TRAY_NOTICE } from './copy.ts'
+
+const SNAP_ID = '20261203-100000-aa01'
+
+function sampleSummary(overrides: Partial<CcSnapshotSummary> = {}): CcSnapshotSummary {
+  return {
+    snapshotId: SNAP_ID,
+    scanId: 'scan-1',
+    builtAt: '2026-12-03T10:00:00.000Z',
+    packages: 3,
+    items: 2,
+    trayItems: 1,
+    skipped: 0,
+    truncated: false,
+    health: { 'broken-package': 0, 'missing-mesh': 1, 'shared-key': 0 },
+    meshCheck: { state: 'on' },
+    notInTray: { state: 'on' },
+    notInTrayPackages: 1,
+    ...overrides
+  }
+}
+
+const PKG_1: CcPackage = {
+  id: 'p0',
+  relPath: 'Hair/♡_WavyHair.package',
+  groupId: 'dir:hair',
+  groupLabel: 'Hair',
+  groupFileCount: 5,
+  bytes: 4096,
+  read: 'ok',
+  itemCount: 3,
+  health: ['missing-mesh'],
+  trayUse: 'used',
+  setAside: false
+}
+
+const ITEM_1: CcItem = {
+  id: 'i0',
+  kind: 'cas',
+  name: 'Wavy Heart Hair',
+  instance: '0x1000000100000001',
+  packageId: 'p0',
+  health: ['missing-mesh'],
+  trayUse: 'used',
+  hasThumb: true
+}
+
+const TRAY_1: CcTrayItem = {
+  id: 't0',
+  kind: 'household',
+  title: 'Sunny Family',
+  creator: 'BuilderA',
+  modifiedAt: '2026-12-03T10:00:00.000Z',
+  thumbCount: 1,
+  ccItemCount: 1,
+  read: 'ok'
+}
+
+function renderScreen(api: ReturnType<typeof fakeApi>) {
+  return render(
+    <ApiProvider value={api}>
+      <NavProvider initial={{ screen: 'cc-inspector' }}>
+        <CcInspectorScreen />
+      </NavProvider>
+    </ApiProvider>
+  )
+}
+
+afterEach(() => {
+  cleanup()
+})
+
+describe('CcInspectorScreen (PR 4)', () => {
+  it('never starts a build on mount, and lets the user click to inspect both tabs and set a file aside with Undo wording', async () => {
+    const user = userEvent.setup()
+    let setAsideDone = false
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: null },
+      'ccinspector:build': { status: 'done', snapshot: sampleSummary() },
+      'ccinspector:items': () => ({
+        status: 'ok',
+        total: setAsideDone ? 0 : 1,
+        page: 0,
+        items: setAsideDone ? [] : [ITEM_1],
+        packages: setAsideDone ? [] : [PKG_1]
+      }),
+      'ccinspector:tray': (req) =>
+        req.trayId
+          ? { status: 'ok', trayItem: TRAY_1, items: [ITEM_1], packages: [PKG_1], truncated: false }
+          : { status: 'ok', trayItems: [TRAY_1] },
+      'ccinspector:thumbnail': { status: 'none' },
+      'fix:apply': () => {
+        setAsideDone = true
+        return { status: 'done', entry: sampleJournalEntry() }
+      }
+    })
+
+    renderScreen(api)
+    await screen.findByRole('button', { name: 'Look at my custom content' })
+    expect(api.calls.some((c) => c.channel === 'ccinspector:build')).toBe(false)
+
+    // Click to start reading custom content
+    await user.click(screen.getByRole('button', { name: 'Look at my custom content' }))
+    await screen.findByText('Wavy Heart Hair')
+
+    // Toggle "Not used in your saved Library (Tray)" and verify mandatory active-saves notice appears verbatim
+    await user.click(screen.getByRole('button', { name: new RegExp(NOT_IN_TRAY_LABEL.replace(/[()]/g, '\\$&')) }))
+    expect(await screen.findByText(NOT_IN_TRAY_NOTICE)).toBeInTheDocument()
+
+    // Switch to My Library tab and open Sunny Family detail
+    await user.click(screen.getByRole('tab', { name: /My Library/ }))
+    await user.click(await screen.findByText('Sunny Family'))
+    await screen.findByText(/Mods\/Hair\/♡_WavyHair\.package/)
+
+    // Click "Set this file aside" -> dialog names the file, other items, and History/Undo
+    await user.click(screen.getByRole('button', { name: 'Set this file aside' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Set this file aside?')).toBeInTheDocument()
+    expect(within(dialog).getByText(/♡_WavyHair\.package/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/2 other custom content items/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/put it back anytime from History/)).toBeInTheDocument()
+
+    // Confirm -> sends opaque IDs (never raw paths) through fix:apply
+    await user.click(within(dialog).getByRole('button', { name: 'Set file aside' }))
+    await waitFor(() => {
+      const fixCall = api.calls.find((c) => c.channel === 'fix:apply')
+      expect(fixCall?.req).toEqual({
+        via: 'cc-inspector',
+        fix: 'set-aside-files',
+        snapshotId: SNAP_ID,
+        packageIds: ['p0']
+      })
+    })
+    expect(await screen.findByText(/A safety copy was made first/)).toBeInTheDocument()
+  })
+
+  it('offers "Run a check-up" when build answers no-scan', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: null },
+      'ccinspector:build': { status: 'no-scan' }
+    })
+
+    renderScreen(api)
+    await user.click(await screen.findByRole('button', { name: 'Look at my custom content' }))
+    expect(await screen.findByRole('button', { name: 'Run a check-up' })).toBeInTheDocument()
+  })
+
+  it('renders plain-English notices for every off CcCheckState and hides Not-in-Library when off', async () => {
+    const offStates: CcCheckState[] = [
+      { state: 'off', why: 'no-game-files' },
+      { state: 'off', why: 'game-files-unreadable' },
+      { state: 'off', why: 'library-unreadable' },
+      { state: 'off', why: 'too-many' },
+      { state: 'off', why: 'decoder-unsure' }
+    ]
+    for (const s of offStates) {
+      expect(checkStateNotice(s, 'mesh')).toBeTruthy()
+      expect(checkStateNotice(s, 'not-in-tray')).toBeTruthy()
+    }
+
+    const api = fakeApi({
+      'ccinspector:status': {
+        status: 'ok',
+        building: false,
+        snapshot: sampleSummary({
+          meshCheck: { state: 'off', why: 'no-game-files' },
+          notInTray: { state: 'off', why: 'library-unreadable' },
+          notInTrayPackages: 0
+        })
+      },
+      'ccinspector:items': { status: 'ok', total: 0, page: 0, items: [], packages: [] }
+    })
+
+    renderScreen(api)
+    expect(await screen.findByText(/could not find your Sims 4 install folder/i)).toBeInTheDocument()
+    expect(screen.getByText(/saved Library item could not be read/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: new RegExp(NOT_IN_TRAY_LABEL.replace(/[()]/g, '\\$&')) })).toBeNull()
+  })
+})
