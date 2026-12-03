@@ -43,12 +43,17 @@ const VALID_HEALTH = new Set(['broken-package', 'missing-mesh', 'shared-key'])
 export interface CcInspectorServiceOptions {
   /** Override for fast unit tests (defaults to CC_CAPS.minEaGeomKeys). */
   minEaGeomKeys?: number
+  /** Optional Tray scanner override for deterministic unit tests (defaults to scanTrayFolder). */
+  scanTray?: typeof scanTrayFolder
+  /** Optional EA key index cache override for deterministic unit tests. */
+  eaCache?: EaKeyIndexCache
 }
 
 export class CcInspectorService {
   private readonly ctx: AppContext
   private readonly options: CcInspectorServiceOptions
-  private readonly eaCache = new EaKeyIndexCache()
+  private readonly eaCache: EaKeyIndexCache
+  private readonly scanTray: typeof scanTrayFolder
   private readonly localThumbCache = new LocalThumbCacheReader()
   private readonly thumbLru = new ThumbLruCache()
   private snapshot: CcSnapshot | null = null
@@ -57,6 +62,8 @@ export class CcInspectorService {
   constructor(ctx: AppContext, options: CcInspectorServiceOptions = {}) {
     this.ctx = ctx
     this.options = options
+    this.eaCache = options.eaCache ?? new EaKeyIndexCache()
+    this.scanTray = options.scanTray ?? scanTrayFolder
   }
 
   private currentSnapshot(): CcSnapshot | null {
@@ -115,7 +122,7 @@ export class CcInspectorService {
 
     const existing = this.currentSnapshot()
     if (!refresh && existing) {
-      return { status: 'done', snapshot: existing.summary }
+      return { status: 'done', snapshot: this.liveSummary(existing) }
     }
 
     if (this.activeBuild) {
@@ -204,7 +211,7 @@ export class CcInspectorService {
       }
 
       this.ctx.emit({ task: 'cc-inspector', stage: 'checking', done: 0, total: 2 })
-      const tray = await scanTrayFolder(scan.folder.path, { signal })
+      const tray = await this.scanTray(scan.folder.path, { signal })
       if (signal.aborted) return { status: 'cancelled' }
 
       this.ctx.emit({ task: 'cc-inspector', stage: 'checking', done: 1, total: 2 })

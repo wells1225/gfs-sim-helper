@@ -13,7 +13,9 @@ import { buildInventory } from '../inventory/index.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext } from '../ports.ts'
 import { createContext } from '../services.ts'
+import { EaKeyIndexCache } from './ea-index.ts'
 import { ccInspectorHandlers } from './handlers.ts'
+import { scanTrayFolder } from './tray/index.ts'
 
 const tempDirs: string[] = []
 
@@ -236,5 +238,127 @@ describe('ccInspectorHandlers (PR 4 enabled service & four-places read boundary)
       status: 'stale'
     })
     expect(ctx.ccInspector!.resolveSetAside(snapId, [page0.packages[1]!.id])).toBeNull()
+  })
+
+  it('cancels cleanly during scanTrayFolder without publishing a snapshot', async () => {
+    const dir = await makeTempDir('cc-cancel-tray-')
+    const specPath = join(import.meta.dirname, '../../../scripts/fixtures/specs/v08-cc-inspector.json')
+    await generateFixture(await loadSpec(specPath), dir)
+    const simsFolder = join(dir, 'Users', 'Player', 'Documents', 'Electronic Arts', 'The Sims 4')
+    const gameInstall = join(dir, 'Program Files', 'EA Games', 'The Sims 4')
+    const inv = await buildInventory({ modsDir: join(simsFolder, 'Mods'), curseForgeInstanceFile: null })
+
+    const ctx = createContext({
+      host: makeFakeHost(dir),
+      paths: appPaths({ localAppData: join(dir, 'local'), appData: join(dir, 'roaming'), desktopDir: join(dir, 'desktop'), env: {} }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (t) => Buffer.from(t, 'utf8'),
+        decryptString: (d) => Buffer.from(d).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+    ctx.ccInspector = undefined
+    const baseScan = sampleScan()
+    ctx.session.scan = {
+      ...baseScan,
+      id: 'scan-cancel-tray',
+      folder: { ...baseScan.folder, path: simsFolder },
+      game: { path: gameInstall, version: '1.130.60.1030', packs: ['EP01'] },
+      inventory: inv
+    }
+
+    let enteredTray!: () => void
+    const trayEntered = new Promise<void>((r) => {
+      enteredTray = r
+    })
+    let releaseTray!: () => void
+    const trayGate = new Promise<void>((r) => {
+      releaseTray = r
+    })
+    let observedAborted = false
+    const pausedScanTray: typeof scanTrayFolder = async (folderPath, opts) => {
+      enteredTray()
+      await trayGate
+      observedAborted = opts?.signal?.aborted === true
+      return await scanTrayFolder(folderPath, opts)
+    }
+
+    const handlers = ccInspectorHandlers(ctx, { enabled: true, scanTray: pausedScanTray })
+    const buildPromise = handlers['ccinspector:build']({ refresh: true })
+    await trayEntered
+    expect(await handlers['ccinspector:cancel'](undefined)).toEqual({ status: 'cancelled' })
+    releaseTray()
+
+    expect(await buildPromise).toEqual({ status: 'cancelled' })
+    expect(observedAborted).toBe(true)
+    expect(await handlers['ccinspector:status'](undefined)).toEqual({
+      status: 'ok',
+      building: false,
+      snapshot: null
+    })
+  })
+
+  it('cancels cleanly during EA key index build without publishing a snapshot', async () => {
+    const dir = await makeTempDir('cc-cancel-ea-')
+    const specPath = join(import.meta.dirname, '../../../scripts/fixtures/specs/v08-cc-inspector.json')
+    await generateFixture(await loadSpec(specPath), dir)
+    const simsFolder = join(dir, 'Users', 'Player', 'Documents', 'Electronic Arts', 'The Sims 4')
+    const gameInstall = join(dir, 'Program Files', 'EA Games', 'The Sims 4')
+    const inv = await buildInventory({ modsDir: join(simsFolder, 'Mods'), curseForgeInstanceFile: null })
+
+    const ctx = createContext({
+      host: makeFakeHost(dir),
+      paths: appPaths({ localAppData: join(dir, 'local'), appData: join(dir, 'roaming'), desktopDir: join(dir, 'desktop'), env: {} }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (t) => Buffer.from(t, 'utf8'),
+        decryptString: (d) => Buffer.from(d).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+    ctx.ccInspector = undefined
+    const baseScan = sampleScan()
+    ctx.session.scan = {
+      ...baseScan,
+      id: 'scan-cancel-ea',
+      folder: { ...baseScan.folder, path: simsFolder },
+      game: { path: gameInstall, version: '1.130.60.1030', packs: ['EP01'] },
+      inventory: inv
+    }
+
+    let enteredEa!: () => void
+    const eaEntered = new Promise<void>((r) => {
+      enteredEa = r
+    })
+    let releaseEa!: () => void
+    const eaGate = new Promise<void>((r) => {
+      releaseEa = r
+    })
+    let observedAborted = false
+    const eaCache = new EaKeyIndexCache()
+    const realGetOrBuild = eaCache.getOrBuild.bind(eaCache)
+    vi.spyOn(eaCache, 'getOrBuild').mockImplementation(async (gamePath, gameVersion, opts) => {
+      enteredEa()
+      await eaGate
+      observedAborted = opts?.signal?.aborted === true
+      return await realGetOrBuild(gamePath, gameVersion, opts)
+    })
+
+    const handlers = ccInspectorHandlers(ctx, { enabled: true, eaCache })
+    const buildPromise = handlers['ccinspector:build']({ refresh: true })
+    await eaEntered
+    expect(await handlers['ccinspector:cancel'](undefined)).toEqual({ status: 'cancelled' })
+    releaseEa()
+
+    expect(await buildPromise).toEqual({ status: 'cancelled' })
+    expect(observedAborted).toBe(true)
+    expect(await handlers['ccinspector:status'](undefined)).toEqual({
+      status: 'ok',
+      building: false,
+      snapshot: null
+    })
   })
 })
