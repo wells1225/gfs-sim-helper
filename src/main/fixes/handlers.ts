@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CC_CAPS, CC_SNAPSHOT_ID_PATTERN } from '../../shared/ccinspector.ts'
 import type { Handlers } from '../../shared/ipc.ts'
-import type { BackupStatus, DisabledGroup, FixCall, FixOutcome, StartupRecovery } from '../../shared/model.ts'
+import { CC_INSPECTOR_READY, type BackupStatus, type DisabledGroup, type FixCall, type FixOutcome, type StartupRecovery } from '../../shared/model.ts'
 import { ANY_FOLDER_KEY, beginFolderWrite, bumpFolderWriteEpoch, endFolderWrite, sameFolder } from '../autofix/index.ts'
+import { getCcInspectorService } from '../ccinspector/service.ts'
 import type { AppContext } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import { isStrictIsoTime, normalizeIsoTime } from '../safety/manifest.ts'
@@ -135,7 +136,13 @@ export function isFixCall(call: unknown): call is FixCall {
   return false
 }
 
-export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
+export interface FixHandlerOptions {
+  /** Defaults to CC_INSPECTOR_READY; unit tests enable CC Inspector set-aside without flipping the shipped flag. */
+  ccInspectorReady?: boolean
+}
+
+export function fixHandlers(ctx: AppContext, options: FixHandlerOptions = {}): Handlers<FixChannel> {
+  const ccInspectorEnabled = options.ccInspectorReady ?? CC_INSPECTOR_READY
   /**
    * runAction throws only when its journal entry could not be written, before any file moved, so a throw here
    * becomes a calm refusal. The error text (it can hold her user name) never reaches the window.
@@ -217,9 +224,21 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
         if (!scan) {
           return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
         }
-        // v0.8.0 PR 1 (plan §7 step 2): CC Inspector set-aside refuses no-scan until PR 4 wires the snapshot port.
+        // v0.8.0 (plan §7 steps 2-5): CC Inspector set-aside resolves opaque package IDs from main's own snapshot.
+        let ccSetAsideFiles: string[] | null = null
         if (call.via === 'cc-inspector') {
-          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
+          if (!ccInspectorEnabled || !ctx.ccInspector) {
+            return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
+          }
+          const svc = getCcInspectorService(ctx)
+          if (svc && !svc.isCurrentSnapshot(call.snapshotId)) {
+            return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
+          }
+          const resolved = ctx.ccInspector.resolveSetAside(call.snapshotId, call.packageIds)
+          if (resolved === null) {
+            return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
+          }
+          ccSetAsideFiles = resolved
         }
         // PR 15: a copy of her saves before a change, at most once a day. It never throws and never blocks the fix.
         await copyBeforeChange(ctx, scan.folder.path)
@@ -239,6 +258,31 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
               ctx.session.scan = null
             }
           }
+        }
+
+        if (call.via === 'cc-inspector') {
+          const files = ccSetAsideFiles!
+          const outcome = await marked(() =>
+            applyCalmly(() =>
+              ctx.fixes.apply(scan, { fix: 'set-aside-files', files }, (progress) => ctx.emit(progress))
+            )
+          )
+          if (outcome.status === 'done') {
+            ctx.ccInspector?.markSetAside(call.snapshotId, call.packageIds)
+          } else if (outcome.status === 'stopped-part-way') {
+            const norm = (p: string): string => p.replaceAll('\\', '/').toLowerCase()
+            const appliedFrom = new Set(
+              outcome.entry.steps.flatMap((s) => (s.kind === 'move' && s.state === 'applied' ? [norm(s.from)] : []))
+            )
+            const movedIds = call.packageIds.filter((_id, i) => {
+              const rel = files[i]
+              return rel !== undefined && appliedFrom.has(norm(join(scan.folder.path, 'Mods', rel)))
+            })
+            if (movedIds.length > 0) {
+              ctx.ccInspector?.markSetAside(call.snapshotId, movedIds)
+            }
+          }
+          return outcome
         }
 
         if (call.via === 'finding') {

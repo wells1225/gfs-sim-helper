@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
-import { STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
+import { CC_INSPECTOR_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
+import { CcInspectorScreen } from './ccinspector/CcInspectorScreen.tsx'
 import { Emblem } from './components/Emblem.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card.tsx'
@@ -100,6 +101,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <Studio3dScreen initialPrompt={route.initialPrompt} />
     case 'theme-packs':
       return <ThemePackScreen />
+    case 'cc-inspector':
+      return <CcInspectorScreen />
   }
 }
 
@@ -202,6 +205,7 @@ function Shell() {
     ...(MAKER_READY ? [{ label: 'Make a mod', screen: 'mod-maker' as const }] : []),
     ...(STUDIO3D_READY ? [{ label: 'Make furniture', screen: 'studio3d' as const }] : []),
     ...(THEMEPACK_READY ? [{ label: 'Theme Packs', screen: 'theme-packs' as const }] : []),
+    ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
     { label: 'About', screen: 'about' }
   ]

@@ -8,6 +8,8 @@ import type { FixOutcome, Progress } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
 import { folderWriteEpoch, hasActiveFolderWrite } from '../autofix/index.ts'
+import { attachCcInspector } from '../ccinspector/service.ts'
+import { buildInventory } from '../inventory/index.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext, Fixes, Safety } from '../ports.ts'
 import { createContext, onceRecovery } from '../services.ts'
@@ -1091,5 +1093,136 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
     const outcome = await handlers['fix:apply'](validCall)
     expect(outcome).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } })
     expect(applySpy).not.toHaveBeenCalled()
+  })
+
+  it('PR 4 (§7 steps 3-5): when enabled, resolves opaque packageIds, calls fixes.apply with set-aside-files, marks set aside, and refuses unknown ids', async () => {
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({ status: 'done', entry: sampleJournalEntry() }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    ctx.session.scan = sampleScan()
+    const marked: Array<{ snapshotId: string; packageIds: string[] }> = []
+    ctx.ccInspector = {
+      resolveSetAside: (snapshotId, packageIds) =>
+        snapshotId === validCall.snapshotId && packageIds.every((id) => id === 'p0' || id === 'p12')
+          ? ['Hair/A.package', 'Hair/B.package']
+          : null,
+      markSetAside: (snapshotId, packageIds) => {
+        marked.push({ snapshotId, packageIds })
+      }
+    }
+    const handlers = fixHandlers(ctx, { ccInspectorReady: true })
+
+    // Unknown package id -> file-changed refusal without calling fixes.apply
+    const badRes = await handlers['fix:apply']({ ...validCall, packageIds: ['p99'] })
+    expect(badRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(applySpy).not.toHaveBeenCalled()
+
+    // Valid opaque ids -> resolves paths, delegates to fixes.apply, and marks set aside
+    const okRes = await handlers['fix:apply'](validCall)
+    expect(okRes.status).toBe('done')
+    expect(applySpy).toHaveBeenCalledTimes(1)
+    expect(applySpy.mock.calls[0]![1]).toEqual({
+      fix: 'set-aside-files',
+      files: ['Hair/A.package', 'Hair/B.package']
+    })
+    expect(marked).toEqual([{ snapshotId: validCall.snapshotId, packageIds: ['p0', 'p12'] }])
+  })
+
+  it('PR 4 (§7 step 5): on stopped-part-way marks only packages whose move step applied, and refuses stale snapshotId via service', async () => {
+    const scan = sampleScan()
+    const movedPath = join(scan.folder.path, 'Mods', 'Hair/A.package')
+    const unmovedPath = join(scan.folder.path, 'Mods', 'Hair/B.package')
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({
+      status: 'stopped-part-way',
+      detail: 'Stopped after first file',
+      entry: {
+        ...sampleJournalEntry(),
+        steps: [
+          { kind: 'move', from: movedPath, to: 'holding/a', bytes: 100, sha256: 'a'.repeat(64), state: 'applied' },
+          { kind: 'move', from: unmovedPath, to: 'holding/b', bytes: 100, sha256: 'b'.repeat(64), state: 'pending' }
+        ]
+      }
+    }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    ctx.session.scan = scan
+
+    const marked: string[][] = []
+    ctx.ccInspector = {
+      resolveSetAside: () => ['Hair/A.package', 'Hair/B.package'],
+      markSetAside: (_snapId, ids) => {
+        marked.push(ids)
+      }
+    }
+    const handlers = fixHandlers(ctx, { ccInspectorReady: true })
+
+    // Stopped part way with 2 IDs -> ONLY 'p0' (whose move step is 'applied') is marked set aside
+    const partial = await handlers['fix:apply'](validCall)
+    expect(partial.status).toBe('stopped-part-way')
+    expect(marked).toEqual([['p0']])
+
+    // Real attached CcInspectorService with a live built snapshot:
+    // 1) wrong snapshotId -> out-of-date/no-scan (via isCurrentSnapshot)
+    // 2) current snapshotId + unknown packageId -> out-of-date/file-changed (via resolveSetAside)
+    // 3) current snapshotId + valid packageId -> done, then repeat same packageId -> out-of-date/file-changed
+    const simsDir = await makeTempDir('sims-cc-stale-')
+    await mkdir(join(simsDir, 'Mods', 'Hair'), { recursive: true })
+    await writeFile(join(simsDir, 'Mods', 'Hair', 'A.package'), Buffer.alloc(16))
+    const inv = await buildInventory({ modsDir: join(simsDir, 'Mods'), curseForgeInstanceFile: null })
+
+    const okApply = vi.fn<Fixes['apply']>(async () => ({ status: 'done', entry: sampleJournalEntry() }))
+    const { ctx: ctx2 } = await makeContext({ fixes: { apply: okApply } })
+    ctx2.ccInspector = undefined
+    const svc = attachCcInspector(ctx2)
+    ctx2.session.scan = {
+      ...scan,
+      id: 'scan-live-cc',
+      folder: { ...scan.folder, path: simsDir },
+      inventory: inv
+    }
+    const built = await svc.build(true)
+    expect(built.status).toBe('done')
+    if (built.status !== 'done') return
+    const liveSnapId = built.snapshot.snapshotId
+    expect(svc.isCurrentSnapshot(liveSnapId)).toBe(true)
+
+    const handlers2 = fixHandlers(ctx2, { ccInspectorReady: true })
+
+    // 1) Wrong snapshotId hits isCurrentSnapshot -> out-of-date/no-scan
+    const staleRes = await handlers2['fix:apply']({
+      via: 'cc-inspector',
+      fix: 'set-aside-files',
+      snapshotId: '20200101-000000-0000',
+      packageIds: ['p0']
+    })
+    expect(staleRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } })
+    expect(okApply).not.toHaveBeenCalled()
+
+    // 2) Current snapshotId + unknown packageId hits resolveSetAside -> out-of-date/file-changed
+    const unknownPkgRes = await handlers2['fix:apply']({
+      via: 'cc-inspector',
+      fix: 'set-aside-files',
+      snapshotId: liveSnapId,
+      packageIds: ['p999']
+    })
+    expect(unknownPkgRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(okApply).not.toHaveBeenCalled()
+
+    // 3) Current snapshotId + live packageId succeeds and marks p0 set aside; repeat call -> file-changed
+    const firstDone = await handlers2['fix:apply']({
+      via: 'cc-inspector',
+      fix: 'set-aside-files',
+      snapshotId: liveSnapId,
+      packageIds: ['p0']
+    })
+    expect(firstDone.status).toBe('done')
+    expect(okApply).toHaveBeenCalledTimes(1)
+
+    const repeatRes = await handlers2['fix:apply']({
+      via: 'cc-inspector',
+      fix: 'set-aside-files',
+      snapshotId: liveSnapId,
+      packageIds: ['p0']
+    })
+    expect(repeatRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+    expect(okApply).toHaveBeenCalledTimes(1)
   })
 })

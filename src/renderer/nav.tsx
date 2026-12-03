@@ -24,6 +24,7 @@ export type Route =
   | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
   | { screen: 'studio3d'; initialPrompt?: string } // v0.6.0 3D Creator; initialPrompt: handed over from Mod Maker
   | { screen: 'theme-packs' } // v0.7.0 Theme Packs; in the nav only once THEMEPACK_READY
+  | { screen: 'cc-inspector' } // v0.8.0 CC Inspector; in the nav only once CC_INSPECTOR_READY
 
 export interface NavContextValue {
   route: Route
