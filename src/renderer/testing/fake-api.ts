@@ -301,7 +301,14 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'studio3d:job-cancel': { status: 'nothing-running' },
   'studio3d:qa-sheet': { status: 'not-ready' },
   'studio3d:install': { status: 'refused', refusal: { why: 'not-started' } },
-  'studio3d:delete-project': { status: 'refused', refusal: { why: 'not-started' } }
+  'studio3d:delete-project': { status: 'refused', refusal: { why: 'not-started' } },
+  // v0.8.0 CC Inspector: not-ready answers while CC_INSPECTOR_READY is false
+  'ccinspector:status': { status: 'not-ready' },
+  'ccinspector:build': { status: 'not-ready' },
+  'ccinspector:cancel': { status: 'not-ready' },
+  'ccinspector:items': { status: 'not-ready' },
+  'ccinspector:tray': { status: 'not-ready' },
+  'ccinspector:thumbnail': { status: 'not-ready' }
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

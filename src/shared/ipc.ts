@@ -1,4 +1,13 @@
 import type {
+  CcBuildResult,
+  CcItemFilter,
+  CcItemsPage,
+  CcStatus,
+  CcThumbOf,
+  CcThumbResult,
+  CcTrayResult
+} from './ccinspector.ts'
+import type {
   AssistAnswer,
   AssistPreview,
   AssistStatus,
@@ -183,6 +192,13 @@ export interface IpcInvoke {
   'themepack:install': { req: { packId: string }; res: FixOutcome } // backup first, Undo in History
   'themepack:delete': { req: { packId: string }; res: FixOutcome } // Sims Helper's own copy; refused while in her game
   'themepack:build': { req: { packId: string }; res: ThemePackBuildOutcome } // Finish building a saved draft; no paid call
+  // v0.8.0 CC Inspector. Every channel answers not-ready while CC_INSPECTOR_READY is false. All read-only.
+  'ccinspector:status': { req: void; res: CcStatus }
+  'ccinspector:build': { req: { refresh?: boolean }; res: CcBuildResult } // progress on the 'progress' event
+  'ccinspector:cancel': { req: void; res: { status: 'not-ready' | 'cancelled' | 'nothing-running' } }
+  'ccinspector:items': { req: { snapshotId: string; page: number; pageSize: number; filter?: CcItemFilter }; res: CcItemsPage }
+  'ccinspector:tray': { req: { snapshotId: string; trayId?: string }; res: CcTrayResult }
+  'ccinspector:thumbnail': { req: { snapshotId: string } & CcThumbOf; res: CcThumbResult }
 }
 
 export interface IpcEvents {
@@ -283,7 +299,13 @@ export const INVOKE_CHANNELS = [
   'themepack:cancel',
   'themepack:install',
   'themepack:delete',
-  'themepack:build'
+  'themepack:build',
+  'ccinspector:status',
+  'ccinspector:build',
+  'ccinspector:cancel',
+  'ccinspector:items',
+  'ccinspector:tray',
+  'ccinspector:thumbnail'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

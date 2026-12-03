@@ -394,4 +394,9 @@ export interface AppContext {
   }
   emit(progress: Progress): void // sends the 'progress' event to the window
   reveal(file: string): void // shows a file in Explorer
+  // v0.8.0 CC Inspector (plan §7): filled in PR 4 so fix:apply resolves opaque package ids from main's snapshot.
+  ccInspector?: {
+    resolveSetAside(snapshotId: string, packageIds: string[]): RelPath[] | null
+    markSetAside(snapshotId: string, packageIds: string[]): void
+  }
 }

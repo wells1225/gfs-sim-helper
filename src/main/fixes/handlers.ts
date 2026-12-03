@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { CC_CAPS, CC_SNAPSHOT_ID_PATTERN } from '../../shared/ccinspector.ts'
 import type { Handlers } from '../../shared/ipc.ts'
 import type { BackupStatus, DisabledGroup, FixCall, FixOutcome, StartupRecovery } from '../../shared/model.ts'
 import { ANY_FOLDER_KEY, beginFolderWrite, bumpFolderWriteEpoch, endFolderWrite, sameFolder } from '../autofix/index.ts'
@@ -84,8 +85,12 @@ const FIX_IDS: readonly string[] = [
   'enable-group'
 ]
 
-/** The window's message is not trusted: only the two FixCall shapes get through. */
-function isFixCall(call: unknown): call is FixCall {
+/** One package id of a CC Inspector snapshot ('p12'). Narrower than CC_ID_PATTERN: items and Library items never pass. */
+const CC_SET_ASIDE_PACKAGE_ID = /^p[0-9]{1,7}$/
+const CC_SET_ASIDE_KEYS: readonly PropertyKey[] = ['via', 'fix', 'snapshotId', 'packageIds']
+
+/** The window's message is not trusted: only the accepted FixCall shapes get through. */
+export function isFixCall(call: unknown): call is FixCall {
   if (!call || typeof call !== 'object') return false
   const c = call as Record<string, unknown>
   if (c.via === 'finding') {
@@ -95,6 +100,37 @@ function isFixCall(call: unknown): call is FixCall {
     return (
       typeof c.groupId === 'string' && (c.fix === 'disable-group' || c.fix === 'enable-group')
     )
+  }
+  if (c.via === 'cc-inspector') {
+    // Plan v0.8.0 §7 step 1. Deny unless every clause holds; nothing here throws on a hostile value.
+    // A plain object only: no array, no null-prototype or class instance (an IPC message is always plain).
+    if (Array.isArray(call) || Object.getPrototypeOf(call) !== Object.prototype) return false
+    // Exactly the four keys, each an own plain data property (no getter that could answer differently later).
+    // Reflect.ownKeys also counts symbol and hidden keys, so no fifth key of any kind gets through.
+    const keys = Reflect.ownKeys(call)
+    if (keys.length !== CC_SET_ASIDE_KEYS.length) return false
+    for (const key of CC_SET_ASIDE_KEYS) {
+      const own = Object.getOwnPropertyDescriptor(call, key)
+      if (!own || !('value' in own)) return false
+    }
+    if (c.fix !== 'set-aside-files') return false
+    const snapshotId = c.snapshotId
+    if (typeof snapshotId !== 'string' || !CC_SNAPSHOT_ID_PATTERN.test(snapshotId)) return false
+    const ids: unknown = c.packageIds
+    if (!Array.isArray(ids) || Object.getPrototypeOf(ids) !== Array.prototype) return false
+    const count = ids.length
+    if (!Number.isInteger(count) || count < 1 || count > CC_CAPS.maxSetAsidePackages) return false
+    // Own keys are the indexes plus 'length': a hole leaves too few, an extra property too many.
+    if (Reflect.ownKeys(ids).length !== count + 1) return false
+    const seen = new Set<string>()
+    for (let i = 0; i < count; i++) {
+      const own = Object.getOwnPropertyDescriptor(ids, i)
+      if (!own || !('value' in own)) return false
+      const id: unknown = own.value
+      if (typeof id !== 'string' || !CC_SET_ASIDE_PACKAGE_ID.test(id) || seen.has(id)) return false
+      seen.add(id)
+    }
+    return true
   }
   return false
 }
@@ -179,6 +215,10 @@ export function fixHandlers(ctx: AppContext): Handlers<FixChannel> {
 
         const scan = ctx.session.scan
         if (!scan) {
+          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
+        }
+        // v0.8.0 PR 1 (plan §7 step 2): CC Inspector set-aside refuses no-scan until PR 4 wires the snapshot port.
+        if (call.via === 'cc-inspector') {
           return { status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } }
         }
         // PR 15: a copy of her saves before a change, at most once a day. It never throws and never blocks the fix.
