@@ -1,0 +1,165 @@
+{
+  "name": "v08-cc-inspector",
+  "description": "v0.8.0 CC Inspector fixture: household/lot/room in Tray, cross-package mesh recolor, EA mesh recolor, real missing mesh, default replacement, shared key, script mod, tuning-only package, and truncated Library item.",
+  "seed": 80801,
+  "baseTime": "2026-12-03T12:00:00Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"],
+    "eaClientKeys": {
+      "geomCount": 1005,
+      "caspInstances": ["0x0000000500000001", "0x0000000500000002"],
+      "objdInstances": ["0x0000000600000001"],
+      "modlInstances": ["0x0000000700000001"]
+    }
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "options": { "modsdisabled": 0, "scriptmodsenabled": 1 },
+      "trayItems": [
+        {
+          "instance": "0x0001020304050001",
+          "kind": "household",
+          "title": "Sunny Family",
+          "creator": "BuilderA",
+          "refs": ["0x0000000500000001", "0x1000000100000001"],
+          "simThumbs": 2
+        },
+        {
+          "instance": "0x0001020304050002",
+          "kind": "lot",
+          "title": "Cozy Cottage",
+          "creator": "BuilderB",
+          "refs": ["0x0000000600000001", "0x1000000200000001"]
+        },
+        {
+          "instance": "0x0001020304050003",
+          "kind": "room",
+          "title": "Reading Nook",
+          "creator": "BuilderC",
+          "refs": ["0x1000000100000001"]
+        },
+        {
+          "instance": "0x0001020304050004",
+          "kind": "household",
+          "title": "Truncated Family",
+          "creator": "BuilderD",
+          "refs": ["0x0000000500000001"],
+          "truncated": true
+        }
+      ],
+      "packages": [
+        {
+          "relPath": "Hair/♡_WavyMesh.package",
+          "keys": [
+            { "type": "0x015A1849", "group": "0x00000000", "instance": "0x2000000100000001" }
+          ],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000100000001",
+              "name": "Wavy Hair Mesh",
+              "geomRefs": ["0x2000000100000001"],
+              "withThumb": true
+            }
+          ]
+        },
+        {
+          "relPath": "Hair/WavyRecolor_NeedsMesh.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000200000001",
+              "name": "Wavy Hair Recolor",
+              "geomRefs": ["0x2000000100000001"],
+              "withThumb": true
+            }
+          ]
+        },
+        {
+          "relPath": "Tops/EaMeshRecolor_Unused.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000300000001",
+              "name": "Cozy EA Recolor Tee",
+              "geomRefs": ["0x0000000400000001"],
+              "withThumb": true
+            }
+          ]
+        },
+        {
+          "relPath": "Tops/BrokenRecolor_MissingMesh.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000400000001",
+              "name": "Missing Mesh Sweater",
+              "geomRefs": ["0x9999999900000001"]
+            }
+          ]
+        },
+        {
+          "relPath": "Overrides/DefaultReplacementEyes.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x0000000500000002",
+              "name": "Default Eyes Override",
+              "geomRefs": ["0x0000000400000002"]
+            }
+          ]
+        },
+        {
+          "relPath": "Shared/SharedHat_A.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000500000001",
+              "name": "Shared Hat Version A",
+              "geomRefs": ["0x0000000400000003"]
+            }
+          ],
+          "payloadSeed": 501
+        },
+        {
+          "relPath": "Shared/SharedHat_B.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000500000001",
+              "name": "Shared Hat Version B",
+              "geomRefs": ["0x0000000400000003"]
+            }
+          ],
+          "payloadSeed": 502
+        },
+        {
+          "relPath": "Gameplay/TuningOnly.package",
+          "keys": [
+            { "type": "0x03B33DDF", "group": "0x00000000", "instance": "0x3000000100000001" }
+          ]
+        },
+        {
+          "relPath": "ScriptMod/HelperAddon.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000600000001",
+              "name": "Script Mod Companion",
+              "geomRefs": ["0x0000000400000004"]
+            }
+          ]
+        }
+      ],
+      "scripts": [
+        {
+          "relPath": "ScriptMod/helper_addon.ts4script",
+          "entries": ["helper_addon/__init__.pyc", "helper_addon/main.pyc"]
+        }
+      ]
+    }
+  ]
+}

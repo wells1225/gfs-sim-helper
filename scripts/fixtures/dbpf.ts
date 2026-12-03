@@ -15,6 +15,7 @@ export type DbpfVariant =
 
 export interface WriteDbpfOptions {
   keys: readonly ResourceKey[]
+  payloads?: readonly (Buffer | undefined)[]
   variant?: DbpfVariant
   constantFlags?: number
   seed?: number
@@ -72,7 +73,7 @@ function makeDefaultPayload(key: ResourceKey, index: number, seed: number): Buff
  * Layout follows docs/research/fable-files-logs-safety.md section 4.
  */
 export function writeDbpf(options: WriteDbpfOptions): Buffer {
-  const { keys, variant = 'valid', constantFlags = 0, seed = 1 } = options
+  const { keys, payloads, variant = 'valid', constantFlags = 0, seed = 1 } = options
 
   if ((constantFlags & ~0x07) !== 0) {
     throw new Error(`Unsupported DBPF constant flags: 0x${constantFlags.toString(16)}`)
@@ -104,7 +105,7 @@ export function writeDbpf(options: WriteDbpfOptions): Buffer {
     }
   }
 
-  const entryPayloads: Buffer[] = keys.map((key, idx) => makeDefaultPayload(key, idx, seed))
+  const entryPayloads: Buffer[] = keys.map((key, idx) => payloads?.[idx] ?? makeDefaultPayload(key, idx, seed))
 
   const entryOffsets: number[] = []
   let payloadCursor = DBPF_HEADER_SIZE

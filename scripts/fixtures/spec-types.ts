@@ -6,15 +6,39 @@ export interface ResourceKeySpec {
   instance: string
 }
 
+export interface CaspResourceSpec {
+  instance: string
+  group?: string
+  name: string
+  geomRefs?: string[]
+  withThumb?: boolean
+}
+
 export interface PackageFileSpec {
   /** Relative path inside Mods/, using forward slashes. */
   relPath: string
   keys: ResourceKeySpec[]
+  /** Optional decodable CASP resources (and optional THUM_CAS JPEG) emitted alongside `keys`. */
+  caspSpecs?: CaspResourceSpec[]
   variant?: DbpfVariant
   constantFlags?: number
   mtime?: string
   /** Optional explicit payload seed so two packages can be made byte-identical or distinct. */
   payloadSeed?: number
+}
+
+export interface TrayItemSpec {
+  /** 16-digit hex instance string, e.g. '0x0001020304050607'. */
+  instance: string
+  kind: 'household' | 'lot' | 'room'
+  title?: string
+  creator?: string
+  /** 64-bit hex instances encoded as varints in the data file. */
+  refs: string[]
+  /** If true, truncates the data file mid-varint to exercise fail-soft partial/unreadable handling. */
+  truncated?: boolean
+  /** Number of .sgi Sim thumbnails to emit (households). */
+  simThumbs?: number
 }
 
 export interface ScriptFileSpec {
@@ -144,6 +168,8 @@ export interface UserFolderSpec {
   /** Optional override for save/tray/config mtimes (useful for stale secondary folders). */
   folderMtime?: string
   packages?: PackageFileSpec[]
+  /** Optional realistic Tray items (protobuf + JPEG thumbnails); replaces the default placeholder Tray set. */
+  trayItems?: TrayItemSpec[]
   scripts?: ScriptFileSpec[]
   archives?: ArchiveFileSpec[]
   extraModFiles?: ExtraModFileSpec[]
@@ -159,6 +185,13 @@ export interface GameInstallSpec {
   packs: string[]
   /** Optional pack folders created ONLY inside Delta/ (patch data, not installed packs). */
   deltaOnlyPacks?: string[]
+  /** Optional extra keys added into Data/Client/ClientFullBuild0.package for EA index fixtures. */
+  eaClientKeys?: {
+    geomCount?: number
+    caspInstances?: string[]
+    objdInstances?: string[]
+    modlInstances?: string[]
+  }
 }
 
 export interface CurseForgeAddonSpec {
