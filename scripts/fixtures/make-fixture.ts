@@ -93,6 +93,68 @@ function parseKeys(keys: ReadonlyArray<{ type: string; group: string; instance: 
   }))
 }
 
+function encodeVarint(value: bigint): number[] {
+  let v = BigInt.asUintN(64, value)
+  const out: number[] = []
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7fn) | 0x80n))
+    v >>= 7n
+  }
+  out.push(Number(v))
+  return out
+}
+
+function encodeProtoStringField(fieldNumber: number, text: string): Buffer {
+  const utf8 = Buffer.from(text, 'utf8')
+  const tag = encodeVarint(BigInt((fieldNumber << 3) | 2))
+  const len = encodeVarint(BigInt(utf8.length))
+  return Buffer.concat([Buffer.from(tag), Buffer.from(len), utf8])
+}
+
+function encodeProtoVarintField(fieldNumber: number, value: bigint): Buffer {
+  const tag = encodeVarint(BigInt((fieldNumber << 3) | 0))
+  return Buffer.concat([Buffer.from(tag), Buffer.from(encodeVarint(value))])
+}
+
+function makeMinimalFixtureJpeg(width = 32, height = 32): Buffer {
+  return Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, (height >>> 8) & 0xff, height & 0xff, (width >>> 8) & 0xff, width & 0xff, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+    0x00, 0xff, 0xd9
+  ])
+}
+
+function makeFixtureCaspBytes(name: string, geomRefs: readonly bigint[]): Buffer {
+  const utf16 = Buffer.alloc(name.length * 2)
+  for (let i = 0; i < name.length; i += 1) {
+    utf16.writeUInt16BE(name.charCodeAt(i), i * 2)
+  }
+  const bodySize = 4 + 1 + utf16.length + 4
+  const tgiOffset = bodySize
+  // Always emit at least one RLE2 key so CASP decodes as 'full' even when geomRefs is empty.
+  const keys: Array<{ type: number; group: number; instance: bigint }> = [
+    ...geomRefs.map((inst) => ({ type: 0x015a1849, group: 0, instance: inst })),
+    { type: 0x3453cf95, group: 0, instance: 0x0000000100000001n }
+  ]
+  const out = Buffer.alloc(8 + tgiOffset + 1 + keys.length * 16)
+  out.writeUInt32LE(0x2f, 0)
+  out.writeUInt32LE(tgiOffset, 4)
+  out.writeUInt32LE(0, 8)
+  out[12] = utf16.length
+  utf16.copy(out, 13)
+  const tablePos = 8 + tgiOffset
+  out[tablePos] = keys.length
+  let pos = tablePos + 1
+  for (const k of keys) {
+    out.writeBigUInt64LE(k.instance, pos)
+    out.writeUInt32LE(k.type >>> 0, pos + 8)
+    out.writeUInt32LE(k.group >>> 0, pos + 12)
+    pos += 16
+  }
+  return out
+}
+
 function planGameInstall(install: GameInstallSpec, baseDate: Date, files: PlannedFile[]): void {
   const root = install.relPath
 
@@ -102,10 +164,26 @@ function planGameInstall(install: GameInstallSpec, baseDate: Date, files: Planne
     data: writeMinimalVersionPe(install.version),
     mtime: baseDate
   })
+  const clientKeys: ResourceKey[] = [{ type: 0x220557da, group: 0x00000000, instance: 0x0000000000000001n }]
+  if (install.eaClientKeys) {
+    const geomCount = install.eaClientKeys.geomCount ?? 0
+    for (let g = 0; g < geomCount; g += 1) {
+      clientKeys.push({ type: 0x015a1849, group: 0x00000000, instance: 0x0000000400000001n + BigInt(g) })
+    }
+    for (const hex of install.eaClientKeys.caspInstances ?? []) {
+      clientKeys.push({ type: 0x034aeecb, group: 0x00000000, instance: parseHexUint64(hex) })
+    }
+    for (const hex of install.eaClientKeys.objdInstances ?? []) {
+      clientKeys.push({ type: 0xc0db5ae7, group: 0x00000000, instance: parseHexUint64(hex) })
+    }
+    for (const hex of install.eaClientKeys.modlInstances ?? []) {
+      clientKeys.push({ type: 0x01661233, group: 0x00000000, instance: parseHexUint64(hex) })
+    }
+  }
   files.push({
     relPath: joinPosix(root, 'Data/Client/ClientFullBuild0.package'),
     data: writeDbpf({
-      keys: [{ type: 0x220557da, group: 0x00000000, instance: 0x0000000000000001n }],
+      keys: clientKeys,
       seed: 101
     }),
     mtime: baseDate
@@ -196,14 +274,65 @@ function planUserFolder(
     mtime: new Date(folderDate.getTime() - 7200_000)
   })
 
-  // Tray/ (household set sharing one ID, no subfolders)
-  const trayPrefix = '0x00000000!0x0001020304050607'
-  for (const ext of ['trayitem', 'householdbinary', 'hhi', 'sgi']) {
-    files.push({
-      relPath: joinPosix(root, `Tray/${trayPrefix}.${ext}`),
-      data: Buffer.concat([Buffer.from(`SIMS4-FIXTURE-TRAY-${ext}:`, 'ascii'), rng.bytes(16)]),
-      mtime: folderDate
-    })
+  // Tray/ (realistic protobuf Tray sets when trayItems is provided, else default placeholder set)
+  if (folder.trayItems && folder.trayItems.length > 0) {
+    const thumbJpg = makeMinimalFixtureJpeg(48, 48)
+    const thumbHeader = Buffer.alloc(24, 0x01)
+    const wrappedThumb = Buffer.concat([thumbHeader, thumbJpg])
+    for (let t = 0; t < folder.trayItems.length; t += 1) {
+      const item = folder.trayItems[t]!
+      const instHex = `0x${parseHexUint64(item.instance).toString(16).toLowerCase().padStart(16, '0')}`
+      const typePrefix = item.kind === 'household' ? '0x00000001' : item.kind === 'lot' ? '0x00000002' : '0x00000003'
+      const baseName = `${typePrefix}!${instHex}`
+      const mtime = new Date(folderDate.getTime() - t * 60_000)
+
+      const metaParts: Buffer[] = []
+      if (item.title) metaParts.push(encodeProtoStringField(3, item.title))
+      if (item.creator) metaParts.push(encodeProtoStringField(27, item.creator))
+      if (metaParts.length === 0) metaParts.push(encodeProtoVarintField(1, 1n))
+      files.push({
+        relPath: joinPosix(root, `Tray/${baseName}.trayitem`),
+        data: Buffer.concat(metaParts),
+        mtime
+      })
+
+      const dataExt = item.kind === 'household' ? 'householdbinary' : item.kind === 'lot' ? 'blueprint' : 'room'
+      const dataParts = item.refs.map((hex, rIdx) => encodeProtoVarintField(10 + rIdx, parseHexUint64(hex)))
+      let dataBuf = dataParts.length > 0 ? Buffer.concat(dataParts) : encodeProtoVarintField(1, 1n)
+      if (item.truncated) {
+        // Append an incomplete varint tag/value at the end to simulate a truncated Library file.
+        dataBuf = Buffer.concat([dataBuf, Buffer.from([0x10, 0x80, 0x80])])
+      }
+      files.push({
+        relPath: joinPosix(root, `Tray/${baseName}.${dataExt}`),
+        data: dataBuf,
+        mtime
+      })
+
+      const primaryThumbExt = item.kind === 'household' ? 'hhi' : item.kind === 'lot' ? 'bpi' : 'rmi'
+      files.push({
+        relPath: joinPosix(root, `Tray/${baseName}.${primaryThumbExt}`),
+        data: wrappedThumb,
+        mtime
+      })
+      for (let s = 0; s < (item.simThumbs ?? 0); s += 1) {
+        const sType = `0x${(0x00000010 + s).toString(16).padStart(8, '0')}`
+        files.push({
+          relPath: joinPosix(root, `Tray/${sType}!${instHex}.sgi`),
+          data: wrappedThumb,
+          mtime
+        })
+      }
+    }
+  } else {
+    const trayPrefix = '0x00000000!0x0001020304050607'
+    for (const ext of ['trayitem', 'householdbinary', 'hhi', 'sgi']) {
+      files.push({
+        relPath: joinPosix(root, `Tray/${trayPrefix}.${ext}`),
+        data: Buffer.concat([Buffer.from(`SIMS4-FIXTURE-TRAY-${ext}:`, 'ascii'), rng.bytes(16)]),
+        mtime: folderDate
+      })
+    }
   }
 
   // Caches
@@ -240,8 +369,21 @@ function planUserFolder(
       UserFolderSpec['packages']
     >[number]
     const keys = parseKeys(pkg.keys)
+    const payloads: Array<Buffer | undefined> = keys.map(() => undefined)
+    for (const casp of pkg.caspSpecs ?? []) {
+      const inst = parseHexUint64(casp.instance)
+      const group = casp.group ? parseHexUint32(casp.group) : 0
+      const geomRefs = (casp.geomRefs ?? []).map((g) => parseHexUint64(g))
+      keys.push({ type: 0x034aeecb, group, instance: inst })
+      payloads.push(makeFixtureCaspBytes(casp.name, geomRefs))
+      if (casp.withThumb) {
+        keys.push({ type: 0x3c1af1f2, group: 0, instance: inst })
+        payloads.push(makeMinimalFixtureJpeg(64, 64))
+      }
+    }
     const data = writeDbpf({
       keys,
+      payloads,
       variant: pkg.variant ?? 'valid',
       constantFlags: pkg.constantFlags ?? 0,
       seed: pkg.payloadSeed ?? specSeed + 1000 + i
