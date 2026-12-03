@@ -1,13 +1,14 @@
 // Selective, range-based DBPF 2.1 reader via openForRead (docs/plan/v0.8.0-cc-inspector.md §4.1).
 // Never loads a whole package into memory; validates header and index across all indexFlags 0..7.
 import { inflateSync } from 'node:zlib'
-import { CC_CAPS, CC_COMPRESSION } from '../../../shared/ccinspector.ts'
+import { CC_CAPS, CC_COMPRESSION, CC_READ_TYPES } from '../../../shared/ccinspector.ts'
 import { openForRead, type ReadOnlyFile } from '../../fs-read.ts'
 import { decodeRefPack } from './refpack.ts'
 
 const DBPF_HEADER_SIZE = 96
 const MAX_INDEX_BYTES = 64 * 1024 * 1024
 const EXTENDED_SIZE_BIT = 0x80000000
+const READ_TYPE_SET = new Set<number>(CC_READ_TYPES)
 
 export interface DbpfRangeEntry {
   type: number
@@ -123,9 +124,6 @@ export async function readPackageIndexFromHandle(
   if (entryCount === 0) {
     return { status: 'ok', entries: [], entryCount: 0 }
   }
-  if (entryCount > maxEntries) {
-    return { status: 'too-big', entryCount }
-  }
 
   const shortOffset = view.getUint32(40, true)
   const indexSize = view.getUint32(44, true)
@@ -147,6 +145,20 @@ export async function readPackageIndexFromHandle(
       problem: 'bad-index',
       detail: `Index range [${indexOffset}, ${indexOffset + BigInt(indexSize)}) falls outside ${fh.size}-byte file`
     }
+  }
+
+  // Smallest possible DBPF 2.1 index layout is k=3 constant fields (4 + 12 + entryCount * 20).
+  const minIndexSize = 16n + BigInt(entryCount) * 20n
+  if (BigInt(indexSize) < minIndexSize) {
+    return {
+      status: 'broken',
+      problem: 'bad-index',
+      detail: `Index size ${indexSize} is smaller than minimum ${minIndexSize} for ${entryCount} entries`
+    }
+  }
+
+  if (entryCount > maxEntries) {
+    return { status: 'too-big', entryCount }
   }
 
   const indexBuf = new Uint8Array(indexSize)
@@ -236,6 +248,9 @@ export async function readResourceRange(
   entry: DbpfRangeEntry,
   maxBytes: number = CC_CAPS.maxResourceBytes
 ): Promise<ReadResourceResult> {
+  if (!READ_TYPE_SET.has(entry.type)) {
+    return { ok: false, why: 'unsupported', damaged: false }
+  }
   if (entry.compression === CC_COMPRESSION.DELETED) {
     return { ok: false, why: 'deleted', damaged: false }
   }
@@ -301,7 +316,7 @@ export async function readResourceRange(
 }
 
 /**
- * Opens a package read-only, runs `fn` with its handle, and guarantees closing the handle.
+ * Opens a package read-only, runs `fn` with its handle, catches any error from `fn`, and guarantees closing the handle.
  */
 export async function withPackageFile<T>(
   filePath: string,
@@ -315,6 +330,8 @@ export async function withPackageFile<T>(
   }
   try {
     return { ok: true, value: await fn(fh) }
+  } catch (err) {
+    return { ok: false, detail: formatError(err) }
   } finally {
     await fh.close().catch(() => {})
   }
@@ -322,24 +339,38 @@ export async function withPackageFile<T>(
 
 /**
  * Runs an async worker over `items` with at most `concurrency` (clamped to CC_CAPS.maxConcurrentReaders) in flight.
- * Stops starting new items when `signal?.aborted` becomes true.
+ * Stops starting new items when `signal?.aborted` becomes true or a worker throws, and waits for every in-flight
+ * worker to finish before returning or rethrowing so no file handles outlive the call.
  */
 export async function mapWithReaderLimit<T, R>(
   items: readonly T[],
   fn: (item: T, index: number) => Promise<R>,
   options: { concurrency?: number; signal?: AbortSignal } = {}
-): Promise<R[]> {
-  const limit = Math.max(1, Math.min(options.concurrency ?? CC_CAPS.maxConcurrentReaders, CC_CAPS.maxConcurrentReaders))
-  const results = new Array<R>(items.length)
+): Promise<Array<R | undefined>> {
+  const raw = options.concurrency ?? CC_CAPS.maxConcurrentReaders
+  const parsed = Number.isFinite(raw) ? Math.floor(raw) : CC_CAPS.maxConcurrentReaders
+  const limit = Math.max(1, Math.min(parsed, CC_CAPS.maxConcurrentReaders))
+  const results = new Array<R | undefined>(items.length)
   let nextIndex = 0
+  let stopped = false
+  let hasErr = false
+  let firstErr: unknown
 
   async function worker(): Promise<void> {
-    while (true) {
-      if (options.signal?.aborted) return
+    while (!stopped && !options.signal?.aborted) {
       const idx = nextIndex
       if (idx >= items.length) return
       nextIndex += 1
-      results[idx] = await fn(items[idx]!, idx)
+      try {
+        results[idx] = await fn(items[idx]!, idx)
+      } catch (err) {
+        stopped = true
+        if (!hasErr) {
+          hasErr = true
+          firstErr = err
+        }
+        return
+      }
     }
   }
 
@@ -349,5 +380,6 @@ export async function mapWithReaderLimit<T, R>(
     workers.push(worker())
   }
   await Promise.all(workers)
+  if (hasErr) throw firstErr
   return results
 }

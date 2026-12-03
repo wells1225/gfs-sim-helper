@@ -9,7 +9,7 @@ export function isEnglishStblInstance(instance: bigint): boolean {
   return topByte === ENGLISH_LOCALE_BYTE
 }
 
-/** Trims whitespace, strips control characters, and caps length at CC_CAPS.maxNameChars. */
+/** Trims whitespace, strips control characters, and caps length at CC_CAPS.maxNameChars without splitting surrogates. */
 export function sanitizeCcName(raw: string): string | null {
   let cleaned = ''
   for (let i = 0; i < raw.length; i += 1) {
@@ -22,7 +22,13 @@ export function sanitizeCcName(raw: string): string | null {
   }
   const collapsed = cleaned.replace(/\s+/g, ' ').trim()
   if (collapsed.length === 0) return null
-  return collapsed.length > CC_CAPS.maxNameChars ? collapsed.slice(0, CC_CAPS.maxNameChars).trimEnd() || null : collapsed
+  if (collapsed.length <= CC_CAPS.maxNameChars) return collapsed
+  let clipped = collapsed.slice(0, CC_CAPS.maxNameChars)
+  const lastCode = clipped.charCodeAt(clipped.length - 1)
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    clipped = clipped.slice(0, -1)
+  }
+  return clipped.trimEnd() || null
 }
 
 export type StblDecodeResult = { ok: true; strings: Map<number, string> } | { ok: false; why: string }

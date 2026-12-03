@@ -54,7 +54,7 @@ export interface InspectedPackage {
   damaged: boolean
   /** True when the package was truncated at CC_CAPS.maxItemsPerPackage. */
   itemsTruncated: boolean
-  /** True when every CASP/COBJ item in the package decoded in full. */
+  /** True when at least one CASP/COBJ item exists and every item decoded in full without hitting a cap. */
   allItemsDecoded: boolean
   /** Distinct DBPF resource type IDs seen in the package index. */
   resourceTypes: number[]

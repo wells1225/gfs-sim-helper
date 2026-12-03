@@ -15,15 +15,18 @@ interface CacheFingerprint {
   path: string
   size: number
   mtimeMs: number
+  ok: boolean
 }
 
 /**
  * Indexes `<simsFolder>/localthumbcache.package` read-only, dropping the index whenever size or mtime changes.
- * Any open/read failure (for example while the game rewrites the cache) yields null without throwing.
+ * Negative fingerprints (broken/too-big cache) are remembered until the file changes on disk, and concurrent
+ * lookups share one in-flight rebuild and read from an atomically swapped map. Never throws.
  */
 export class LocalThumbCacheReader {
   private fingerprint: CacheFingerprint | null = null
   private byTypeInstance = new Map<string, DbpfRangeEntry>()
+  private rebuilding: Promise<boolean> | null = null
 
   async lookup(
     simsFolderPath: string,
@@ -41,19 +44,23 @@ export class LocalThumbCacheReader {
       return null
     }
 
-    if (
-      !this.fingerprint ||
-      this.fingerprint.path !== cachePath ||
-      this.fingerprint.size !== info.size ||
-      this.fingerprint.mtimeMs !== info.mtimeMs
-    ) {
-      const rebuilt = await this.rebuildIndex(cachePath, info)
+    const matchesFingerprint =
+      this.fingerprint !== null &&
+      this.fingerprint.path === cachePath &&
+      this.fingerprint.size === info.size &&
+      this.fingerprint.mtimeMs === info.mtimeMs
+
+    if (!matchesFingerprint) {
+      const rebuilt = await this.ensureRebuilt(cachePath, info)
       if (!rebuilt) return null
+    } else if (!this.fingerprint!.ok) {
+      return null
     }
 
+    const mapSnapshot = this.byTypeInstance
     let chosen: DbpfRangeEntry | undefined
     for (const t of preferredTypes) {
-      chosen = this.byTypeInstance.get(thumbKey(t, instance))
+      chosen = mapSnapshot.get(thumbKey(t, instance))
       if (chosen) break
     }
     if (!chosen) return null
@@ -72,23 +79,56 @@ export class LocalThumbCacheReader {
 
   clear(): void {
     this.fingerprint = null
-    this.byTypeInstance.clear()
+    this.byTypeInstance = new Map()
+  }
+
+  private async ensureRebuilt(cachePath: string, info: { size: number; mtimeMs: number }): Promise<boolean> {
+    if (this.rebuilding) {
+      await this.rebuilding
+      if (
+        this.fingerprint !== null &&
+        this.fingerprint.path === cachePath &&
+        this.fingerprint.size === info.size &&
+        this.fingerprint.mtimeMs === info.mtimeMs
+      ) {
+        return this.fingerprint.ok
+      }
+    }
+
+    const run = this.rebuildIndex(cachePath, info)
+    this.rebuilding = run
+    try {
+      return await run
+    } finally {
+      if (this.rebuilding === run) {
+        this.rebuilding = null
+      }
+    }
   }
 
   private async rebuildIndex(cachePath: string, info: { size: number; mtimeMs: number }): Promise<boolean> {
-    this.clear()
     const indexed = await withPackageFile(cachePath, (fh) => readPackageIndexFromHandle(fh))
-    if (!indexed.ok || indexed.value.status !== 'ok') {
+    if (!indexed.ok) {
+      // Transient open/read failure: do not pin a negative fingerprint so a later lookup can retry.
+      this.clear()
       return false
     }
+    if (indexed.value.status !== 'ok') {
+      // Persistent invalid/too-big cache for this (path, size, mtime): remember negative fingerprint.
+      this.byTypeInstance = new Map()
+      this.fingerprint = { path: cachePath, size: info.size, mtimeMs: info.mtimeMs, ok: false }
+      return false
+    }
+    const nextMap = new Map<string, DbpfRangeEntry>()
     for (const entry of indexed.value.entries) {
       if (!THUMB_TYPES.has(entry.type)) continue
       const key = thumbKey(entry.type, entry.instance)
-      if (!this.byTypeInstance.has(key)) {
-        this.byTypeInstance.set(key, entry)
+      if (!nextMap.has(key)) {
+        nextMap.set(key, entry)
       }
     }
-    this.fingerprint = { path: cachePath, size: info.size, mtimeMs: info.mtimeMs }
+    this.byTypeInstance = nextMap
+    this.fingerprint = { path: cachePath, size: info.size, mtimeMs: info.mtimeMs, ok: true }
     return true
   }
 }

@@ -663,5 +663,82 @@ describe('Thumbnail validation, embedded extraction, localthumbcache, and LRU (Â
     expect(lru.get('b')).toEqual({ hit: false })
     expect(lru.get('a')).toEqual({ hit: true, value: '12345' })
     expect(lru.bytesUsed).toBe(10)
+
+    // Finding 4: concurrent lookups and negative fingerprint caching on corrupt cache
+    const corruptDir = await makeTempDir('cc-thumb-bad-')
+    await writeFile(join(corruptDir, 'localthumbcache.package'), Buffer.from('not-a-dbpf'))
+    const badReader = new LocalThumbCacheReader()
+    const [c1, c2] = await Promise.all([
+      badReader.lookup(corruptDir, 1n, [CC_TYPES.THUM_CAS]),
+      badReader.lookup(corruptDir, 2n, [CC_TYPES.THUM_CAS])
+    ])
+    expect(c1).toBeNull()
+    expect(c2).toBeNull()
+    // Repeated lookup hits remembered negative fingerprint cleanly
+    expect(await badReader.lookup(corruptDir, 3n, [CC_TYPES.THUM_CAS])).toBeNull()
+  })
+
+  it('enforces PR #88 review hardening: worker drain, withPackageFile catch, corrupt entryCount, CC_READ_TYPES, and surrogate slicing', async () => {
+    const dir = await makeTempDir('cc-hard-')
+    const file = join(dir, 'sample.package')
+    await writeFile(
+      file,
+      buildDbpf([{ type: CC_TYPES.GEOM, group: 0, instance: 1n, rawBytes: new Uint8Array([1, 2, 3, 4]) }])
+    )
+
+    // Finding 5: readResourceRange refuses non-CC_READ_TYPES (GEOM)
+    const nonRead = await withPackageFile(file, async (fh) => {
+      const idx = await readPackageIndexFromHandle(fh)
+      if (idx.status !== 'ok') return null
+      return await readResourceRange(fh, idx.entries[0]!)
+    })
+    expect(nonRead).toEqual({ ok: true, value: { ok: false, why: 'unsupported', damaged: false } })
+
+    // Finding 2: withPackageFile catches errors from fn and closes the file
+    const caught = await withPackageFile(file, async () => {
+      throw new Error('boom inside callback')
+    })
+    expect(caught).toEqual({ ok: false, detail: 'boom inside callback' })
+
+    // Finding 3: corrupt entryCount = 0xFFFFFFFF returns broken/bad-index, never too-big
+    const bogus = new Uint8Array(128)
+    bogus.set([0x44, 0x42, 0x50, 0x46], 0)
+    const bv = new DataView(bogus.buffer)
+    bv.setUint32(4, 2, true)
+    bv.setUint32(8, 1, true)
+    bv.setUint32(36, 0xffffffff, true)
+    bv.setUint32(40, 96, true)
+    bv.setUint32(44, 32, true)
+    const bogusFile = join(dir, 'bogus.package')
+    await writeFile(bogusFile, bogus)
+    const bogusIdx = await withPackageFile(bogusFile, (fh) => readPackageIndexFromHandle(fh))
+    expect(bogusIdx.ok && bogusIdx.value.status).toBe('broken')
+
+    // Finding 1: mapWithReaderLimit drains in-flight workers before rejecting and tolerates NaN concurrency
+    let stillRunningAfterReject = 0
+    let finishedBeforeReject = false
+    const started: number[] = []
+    await expect(
+      mapWithReaderLimit([0, 1, 2, 3, 4], async (n) => {
+        started.push(n)
+        if (n === 0) throw new Error('worker-fail')
+        stillRunningAfterReject += 1
+        await new Promise((r) => setTimeout(r, 25))
+        stillRunningAfterReject -= 1
+        finishedBeforeReject = true
+        return n
+      })
+    ).rejects.toThrow('worker-fail')
+    expect(stillRunningAfterReject).toBe(0)
+    expect(finishedBeforeReject).toBe(true)
+    expect(started.length).toBeLessThanOrEqual(2)
+
+    const nanRun = await mapWithReaderLimit([10, 20], async (n) => n * 2, { concurrency: Number.NaN })
+    expect(nanRun).toEqual([20, 40])
+
+    // Finding 7: sanitizeCcName does not leave a trailing lone high surrogate when slicing an emoji
+    const boundary = `${'a'.repeat(CC_CAPS.maxNameChars - 1)}ðŸŒ¸tail`
+    const clean = sanitizeCcName(boundary)
+    expect(clean).toBe('a'.repeat(CC_CAPS.maxNameChars - 1))
   })
 })
