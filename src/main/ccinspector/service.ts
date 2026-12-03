@@ -71,7 +71,33 @@ export class CcInspectorService {
     return {
       status: 'ok',
       building: this.activeBuild !== null,
-      snapshot: snap ? snap.summary : null
+      snapshot: snap ? this.liveSummary(snap) : null
+    }
+  }
+
+  private liveSummary(snap: CcSnapshot): CcSnapshot['summary'] {
+    let activePackages = 0
+    let activeItems = 0
+    let notInTrayPackages = 0
+    const health = { 'broken-package': 0, 'missing-mesh': 0, 'shared-key': 0 }
+    for (const pkg of snap.packages) {
+      if (pkg.setAside) continue
+      activePackages += 1
+      for (const h of pkg.health) health[h] += 1
+      if (snap.summary.notInTray.state === 'on' && pkg.trayUse === 'not-used') {
+        notInTrayPackages += 1
+      }
+    }
+    for (const item of snap.items) {
+      const pkg = snap.packageById.get(item.packageId)
+      if (pkg && !pkg.setAside) activeItems += 1
+    }
+    return {
+      ...snap.summary,
+      packages: activePackages,
+      items: activeItems,
+      health,
+      notInTrayPackages
     }
   }
 
@@ -419,7 +445,7 @@ function parseThumbOf(r: Record<string, unknown>): CcThumbOf | null {
   return null
 }
 
-const SERVICE_BY_CTX = new WeakMap<AppContext, CcInspectorService>()
+const SERVICE_BY_PORT = new WeakMap<NonNullable<AppContext['ccInspector']>, CcInspectorService>()
 
 /**
  * Attaches one CcInspectorService to `ctx` and wires `ctx.ccInspector` without touching disk.
@@ -429,17 +455,18 @@ export function attachCcInspector(
   ctx: AppContext,
   options: CcInspectorServiceOptions = {}
 ): CcInspectorService {
-  const existing = SERVICE_BY_CTX.get(ctx)
+  const existing = ctx.ccInspector ? SERVICE_BY_PORT.get(ctx.ccInspector) : undefined
   if (existing) return existing
   const service = new CcInspectorService(ctx, options)
-  SERVICE_BY_CTX.set(ctx, service)
-  ctx.ccInspector = {
+  const port: NonNullable<AppContext['ccInspector']> = {
     resolveSetAside: (snapshotId, packageIds) => service.resolveSetAside(snapshotId, packageIds),
     markSetAside: (snapshotId, packageIds) => service.markSetAside(snapshotId, packageIds)
   }
+  SERVICE_BY_PORT.set(port, service)
+  ctx.ccInspector = port
   return service
 }
 
 export function getCcInspectorService(ctx: AppContext): CcInspectorService | undefined {
-  return SERVICE_BY_CTX.get(ctx)
+  return ctx.ccInspector ? SERVICE_BY_PORT.get(ctx.ccInspector) : undefined
 }

@@ -1,7 +1,7 @@
 // v0.8.0 Custom Content Browser & Library Inspector screen (docs/plan/v0.8.0-cc-inspector.md §5-§8).
 // Gated behind CC_INSPECTOR_READY in App.tsx. Never auto-builds on mount; all changes go through fix:apply with Undo.
 import { AlertTriangle, ChevronLeft, ChevronRight, Home, Layers, RefreshCw, Search, Shirt, Sofa, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CC_CAPS,
   type CcHealthKind,
@@ -111,6 +111,49 @@ export function CcInspectorScreen() {
   const [confirmPkg, setConfirmPkg] = useState<CcPackage | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const [actionBanner, setActionBanner] = useState<{ variant: 'ok' | 'warn'; text: string } | null>(null)
+  const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  // Observe visible tiles so thumbnails are fetched only for tiles on screen (plan §8).
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root) {
+      setVisibleKeys(new Set())
+      return
+    }
+    const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-thumb-key]'))
+    if (nodes.length === 0) {
+      setVisibleKeys(new Set())
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      const all = new Set<string>()
+      for (const el of nodes) {
+        if (el.dataset.thumbKey) all.add(el.dataset.thumbKey)
+      }
+      setVisibleKeys(all)
+      return
+    }
+    const visible = new Set<string>()
+    const observer = new IntersectionObserver((obsEntries) => {
+      let changed = false
+      for (const entry of obsEntries) {
+        const key = (entry.target as HTMLElement).dataset.thumbKey
+        if (!key) continue
+        if (entry.isIntersecting) {
+          if (!visible.has(key)) {
+            visible.add(key)
+            changed = true
+          }
+        } else if (visible.delete(key)) {
+          changed = true
+        }
+      }
+      if (changed) setVisibleKeys(new Set(visible))
+    })
+    for (const el of nodes) observer.observe(el)
+    return () => observer.disconnect()
+  }, [summary?.snapshotId, tab, items, trayItems, trayDetail])
 
   // Read-only status check on mount (never starts a build automatically).
   useEffect(() => {
@@ -133,12 +176,31 @@ export function CcInspectorScreen() {
     }
   }, [api])
 
-  // Subscribe to progress events while building.
+  // Subscribe to progress events AND poll status while building (handles returning to the screen mid-build).
   useEffect(() => {
     if (!api || !building) return
-    return api.onProgress((p) => {
+    let cancelled = false
+    const unsubscribe = api.onProgress((p) => {
       if (p.task === 'cc-inspector') setBuildProgress(p)
     })
+    const timer = setInterval(() => {
+      api
+        .invoke('ccinspector:status')
+        .then((res) => {
+          if (cancelled || res.status !== 'ok') return
+          if (!res.building) {
+            setBuilding(false)
+            setBuildProgress(null)
+            if (res.snapshot) setSummary(res.snapshot)
+          }
+        })
+        .catch(() => {})
+    }, 500)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      unsubscribe()
+    }
   }, [api, building])
 
   const loadItemsPage = useCallback(
@@ -190,6 +252,11 @@ export function CcInspectorScreen() {
           packages: map,
           truncated: res.truncated
         })
+      } else if (res.status === 'stale') {
+        setSummary(null)
+        setSelectedTrayId(null)
+        setTrayDetail(null)
+        setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
       }
     },
     [api]
@@ -218,31 +285,35 @@ export function CcInspectorScreen() {
     }
   }, [summary, tab, page, activeFilter, selectedTrayId, loadItemsPage, loadTrayList, loadTrayDetail])
 
-  // Build visible-only thumbnail requests for concurrency-2 queue.
+  // Build visible-only thumbnail requests for concurrency-2 queue (plan §8: only tiles on screen).
   const thumbRequests: ThumbRequest[] = useMemo(() => {
     if (!summary) return []
+    const candidates: ThumbRequest[] = []
     if (tab === 'items') {
-      return items.map((it) => ({ key: `item:${it.id}`, target: { of: 'item', itemId: it.id } }))
-    }
-    if (trayDetail) {
-      const reqs: ThumbRequest[] = []
+      for (const it of items) {
+        candidates.push({ key: `item:${it.id}`, target: { of: 'item', itemId: it.id } })
+      }
+    } else if (trayDetail) {
       const thumbCap = Math.min(trayDetail.trayItem.thumbCount, 8)
       for (let idx = 0; idx < thumbCap; idx += 1) {
-        reqs.push({
+        candidates.push({
           key: `tray:${trayDetail.trayItem.id}:${idx}`,
           target: { of: 'tray', trayId: trayDetail.trayItem.id, index: idx }
         })
       }
       for (const it of trayDetail.items.slice(0, PAGE_SIZE)) {
-        reqs.push({ key: `item:${it.id}`, target: { of: 'item', itemId: it.id } })
+        candidates.push({ key: `item:${it.id}`, target: { of: 'item', itemId: it.id } })
       }
-      return reqs
+    } else {
+      for (const t of trayItems.slice(0, PAGE_SIZE)) {
+        candidates.push({
+          key: `tray:${t.id}:0`,
+          target: { of: 'tray', trayId: t.id, index: 0 }
+        })
+      }
     }
-    return trayItems.slice(0, PAGE_SIZE).map((t) => ({
-      key: `tray:${t.id}:0`,
-      target: { of: 'tray', trayId: t.id, index: 0 }
-    }))
-  }, [summary, tab, items, trayItems, trayDetail])
+    return candidates.filter((c) => visibleKeys.has(c.key) || (selectedItem !== null && c.key === `item:${selectedItem.id}`))
+  }, [summary, tab, items, trayItems, trayDetail, visibleKeys, selectedItem])
 
   const thumbs = useVisibleThumbnails(api, summary?.snapshotId ?? null, thumbRequests)
 
@@ -302,10 +373,18 @@ export function CcInspectorScreen() {
           variant: 'ok',
           text: `Set aside "${name}". A safety copy was made first, and you can put it back anytime from History.`
         })
-        await loadItemsPage(summary, page, activeFilter)
+        const statusRes = await api.invoke('ccinspector:status')
+        const nextSnap = statusRes.status === 'ok' && statusRes.snapshot ? statusRes.snapshot : summary
+        if (statusRes.status === 'ok' && statusRes.snapshot) {
+          setSummary(statusRes.snapshot)
+        }
+        const nextTotalPages = Math.max(1, Math.ceil(Math.max(0, itemsTotal - confirmPkg.itemCount) / PAGE_SIZE))
+        const clampedPage = Math.min(page, nextTotalPages - 1)
+        if (clampedPage !== page) setPage(clampedPage)
+        await loadItemsPage(nextSnap, clampedPage, activeFilter)
         if (selectedTrayId) {
-          await loadTrayList(summary)
-          await loadTrayDetail(summary, selectedTrayId)
+          await loadTrayList(nextSnap)
+          await loadTrayDetail(nextSnap, selectedTrayId)
         }
       } else if (outcome.status === 'stopped-part-way') {
         setConfirmPkg(null)
@@ -338,7 +417,7 @@ export function CcInspectorScreen() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={containerRef} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Custom content &amp; Library</h1>
@@ -548,8 +627,8 @@ export function CcInspectorScreen() {
                   )}
                 </div>
 
-                {summary.notInTray.state === 'on' && notInTrayOnly && (
-                  <Alert variant="warn">
+                {summary.notInTray.state === 'on' && (
+                  <Alert variant={notInTrayOnly ? 'warn' : 'info'}>
                     <AlertTitle>{NOT_IN_TRAY_LABEL}</AlertTitle>
                     <AlertDescription>{NOT_IN_TRAY_NOTICE}</AlertDescription>
                   </Alert>
@@ -572,6 +651,7 @@ export function CcInspectorScreen() {
                     return (
                       <button
                         key={item.id}
+                        data-thumb-key={`item:${item.id}`}
                         type="button"
                         onClick={() => setSelectedItem(item)}
                         className={`flex flex-col overflow-hidden rounded-xl border text-left transition-colors cursor-pointer ${
@@ -676,15 +756,17 @@ export function CcInspectorScreen() {
                       {trayDetail.trayItem.thumbCount > 0 && (
                         <div className="flex flex-wrap gap-2">
                           {Array.from({ length: Math.min(trayDetail.trayItem.thumbCount, 8) }, (_, idx) => {
-                            const url = thumbs[`tray:${trayDetail.trayItem.id}:${idx}`] ?? null
-                            return url ? (
-                              <img
+                            const key = `tray:${trayDetail.trayItem.id}:${idx}`
+                            const url = thumbs[key] ?? null
+                            return (
+                              <div
                                 key={idx}
-                                src={url}
-                                alt=""
-                                className="size-20 rounded-lg border border-border object-cover"
-                              />
-                            ) : null
+                                data-thumb-key={key}
+                                className="flex size-20 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40"
+                              >
+                                {url ? <img src={url} alt="" className="size-full object-cover" /> : null}
+                              </div>
+                            )
                           })}
                         </div>
                       )}
@@ -710,6 +792,7 @@ export function CcInspectorScreen() {
                             return (
                               <div
                                 key={it.id}
+                                data-thumb-key={`item:${it.id}`}
                                 className="flex items-center justify-between gap-3 rounded-lg border border-border p-2.5"
                               >
                                 <div className="flex min-w-0 items-center gap-3">
@@ -756,6 +839,7 @@ export function CcInspectorScreen() {
                     return (
                       <button
                         key={t.id}
+                        data-thumb-key={`tray:${t.id}:0`}
                         type="button"
                         onClick={() => setSelectedTrayId(t.id)}
                         className="flex items-center gap-3 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:bg-accent/40 cursor-pointer"

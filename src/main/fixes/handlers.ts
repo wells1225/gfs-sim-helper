@@ -267,8 +267,20 @@ export function fixHandlers(ctx: AppContext, options: FixHandlerOptions = {}): H
               ctx.fixes.apply(scan, { fix: 'set-aside-files', files }, (progress) => ctx.emit(progress))
             )
           )
-          if (outcome.status === 'done' || outcome.status === 'stopped-part-way') {
+          if (outcome.status === 'done') {
             ctx.ccInspector?.markSetAside(call.snapshotId, call.packageIds)
+          } else if (outcome.status === 'stopped-part-way') {
+            const norm = (p: string): string => p.replaceAll('\\', '/').toLowerCase()
+            const appliedFrom = new Set(
+              outcome.entry.steps.flatMap((s) => (s.kind === 'move' && s.state === 'applied' ? [norm(s.from)] : []))
+            )
+            const movedIds = call.packageIds.filter((_id, i) => {
+              const rel = files[i]
+              return rel !== undefined && appliedFrom.has(norm(join(scan.folder.path, 'Mods', rel)))
+            })
+            if (movedIds.length > 0) {
+              ctx.ccInspector?.markSetAside(call.snapshotId, movedIds)
+            }
           }
           return outcome
         }

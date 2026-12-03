@@ -186,6 +186,23 @@ describe('ccInspectorHandlers (PR 4 enabled service & four-places read boundary)
       expect(p.toLowerCase()).not.toContain('saves')
     }
 
+    // Verify resolveSetAside + markSetAside hide set-aside packages from items and update live status() counts
+    const firstPkgId = page0.packages[0]!.id
+    const resolved = ctx.ccInspector!.resolveSetAside(snapId, [firstPkgId])
+    expect(resolved).toEqual([page0.packages[0]!.relPath])
+    // Wrong snapshotId returns null
+    expect(ctx.ccInspector!.resolveSetAside('wrong-snap', [firstPkgId])).toBeNull()
+    ctx.ccInspector!.markSetAside(snapId, [firstPkgId])
+    // Already set aside -> resolveSetAside returns null
+    expect(ctx.ccInspector!.resolveSetAside(snapId, [firstPkgId])).toBeNull()
+    const afterSetAsidePage = await handlers['ccinspector:items']({ snapshotId: snapId, page: 0, pageSize: 50 })
+    expect(afterSetAsidePage.status).toBe('ok')
+    if (afterSetAsidePage.status === 'ok') {
+      expect(afterSetAsidePage.packages.some((p) => p.id === firstPkgId)).toBe(false)
+    }
+    const liveStatus = await handlers['ccinspector:status'](undefined)
+    expect(liveStatus.status === 'ok' && liveStatus.snapshot!.packages).toBe(built.snapshot.packages - 1)
+
     // Bad-request validation
     expect(await handlers['ccinspector:items']({ snapshotId: 'BAD_ID!', page: 0, pageSize: 10 })).toEqual({
       status: 'bad-request'
@@ -197,10 +214,27 @@ describe('ccInspectorHandlers (PR 4 enabled service & four-places read boundary)
       status: 'bad-request'
     })
 
+    // Concurrent build answers 'busy', and cancel mid-build answers 'cancelled'
+    let releaseRead: (() => void) | null = null
+    const slowedOpen = fsRead.openForRead
+    vi.spyOn(fsRead, 'openForRead').mockImplementationOnce(async (p) => {
+      await new Promise<void>((resolveWait) => {
+        releaseRead = resolveWait
+      })
+      return await slowedOpen(p)
+    })
+    const firstBuildPromise = handlers['ccinspector:build']({ refresh: true })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(await handlers['ccinspector:build']({ refresh: true })).toEqual({ status: 'busy' })
+    expect(await handlers['ccinspector:cancel'](undefined)).toEqual({ status: 'cancelled' })
+    if (releaseRead) (releaseRead as () => void)()
+    expect(await firstBuildPromise).toEqual({ status: 'cancelled' })
+
     // New scan makes previous snapshot stale
     ctx.session.scan = { ...ctx.session.scan, id: 'scan-newer' }
     expect(await handlers['ccinspector:items']({ snapshotId: snapId, page: 0, pageSize: 10 })).toEqual({
       status: 'stale'
     })
+    expect(ctx.ccInspector!.resolveSetAside(snapId, [page0.packages[1]!.id])).toBeNull()
   })
 })

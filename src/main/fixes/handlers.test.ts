@@ -1124,4 +1124,44 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
     })
     expect(marked).toEqual([{ snapshotId: validCall.snapshotId, packageIds: ['p0', 'p12'] }])
   })
+
+  it('PR 4 (§7 step 5): on stopped-part-way marks only packages whose move step applied, and refuses stale snapshotId via service', async () => {
+    const scan = sampleScan()
+    const movedPath = join(scan.folder.path, 'Mods', 'Hair/A.package')
+    const unmovedPath = join(scan.folder.path, 'Mods', 'Hair/B.package')
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({
+      status: 'stopped-part-way',
+      detail: 'Stopped after first file',
+      entry: {
+        ...sampleJournalEntry(),
+        steps: [
+          { kind: 'move', from: movedPath, to: 'holding/a', bytes: 100, sha256: 'a'.repeat(64), state: 'applied' },
+          { kind: 'move', from: unmovedPath, to: 'holding/b', bytes: 100, sha256: 'b'.repeat(64), state: 'pending' }
+        ]
+      }
+    }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    ctx.session.scan = scan
+
+    const marked: string[][] = []
+    ctx.ccInspector = {
+      resolveSetAside: () => ['Hair/A.package', 'Hair/B.package'],
+      markSetAside: (_snapId, ids) => {
+        marked.push(ids)
+      }
+    }
+    const handlers = fixHandlers(ctx, { ccInspectorReady: true })
+
+    // Stopped part way with 2 IDs -> ONLY 'p0' (whose move step is 'applied') is marked set aside
+    const partial = await handlers['fix:apply'](validCall)
+    expect(partial.status).toBe('stopped-part-way')
+    expect(marked).toEqual([['p0']])
+
+    // Stale snapshotId checked against attached service -> out-of-date/no-scan without calling fixes.apply
+    const { ctx: ctx2 } = await makeContext({ fixes: { apply: applySpy } })
+    ctx2.session.scan = scan
+    const handlers2 = fixHandlers(ctx2, { ccInspectorReady: true })
+    const staleRes = await handlers2['fix:apply'](validCall)
+    expect(staleRes).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } })
+  })
 })

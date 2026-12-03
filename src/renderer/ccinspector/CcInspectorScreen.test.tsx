@@ -112,9 +112,10 @@ describe('CcInspectorScreen (PR 4)', () => {
     await user.click(screen.getByRole('button', { name: 'Look at my custom content' }))
     await screen.findByText('Wavy Heart Hair')
 
-    // Toggle "Not used in your saved Library (Tray)" and verify mandatory active-saves notice appears verbatim
+    // Mandatory active-saves notice is ALWAYS shown whenever the Not-in-Library filter is offered (§6.4)
+    expect(screen.getByText(NOT_IN_TRAY_NOTICE)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: new RegExp(NOT_IN_TRAY_LABEL.replace(/[()]/g, '\\$&')) }))
-    expect(await screen.findByText(NOT_IN_TRAY_NOTICE)).toBeInTheDocument()
+    expect(screen.getByText(NOT_IN_TRAY_NOTICE)).toBeInTheDocument()
 
     // Switch to My Library tab and open Sunny Family detail
     await user.click(screen.getByRole('tab', { name: /My Library/ }))
@@ -185,5 +186,23 @@ describe('CcInspectorScreen (PR 4)', () => {
     expect(await screen.findByText(/could not find your Sims 4 install folder/i)).toBeInTheDocument()
     expect(screen.getByText(/saved Library item could not be read/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: new RegExp(NOT_IN_TRAY_LABEL.replace(/[()]/g, '\\$&')) })).toBeNull()
+  })
+
+  it('polls ccinspector:status when mounted mid-build and shows results once the build finishes', async () => {
+    let polls = 0
+    const api = fakeApi({
+      'ccinspector:status': () => {
+        polls += 1
+        return polls < 2
+          ? { status: 'ok', building: true, snapshot: null }
+          : { status: 'ok', building: false, snapshot: sampleSummary() }
+      },
+      'ccinspector:items': { status: 'ok', total: 1, page: 0, items: [ITEM_1], packages: [PKG_1] },
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+
+    renderScreen(api)
+    expect(await screen.findByText('Looking through your custom content...')).toBeInTheDocument()
+    expect(await screen.findByText('Wavy Heart Hair', {}, { timeout: 3000 })).toBeInTheDocument()
   })
 })
