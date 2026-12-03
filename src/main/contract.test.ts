@@ -82,6 +82,7 @@ import { shareHandlers } from './share/handlers.ts'
 import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
 import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
 import { studio3dHandlers } from './studio3d/handlers.ts'
+import { ccInspectorHandlers } from './ccinspector/handlers.ts'
 import { themePackHandlers } from './themepack/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 import { createUpdater } from './update/updater.ts'
@@ -157,7 +158,8 @@ describe('contract', () => {
       studio3dHandlers(ctx),
       studio3dAddonHandlers(ctx),
       studio3dCreatorHandlers(ctx),
-      themePackHandlers(ctx)
+      themePackHandlers(ctx),
+      ccInspectorHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {

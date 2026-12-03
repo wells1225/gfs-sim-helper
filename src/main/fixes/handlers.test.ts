@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CC_CAPS } from '../../shared/ccinspector.ts'
 import type { FixOutcome, Progress } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
@@ -10,7 +11,7 @@ import { folderWriteEpoch, hasActiveFolderWrite } from '../autofix/index.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext, Fixes, Safety } from '../ports.ts'
 import { createContext, onceRecovery } from '../services.ts'
-import { fixHandlers } from './handlers.ts'
+import { fixHandlers, isFixCall } from './handlers.ts'
 import { applyFix } from './index.ts'
 
 const tempDirs: string[] = []
@@ -1017,5 +1018,74 @@ describe('PR 15: fix:apply makes a before-change save copy first, at most once a
     ctx.gate = realGate
     expect(applySpy).toHaveBeenCalledTimes(3)
     expect(await copyReasons(ctx)).toEqual([])
+  })
+})
+
+describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan refusal (§7 step 2)', () => {
+  const validCall = {
+    via: 'cc-inspector' as const,
+    fix: 'set-aside-files' as const,
+    snapshotId: '20261203-080000-ab12',
+    packageIds: ['p0', 'p12']
+  }
+
+  it('allows a valid via: cc-inspector set-aside-files call', () => {
+    expect(isFixCall(validCall)).toBe(true)
+    expect(
+      isFixCall({
+        ...validCall,
+        packageIds: Array.from({ length: CC_CAPS.maxSetAsidePackages }, (_, i) => `p${i}`)
+      })
+    ).toBe(true)
+  })
+
+  it('denies every malformed clause of §7 step 1', () => {
+    // Wrong fix name
+    expect(isFixCall({ ...validCall, fix: 'disable-group' })).toBe(false)
+    // Bad snapshotId (empty, uppercase, too long, non-string)
+    expect(isFixCall({ ...validCall, snapshotId: '' })).toBe(false)
+    expect(isFixCall({ ...validCall, snapshotId: 'BAD_ID' })).toBe(false)
+    expect(isFixCall({ ...validCall, snapshotId: 'a'.repeat(41) })).toBe(false)
+    expect(isFixCall({ ...validCall, snapshotId: 123 })).toBe(false)
+    // packageIds not an array, empty, or past maxSetAsidePackages
+    expect(isFixCall({ ...validCall, packageIds: 'p1' })).toBe(false)
+    expect(isFixCall({ ...validCall, packageIds: [] })).toBe(false)
+    expect(
+      isFixCall({
+        ...validCall,
+        packageIds: Array.from({ length: CC_CAPS.maxSetAsidePackages + 1 }, (_, i) => `p${i}`)
+      })
+    ).toBe(false)
+    // Bad packageId element (not matching /^p[0-9]{1,7}$/, non-string, path-like, wrong prefix)
+    expect(isFixCall({ ...validCall, packageIds: ['i1'] })).toBe(false)
+    expect(isFixCall({ ...validCall, packageIds: ['p'] })).toBe(false)
+    expect(isFixCall({ ...validCall, packageIds: ['p12345678'] })).toBe(false)
+    expect(isFixCall({ ...validCall, packageIds: ['Mods/foo.package'] })).toBe(false)
+    expect(isFixCall({ ...validCall, packageIds: [1] })).toBe(false)
+    // Duplicate packageIds
+    expect(isFixCall({ ...validCall, packageIds: ['p1', 'p1'] })).toBe(false)
+    // Extra unexpected keys
+    expect(isFixCall({ ...validCall, files: ['bad.package'] })).toBe(false)
+    // Sparse array, null-prototype object, getter property, extra symbol key
+    const sparse: string[] = []
+    sparse[1] = 'p1'
+    expect(isFixCall({ ...validCall, packageIds: sparse })).toBe(false)
+    const nullProto = Object.assign(Object.create(null), validCall)
+    expect(isFixCall(nullProto)).toBe(false)
+    const withGetter = { ...validCall }
+    Object.defineProperty(withGetter, 'packageIds', { get: () => ['p1'], enumerable: true })
+    expect(isFixCall(withGetter)).toBe(false)
+    const withSymbol = { ...validCall, [Symbol('extra')]: true }
+    expect(isFixCall(withSymbol)).toBe(false)
+  })
+
+  it('refuses a valid cc-inspector FixCall with out-of-date/no-scan in PR 1 and calls neither fixes.apply nor copyBeforeChange', async () => {
+    const applySpy = vi.fn<Fixes['apply']>(async () => ({ status: 'done', entry: sampleJournalEntry() }))
+    const { ctx } = await makeContext({ fixes: { apply: applySpy } })
+    ctx.session.scan = sampleScan()
+    const handlers = fixHandlers(ctx)
+    const outcome = await handlers['fix:apply'](validCall)
+    expect(outcome).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'no-scan' } })
+    expect(applySpy).not.toHaveBeenCalled()
   })
 })

@@ -2,6 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts'
 import { assistHandlers } from './assist/handlers.ts'
 import { autoFixHandlers } from './autofix/handlers.ts'
+import { ccInspectorHandlers } from './ccinspector/handlers.ts'
 import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import { makerHandlers } from './maker/handlers.ts'
@@ -38,7 +39,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     studio3dHandlers(ctx),
     studio3dAddonHandlers(ctx),
     studio3dCreatorHandlers(ctx),
-    themePackHandlers(ctx)
+    themePackHandlers(ctx),
+    ccInspectorHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -170,7 +172,13 @@ export const CHANGING_CHANNELS = {
   'themepack:cancel': true,
   'themepack:install': true,
   'themepack:delete': true,
-  'themepack:build': true
+  'themepack:build': true,
+  'ccinspector:status': false,
+  'ccinspector:build': false,
+  'ccinspector:cancel': false,
+  'ccinspector:items': false,
+  'ccinspector:tray': false,
+  'ccinspector:thumbnail': false
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

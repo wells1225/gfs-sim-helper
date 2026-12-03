@@ -252,7 +252,7 @@ export type ScanResult =
   | { status: 'failed'; why: 'folder-not-found' | 'folder-unreadable' | 'unexpected'; detail: string }
 
 export interface Progress {
-  task: 'scan' | 'backup' | 'fix' | 'share' | 'studio3d-addon' | 'studio3d-job' // v0.6.0 adds the two studio3d tasks
+  task: 'scan' | 'backup' | 'fix' | 'share' | 'studio3d-addon' | 'studio3d-job' | 'cc-inspector' // v0.6.0 adds studio3d; v0.8.0 adds cc-inspector
   stage:
     | 'counting'
     | 'mods'
@@ -384,6 +384,7 @@ export type StartupRecovery = { status: 'finished'; touched: JournalEntry[] } | 
 export type FixCall =
   | { via: 'finding'; findingId: string; fix: FixId }
   | { via: 'group'; fix: 'disable-group' | 'enable-group'; groupId: string }
+  | { via: 'cc-inspector'; fix: 'set-aside-files'; snapshotId: string; packageIds: string[] }
 
 export type FixRefusal =
   | { why: 'gate'; refusal: GateRefusal }
@@ -1236,3 +1237,12 @@ export type ThemePackBuildOutcome =
   | { status: 'ready'; pack: ThemePackView; leftOut: number } // built, ready to add to her game
   | { status: 'failed'; message: string } // plain English; the saved plan is kept when it can be tried again
   | { status: 'not-ready' } // the flag is off, the pack id is bad, or the pack is being planned
+
+// ── v0.8.0 Custom Content Browser and Library Inspector. Plan: docs/plan/v0.8.0-cc-inspector.md
+
+/**
+ * Stays false until Tyler completes the live-PC checklist in docs/plan/v0.8.0-cc-inspector.md §9.
+ * While false, every ccinspector:* channel answers { status: 'not-ready' } and reads nothing, and
+ * the nav hides the CC Inspector screen.
+ */
+export const CC_INSPECTOR_READY: boolean = false
