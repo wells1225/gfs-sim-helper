@@ -1241,8 +1241,8 @@ export type ThemePackBuildOutcome =
 // ── v0.8.0 Custom Content Browser and Library Inspector. Plan: docs/plan/v0.8.0-cc-inspector.md
 
 /**
- * Stays false until Tyler completes the live-PC checklist in docs/plan/v0.8.0-cc-inspector.md §9.
- * While false, every ccinspector:* channel answers { status: 'not-ready' } and reads nothing, and
+ * Live since v0.8.0 after the live-PC checklist in docs/plan/v0.8.0-cc-inspector.md §9 passed on Sims 4 1.130.60.1030.
+ * When false, every ccinspector:* channel answers { status: 'not-ready' } and reads nothing, and
  * the nav hides the CC Inspector screen.
  */
-export const CC_INSPECTOR_READY: boolean = false
+export const CC_INSPECTOR_READY: boolean = true

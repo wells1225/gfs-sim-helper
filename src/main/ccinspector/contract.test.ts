@@ -288,8 +288,8 @@ function checkReadOnlySource(source: string): string[] {
 }
 
 describe('v0.8.0 CC Inspector contract (§2, §3, §5)', () => {
-  it('keeps CC_INSPECTOR_READY false until live-PC §9 passes', () => {
-    expect(CC_INSPECTOR_READY).toBe(false)
+  it('ships CC_INSPECTOR_READY enabled in v0.8.0 after live-PC §9 passed', () => {
+    expect(CC_INSPECTOR_READY).toBe(true)
   })
 
   it('registers every ccinspector:* channel in INVOKE_CHANNELS and sets CHANGING_CHANNELS to false', () => {
