@@ -78,6 +78,14 @@ describe('scriptsafety indicators (§5.2.2)', () => {
       utf8('urlopen(url)\nsubprocess.Popen(args)\nname = "foo.script"\nfn = obj.execute()')
     )
     expect(falseSuffix.indicators).not.toContain('download-and-run')
+
+    // Python attribute access like self.cmd (even alongside socket + subprocess + strings) must NOT false-positive
+    const attrAccess = scanEntryBytes(
+      'mod/console.py',
+      utf8('import socket\nimport subprocess\nclass Console:\n  def run(self):\n    a = "hello"\n    self.cmd = self.bat\n    b = "world"\n    return subprocess.Popen(["python", "-V"])')
+    )
+    expect(attrAccess.indicators).not.toContain('download-and-run')
+    expect(attrAccess.watchTokens).toContain('subprocess')
   })
 
   it('raises shell-launch only when an execute token and shell launcher appear together', () => {
@@ -142,10 +150,15 @@ describe('scriptsafety indicators (§5.2.2)', () => {
     expect(isStrayProgramName('mods/tool.ts4script')).toBe(false)
   })
 
-  it('raises hidden-program only for valid MZ + PE\\0\\0 headers via e_lfanew', () => {
+  it('raises hidden-program only for valid MZ + PE\\0\\0 headers via e_lfanew (and keeps .pyd watch-only)', () => {
     const validPe = makePeBytes(0x80)
     expect(hasPeHeader(validPe)).toBe(true)
     expect(scanEntryBytes('mod/data.bin', validPe).indicators).toContain('hidden-program')
+
+    // A real .pyd Python extension has an MZ + PE\0\0 header; per §5.2.2 it must stay watch-only and never raise a card.
+    const pydResult = scanEntryBytes('mod/native_helper.pyd', validPe)
+    expect(pydResult.indicators).toEqual([])
+    expect(pydResult.watchTokens).toContain('.pyd')
 
     // Random bytes starting with 'MZ' without valid PE\0\0 at e_lfanew must NOT false-positive
     const randomMz = new Uint8Array(128)

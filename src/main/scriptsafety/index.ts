@@ -205,17 +205,20 @@ function scanZipBuffer(
             scanCapHit = true
             entryAborted = true
             chunks.length = 0
+            zipFile.terminate()
             return
           }
           if (fileInflated > caps.maxInflatedPerFile) {
             fileCapHit = true
             entryAborted = true
             chunks.length = 0
+            zipFile.terminate()
             return
           }
           if (entryBytes > caps.maxEntryBytes) {
             entryAborted = true
             chunks.length = 0
+            zipFile.terminate()
             return
           }
           chunks.push(chunk)

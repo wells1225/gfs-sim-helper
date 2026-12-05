@@ -35,12 +35,24 @@ const EXECUTE_PATTERNS: readonly RegExp[] = [
 ]
 
 const STARTUP_PATH_PATTERN = /(?:\\{1,2}|\/)startup(?:\\{1,2}|\/)/i
+const TEMP_ENV_PATTERN = /%temp%/i
+const PROGRAM_EXT_PATTERN = /\.(?:exe|bat|cmd|ps1|vbs|scr|msi)(?![a-z0-9_])/i
+const PY_STRING_LITERAL_PATTERN = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'/g
 
-const PROGRAM_LITERAL_PATTERNS: readonly RegExp[] = [
-  /\.(?:exe|bat|cmd|ps1|vbs|scr|msi)(?![a-z0-9_])/i,
-  /%temp%/i,
-  STARTUP_PATH_PATTERN
-]
+function hasProgramLiteral(text: string, isPySource: boolean): boolean {
+  if (TEMP_ENV_PATTERN.test(text) || STARTUP_PATH_PATTERN.test(text)) return true
+  if (!isPySource) {
+    // In .pyc raw bytes, attribute access like `self.cmd` compiles to separate identifier constants ("self", "cmd"),
+    // whereas string constants like "out.exe" appear verbatim.
+    return PROGRAM_EXT_PATTERN.test(text)
+  }
+  PY_STRING_LITERAL_PATTERN.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = PY_STRING_LITERAL_PATTERN.exec(text)) !== null) {
+    if (PROGRAM_EXT_PATTERN.test(match[0])) return true
+  }
+  return false
+}
 
 const SHELL_LAUNCH_PATTERNS: readonly RegExp[] = [
   /\bpowershell(?:\.exe)?(?![a-z0-9_])/i,
@@ -149,12 +161,14 @@ export function scanEntryBytes(
   const indicators = new Set<ScriptIndicatorId>(nameResult.indicators)
   const watchTokens = new Set<string>(nameResult.watchTokens)
 
-  if (hasPeHeader(bytes)) {
+  // Per §5.2.2, real .pyd Python C extensions carry a PE header and stay watch-only (never raise a card).
+  if (!isPydEntryName(entryName) && hasPeHeader(bytes)) {
     indicators.add('hidden-program')
   }
 
   const lowerName = entryName.toLowerCase()
-  const isCodeEntry = lowerName.endsWith('.py') || lowerName.endsWith('.pyc')
+  const isPySource = lowerName.endsWith('.py')
+  const isCodeEntry = isPySource || lowerName.endsWith('.pyc')
   if (!isCodeEntry) {
     return {
       indicators: [...indicators],
@@ -173,7 +187,7 @@ export function scanEntryBytes(
 
   const hasExecute = matchesAny(text, EXECUTE_PATTERNS)
   if (hasExecute) {
-    if (matchesAny(text, FETCH_PATTERNS) && matchesAny(text, PROGRAM_LITERAL_PATTERNS)) {
+    if (matchesAny(text, FETCH_PATTERNS) && hasProgramLiteral(text, isPySource)) {
       indicators.add('download-and-run')
     }
     if (matchesAny(text, SHELL_LAUNCH_PATTERNS)) {

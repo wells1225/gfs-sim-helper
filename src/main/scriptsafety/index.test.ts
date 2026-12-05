@@ -116,6 +116,14 @@ describe('checkScripts (§5.2.1, §5.2.3)', () => {
         entries: {
           'tmex_tool/__init__.py': utf8('import math, json, os.path, webbrowser\n')
         }
+      },
+      {
+        relPath: 'DevConsole/dev_console.ts4script',
+        entries: {
+          'dev_console/console.py': utf8(
+            'import socket, subprocess\nclass Console:\n  def run(self):\n    self.cmd = "ping"\n    return subprocess.Popen(["python", "-V"])\n'
+          )
+        }
       }
     ]
 
@@ -162,11 +170,14 @@ describe('checkScripts (§5.2.1, §5.2.3)', () => {
     expect(report.risky[0]!.entry).toHaveLength(120)
   })
 
-  it('safely handles a zip bomb (even with forged small originalSize) without blowing memory or flagging', async () => {
+  it('terminates a forged zip bomb early without flagging it or starving subsequent scripts', async () => {
     const folder = await makeTempSimsFolder()
-    // 4 MB of zeros compresses to ~4 KB with deflate level 9
-    const zeros = new Uint8Array(4 * 1024 * 1024)
-    const zipped = zipSync({ 'bomb/zeros.py': zeros }, { level: 9 })
+    // 4 MB padded entry with a download-and-run payload placed well past the 64 KB cap.
+    const bombPayload = new Uint8Array(4 * 1024 * 1024)
+    bombPayload.fill(0x20)
+    const tail = utf8('\nurlretrieve(u, "out.exe")\nsubprocess.Popen(["out.exe"])\n')
+    bombPayload.set(tail, bombPayload.length - tail.length)
+    const zipped = zipSync({ 'bomb/zeros.py': bombPayload }, { level: 9 })
     expect(zipped.byteLength).toBeLessThan(16 * 1024)
 
     // Forge uncompressed size in both local file header (offset 22) and central directory to claim 100 bytes
@@ -183,7 +194,7 @@ describe('checkScripts (§5.2.1, §5.2.3)', () => {
 
     const fullPath = join(folder, 'Mods', 'bomb.ts4script')
     await writeFile(fullPath, forged)
-    const file: ModFile = {
+    const bombFile: ModFile = {
       relPath: 'bomb.ts4script',
       kind: 'script',
       bytes: forged.byteLength,
@@ -193,14 +204,18 @@ describe('checkScripts (§5.2.1, §5.2.3)', () => {
       hash: { status: 'not-needed' },
       script: { status: 'ok', entries: ['bomb/zeros.py'] }
     }
+    const afterBomb = await writeScriptZip(folder, 'z_after_bomb.ts4script', {
+      'mod/drop.py': utf8('urlretrieve(u, "drop.exe")\nsubprocess.Popen(["drop.exe"])')
+    })
 
     const report = await checkScripts(
-      { folderPath: folder, inventory: makeInventory([file]) },
+      { folderPath: folder, inventory: makeInventory([bombFile, afterBomb]) },
       { enabled: true, caps: { maxEntryBytes: 64 * 1024, maxInflatedPerFile: 128 * 1024 } }
     )
     expect(report.status).toBe('done')
     if (report.status !== 'done') return
-    expect(report.risky).toEqual([])
+    // Bomb aborted early (never flagged); subsequent script still scanned and flagged cleanly.
+    expect(report.risky.map((r) => r.relPath)).toEqual(['z_after_bomb.ts4script'])
   })
 
   it('enforces maxScriptBytes, maxScriptEntries, maxInflatedPerScan, and maxScriptPassMs', async () => {
