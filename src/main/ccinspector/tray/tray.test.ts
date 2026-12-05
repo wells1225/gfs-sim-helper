@@ -215,4 +215,102 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
     const aborted = await scanTrayFolder(root, { signal: ac.signal })
     expect(aborted.status).toBe('unreadable')
   })
+
+  it('decodes live 1.130 framed .trayitem (8-byte hdr, field 4/7), .householdbinary (16-byte hdr + trailer + packed fixed64 EA CASPs), XOR .hhi/.sgi, multi-.hhi, and Sim-ID-linked .sgi', async () => {
+    const root = await makeTempDir('cc-tray-1130-')
+    const trayDir = join(root, 'Tray')
+    await mkdir(trayDir, { recursive: true })
+
+    const hhInstHex = '0x002416b81ad4001a'
+    const simInstBig = 0x0c2416b81ad4001bn
+    const simInstHex = '0x0c2416b81ad4001b'
+
+    // 1. Framed .trayitem: 8-byte header [u32 0, u32 bodyLen], field 3 = 16 zero bytes, field 4 = title, field 7 = creator, nested Sim ID
+    const trayMetaBody = concatBytes(
+      fieldVarint(1, 0x002416b81ad4001an),
+      fieldBytes(3, new Uint8Array(16)), // 16 zero bytes like live 1.130
+      fieldBytes(4, Buffer.from('Brenner')),
+      fieldBytes(7, Buffer.from('firehot44s')),
+      fieldBytes(10, fieldBytes(2, fieldBytes(2, fieldVarint(5, simInstBig))))
+    )
+    const trayMetaHdr = new Uint8Array(8)
+    new DataView(trayMetaHdr.buffer).setUint32(0, 0, true)
+    new DataView(trayMetaHdr.buffer).setUint32(4, trayMetaBody.byteLength, true)
+    await writeFile(join(trayDir, `0x00000001!${hhInstHex}.trayitem`), concatBytes(trayMetaHdr, trayMetaBody))
+
+    // 2. Framed .householdbinary: 16-byte header [2, total-4, 0, bodyLen] + protobuf + 5-byte trailer
+    //    Includes packed fixed64 EA CASP IDs <= 0xFFFFFFFF at nested depth (like 1.6.21.1.5.1)
+    const eaCaspPacked = new Uint8Array(16)
+    const pv = new DataView(eaCaspPacked.buffer)
+    pv.setBigUint64(0, 0x0001f416n, true)
+    pv.setBigUint64(8, 0x00024237n, true)
+    const hhProto = concatBytes(
+      fieldBytes(
+        1,
+        fieldBytes(
+          6,
+          concatBytes(
+            fieldFixed64(1, simInstBig),
+            fieldBytes(21, fieldBytes(1, fieldBytes(5, fieldBytes(1, eaCaspPacked))))
+          )
+        )
+      ),
+      fieldVarint(3, simInstBig)
+    )
+    const trailer = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05])
+    const hhHdr = new Uint8Array(16)
+    const hv = new DataView(hhHdr.buffer)
+    hv.setUint32(0, 2, true)
+    hv.setUint32(4, 12 + hhProto.byteLength + trailer.byteLength, true)
+    hv.setUint32(8, 0, true)
+    hv.setUint32(12, hhProto.byteLength, true)
+    await writeFile(
+      join(trayDir, `0x00000000!${hhInstHex}.householdbinary`),
+      concatBytes(hhHdr, hhProto, trailer)
+    )
+
+    // 3. XOR-obfuscated .hhi (two sizes) + standalone .sgi keyed by Sim ID
+    const xorKey = [0x41, 0x25, 0xe6, 0xcd, 0x47, 0xba, 0xb2, 0x1a]
+    const makeXorThumb = (extraPadBytes: number): Uint8Array => {
+      const jpg = minimalJpeg()
+      const plain = concatBytes(jpg, new Uint8Array(extraPadBytes)) // trailing 0-padding after FFD9
+      const masked = new Uint8Array(plain.byteLength)
+      for (let i = 0; i < plain.byteLength; i += 1) {
+        masked[i] = plain[i]! ^ xorKey[i % 8]!
+      }
+      const hdr = new Uint8Array(24)
+      const tv = new DataView(hdr.buffer)
+      tv.setUint32(0, masked.byteLength, true)
+      tv.setUint32(4, 0, true)
+      hdr.set([0x8e, 0xfc, 0x24, 0x48, 0x9b, 0x78, 0x0e, 0x3c], 8)
+      tv.setUint32(16, 2, true)
+      tv.setUint32(20, 0, true)
+      return concatBytes(hdr, masked)
+    }
+
+    await writeFile(join(trayDir, `0x29ee4102!${hhInstHex}.hhi`), makeXorThumb(4)) // smaller
+    await writeFile(join(trayDir, `0x29ee4103!${hhInstHex}.hhi`), makeXorThumb(20)) // larger -> preferred first
+    await writeFile(join(trayDir, `0x00000013!${simInstHex}.sgi`), makeXorThumb(8)) // linked via Sim ID!
+
+    const scanned = await scanTrayFolder(root)
+    expect(scanned.status).toBe('ok')
+    expect(scanned.items).toHaveLength(1)
+    const hh = scanned.items[0]!
+    expect(hh.read).toBe('ok')
+    expect(hh.title).toBe('Brenner')
+    expect(hh.creator).toBe('firehot44s')
+    expect(hh.candidates.has(simInstBig)).toBe(true)
+    expect(hh.eaCandidates?.has(0x0001f416n)).toBe(true)
+    expect(hh.eaCandidates?.has(0x00024237n)).toBe(true)
+    // All 3 thumbnails attached: larger .hhi first, then smaller .hhi, then Sim-ID-linked .sgi
+    expect(hh.thumbPaths).toHaveLength(3)
+    expect(hh.thumbPaths[0]!.includes('0x29ee4103')).toBe(true)
+    expect(hh.thumbPaths[1]!.includes('0x29ee4102')).toBe(true)
+    expect(hh.thumbPaths[2]!.includes(simInstHex)).toBe(true)
+
+    for (const tp of hh.thumbPaths) {
+      const url = await loadTrayThumbnail(tp)
+      expect(url?.startsWith('data:image/jpeg;base64,')).toBe(true)
+    }
+  })
 })

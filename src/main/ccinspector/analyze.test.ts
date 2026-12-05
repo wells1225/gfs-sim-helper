@@ -453,4 +453,39 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     expect(listAfter.ccItemCount).toBe(0)
     expect(detailAfter.trayItem.ccItemCount).toBe(0)
   })
+
+  it('keeps notInTray ON for a base-game-only household whose EA CASP IDs are <= 0xFFFFFFFF (via eaCandidates)', () => {
+    const eaCasp32 = 0x0001f416n
+    const customCasp = 0x8000000100000001n
+    const eaIndex = makeEaComplete({ casp: [eaCasp32] })
+
+    const tray: TrayScanResult = {
+      status: 'ok',
+      skipped: 0,
+      truncated: false,
+      items: [
+        {
+          instanceHex: '0x002416B81AD4001A',
+          kind: 'household',
+          title: 'Brenner',
+          creator: 'firehot44s',
+          modifiedAt: '2026-12-05T00:00:00.000Z',
+          thumbPaths: [],
+          candidates: new Set([0x0c2416b81ad4001bn]), // only Sim ID > 32-bit, no custom CC
+          eaCandidates: new Set([eaCasp32]),
+          read: 'ok'
+        }
+      ]
+    }
+
+    const customPkg = makePkgInput('Tops/UnusedTop.package', [makeItem(customCasp, { name: 'Unused Top' })])
+    const out = analyzeCcCollection({
+      packages: [customPkg],
+      tray,
+      eaIndex,
+      truncated: false
+    })
+    expect(out.notInTray).toEqual({ state: 'on' })
+    expect(out.packages[0]!.trayUse).toBe('not-used')
+  })
 })

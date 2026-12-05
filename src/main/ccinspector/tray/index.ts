@@ -8,7 +8,7 @@ import {
   CC_TRAY_FILE_PATTERN,
   type CcTrayKind
 } from '../../../shared/ccinspector.ts'
-import { extractEmbeddedThumbImage } from '../package/image.ts'
+import { extractEaTrayXorThumbImage, extractEmbeddedThumbImage } from '../package/image.ts'
 import { mapWithReaderLimit } from '../package/reader.ts'
 import { walkProtobufWire } from './wire.ts'
 
@@ -16,9 +16,10 @@ export { walkProtobufWire, type WireWalkResult } from './wire.ts'
 
 const TRAY_EXT_SET = new Set<string>(CC_TRAY_EXTENSIONS)
 
-// Sims 4 TrayMetadata protobuf string field numbers (measure: confirm on real 1.130 Tray files in §9 L1).
-const TRAYITEM_TITLE_FIELD = 3
-const TRAYITEM_CREATOR_FIELDS = [27, 15, 28] as const
+// Sims 4 1.130 TrayMetadata protobuf string field numbers (measured on live 1.130: title=4, creator=7/29;
+// synthetic fixtures may use 3 and 27/15/28 as fallback).
+const TRAYITEM_TITLE_FIELDS = [4, 3] as const
+const TRAYITEM_CREATOR_FIELDS = [7, 29, 27, 15, 28] as const
 
 export interface ScannedTrayItem {
   instanceHex: string
@@ -26,10 +27,12 @@ export interface ScannedTrayItem {
   title: string | null
   creator: string | null
   modifiedAt: string
-  /** Primary thumbnail (.hhi/.bpi/.rmi) first, followed by .sgi files in sorted name order. */
+  /** Primary thumbnails (.hhi/.bpi/.rmi, highest-res first), followed by .sgi files in sorted name order. */
   thumbPaths: string[]
   /** 64-bit candidate IDs (> 0xFFFFFFFF) extracted from .trayitem and the data file. */
   candidates: Set<bigint>
+  /** Nested 32-bit EA asset IDs (0x100..0xFFFFFFFF) extracted from the data file for EA base-game Library verification. */
+  eaCandidates?: Set<bigint>
   read: 'ok' | 'partial' | 'unreadable'
 }
 
@@ -46,9 +49,45 @@ interface TrayGroupFiles {
   householdPath: string | null
   blueprintPath: string | null
   roomPath: string | null
-  primaryThumbPath: string | null
+  primaryThumbs: Array<{ name: string; path: string; size: number }>
   simThumbPaths: Array<{ name: string; path: string }>
   newestMtimeMs: number
+}
+
+/**
+ * Unwraps live Sims 4 Tray binary framing headers before protobuf walking, while still accepting
+ * unframed raw protobuf (used by synthetic fixtures):
+ * - `.trayitem`: 8-byte header `[u32 type<=16, u32 bodyLen]` where `8 + bodyLen === bytes.length`.
+ * - `.householdbinary` / data: 16-byte header `[u32 ver 1..16, u32 len-4, u32 0, u32 bodyLen]` (+ optional trailer),
+ *   or 8-byte header `[u32 ver<=16, u32 bodyLen]` where `8 + bodyLen === bytes.length`.
+ */
+function unwrapTrayProtobuf(bytes: Uint8Array, kind: 'trayitem' | 'data'): Uint8Array {
+  if (kind === 'data' && bytes.byteLength >= 16) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 16)
+    const ver = view.getUint32(0, true)
+    const totalMinus4 = view.getUint32(4, true)
+    const pad = view.getUint32(8, true)
+    const bodyLen = view.getUint32(12, true)
+    if (
+      ver >= 1 &&
+      ver <= 16 &&
+      totalMinus4 === bytes.byteLength - 4 &&
+      pad === 0 &&
+      bodyLen > 0 &&
+      16 + bodyLen <= bytes.byteLength
+    ) {
+      return bytes.subarray(16, 16 + bodyLen)
+    }
+  }
+  if (bytes.byteLength >= 8) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 8)
+    const ver = view.getUint32(0, true)
+    const bodyLen = view.getUint32(4, true)
+    if (ver <= 16 && bodyLen > 0 && 8 + bodyLen === bytes.byteLength) {
+      return bytes.subarray(8, 8 + bodyLen)
+    }
+  }
+  return bytes
 }
 
 async function readSafeTrayFile(
@@ -133,7 +172,7 @@ export async function scanTrayFolder(
     processedFiles += 1
 
     const fullPath = join(trayDir, name)
-    let info: { isFile(): boolean; isSymbolicLink(): boolean; mtimeMs: number }
+    let info: { isFile(): boolean; isSymbolicLink(): boolean; mtimeMs: number; size: number }
     try {
       info = await lstat(fullPath)
     } catch {
@@ -159,7 +198,7 @@ export async function scanTrayFolder(
         householdPath: null,
         blueprintPath: null,
         roomPath: null,
-        primaryThumbPath: null,
+        primaryThumbs: [],
         simThumbPaths: [],
         newestMtimeMs: info.mtimeMs
       }
@@ -184,7 +223,7 @@ export async function scanTrayFolder(
       case 'hhi':
       case 'bpi':
       case 'rmi':
-        if (group.primaryThumbPath === null) group.primaryThumbPath = fullPath
+        group.primaryThumbs.push({ name, path: fullPath, size: info.size })
         break
       case 'sgi':
         group.simThumbPaths.push({ name, path: fullPath })
@@ -193,7 +232,9 @@ export async function scanTrayFolder(
   }
 
   // Filter to sets with a recognized data file (§4.5: sets with no data file are dropped).
+  // Keep standalone `.sgi` files (keyed by Sim ID, e.g. 0x0c2416b81ad4001b.sgi) to link to households after parsing.
   const validGroups: Array<{ group: TrayGroupFiles; kind: CcTrayKind; dataPath: string }> = []
+  const standaloneSgis: Array<{ instanceBig: bigint; name: string; path: string }> = []
   for (const group of groups.values()) {
     if (group.householdPath) {
       validGroups.push({ group, kind: 'household', dataPath: group.householdPath })
@@ -201,19 +242,33 @@ export async function scanTrayFolder(
       validGroups.push({ group, kind: 'lot', dataPath: group.blueprintPath })
     } else if (group.roomPath) {
       validGroups.push({ group, kind: 'room', dataPath: group.roomPath })
+    } else if (group.simThumbPaths.length > 0) {
+      try {
+        const instanceBig = BigInt(group.instanceHex)
+        for (const s of group.simThumbPaths) {
+          standaloneSgis.push({ instanceBig, name: s.name, path: s.path })
+        }
+      } catch {
+        // Ignore unparseable hex
+      }
     }
   }
+  standaloneSgis.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
   const parsed = await mapWithReaderLimit(
     validGroups,
     async ({ group, kind, dataPath }): Promise<ScannedTrayItem> => {
+      const primaryPaths = [...group.primaryThumbs]
+        .sort((a, b) => (b.size !== a.size ? b.size - a.size : a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .map((p) => p.path)
       const simThumbs = [...group.simThumbPaths]
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
         .map((s) => s.path)
-      const thumbPaths = group.primaryThumbPath ? [group.primaryThumbPath, ...simThumbs] : simThumbs
+      const thumbPaths = [...primaryPaths, ...simThumbs]
       const modifiedAt = new Date(group.newestMtimeMs).toISOString()
 
       const candidates = new Set<bigint>()
+      const eaCandidates = new Set<bigint>()
       let title: string | null = null
       let creator: string | null = null
       let readState: 'ok' | 'partial' | 'unreadable' = 'ok'
@@ -224,8 +279,14 @@ export async function scanTrayFolder(
         if (!metaRead.ok) {
           readState = 'partial'
         } else {
-          const walked = walkProtobufWire(metaRead.bytes)
-          title = walked.topStrings.get(TRAYITEM_TITLE_FIELD) ?? null
+          const walked = walkProtobufWire(unwrapTrayProtobuf(metaRead.bytes, 'trayitem'))
+          for (const f of TRAYITEM_TITLE_FIELDS) {
+            const t = walked.topStrings.get(f)
+            if (t !== undefined) {
+              title = t
+              break
+            }
+          }
           for (const f of TRAYITEM_CREATOR_FIELDS) {
             const c = walked.topStrings.get(f)
             if (c !== undefined) {
@@ -241,15 +302,26 @@ export async function scanTrayFolder(
       }
 
       // 2. Parse the primary data file (.householdbinary / .blueprint / .room).
-      // Per §4.5: any data file that does not parse cleanly from byte 0 is unreadable.
       const dataRead = await readSafeTrayFile(dataPath, maxTrayFileBytes)
       if (!dataRead.ok) {
         readState = 'unreadable'
       } else {
-        const walked = walkProtobufWire(dataRead.bytes)
+        const walked = walkProtobufWire(unwrapTrayProtobuf(dataRead.bytes, 'data'))
         for (const c of walked.candidates) candidates.add(c)
+        for (const ec of walked.eaCandidates) eaCandidates.add(ec)
         if (walked.status !== 'ok') {
           readState = 'unreadable'
+        }
+      }
+
+      // Attach any standalone `.sgi` portraits whose Sim ID appears in this household's candidates.
+      if (kind === 'household' && standaloneSgis.length > 0) {
+        const seen = new Set(thumbPaths)
+        for (const sgi of standaloneSgis) {
+          if (candidates.has(sgi.instanceBig) && !seen.has(sgi.path)) {
+            thumbPaths.push(sgi.path)
+            seen.add(sgi.path)
+          }
         }
       }
 
@@ -261,6 +333,7 @@ export async function scanTrayFolder(
         modifiedAt,
         thumbPaths,
         candidates,
+        eaCandidates,
         read: readState
       }
     },
@@ -297,6 +370,8 @@ export async function loadTrayThumbnail(
 ): Promise<string | null> {
   const read = await readSafeTrayFile(filePath, maxBytes)
   if (!read.ok) return null
-  const checked = extractEmbeddedThumbImage(read.bytes, 1024)
-  return checked.ok ? checked.image.dataUrl : null
+  const plain = extractEmbeddedThumbImage(read.bytes, 1024)
+  if (plain.ok) return plain.image.dataUrl
+  const xorDecoded = extractEaTrayXorThumbImage(read.bytes)
+  return xorDecoded.ok ? xorDecoded.image.dataUrl : null
 }

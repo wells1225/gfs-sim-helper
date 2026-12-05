@@ -16,8 +16,15 @@ export function findEmbeddedThumbEntry(
   instance: bigint
 ): DbpfRangeEntry | null {
   for (const type of preferredThumbTypes(kind)) {
-    const found = entries.find((e) => e.type === type && e.instance === instance)
-    if (found) return found
+    let best: DbpfRangeEntry | null = null
+    for (const e of entries) {
+      if (e.type === type && e.instance === instance) {
+        if (best === null || (e.group & 0xf) > (best.group & 0xf)) {
+          best = e
+        }
+      }
+    }
+    if (best) return best
   }
   return null
 }

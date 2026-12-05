@@ -4,12 +4,15 @@ import { CC_CAPS } from '../../../shared/ccinspector.ts'
 import { sanitizeCcName } from '../package/stbl.ts'
 
 const MAX_32 = 0xffffffffn
+const MIN_EA_ID = 0x100n
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
 
 export interface WireWalkResult {
   status: 'ok' | 'partial'
   /** All varint and fixed64 values strictly greater than 0xFFFFFFFF collected up to maxValues. */
   candidates: Set<bigint>
+  /** Nested 32-bit EA asset ID candidates (0x100..0xFFFFFFFF) used only for EA base-game Library verification. */
+  eaCandidates: Set<bigint>
   /** Valid, sanitized UTF-8 string values at top-level field numbers (first valid string per field). */
   topStrings: Map<number, string>
   hitCap: boolean
@@ -61,6 +64,7 @@ function tryDecodeUtf8String(bytes: Uint8Array, start: number, end: number): str
 
 interface WalkState {
   candidates: Set<bigint>
+  eaCandidates: Set<bigint>
   topStrings: Map<number, string>
   maxDepth: number
   maxValues: number
@@ -76,6 +80,13 @@ function addCandidate(state: WalkState, value: bigint): boolean {
   }
   state.candidates.add(value)
   return true
+}
+
+function addEaCandidate(state: WalkState, value: bigint, depth: number): void {
+  if (depth < 2) return
+  if (value < MIN_EA_ID || value > MAX_32) return
+  if (state.eaCandidates.size >= state.maxValues) return
+  state.eaCandidates.add(value)
 }
 
 function tryPackedVarints(bytes: Uint8Array, start: number, end: number, out: bigint[]): boolean {
@@ -119,11 +130,13 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
       if (!valRead) return false
       pos = valRead.next
       if (!addCandidate(state, valRead.value)) return false
+      addEaCandidate(state, valRead.value, depth)
     } else if (wireType === 1) {
       if (pos + 8 > end) return false
       const val = readFixed64(bytes, pos)
       pos += 8
       if (!addCandidate(state, val)) return false
+      addEaCandidate(state, val, depth)
     } else if (wireType === 5) {
       if (pos + 4 > end) return false
       pos += 4
@@ -154,6 +167,7 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
       if (depth < state.maxDepth) {
         const probeState: WalkState = {
           candidates: new Set<bigint>(),
+          eaCandidates: new Set<bigint>(),
           topStrings: new Map(),
           maxDepth: state.maxDepth,
           maxValues: state.maxValues - state.candidates.size,
@@ -169,6 +183,11 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
           for (const c of probeState.candidates) {
             if (!addCandidate(state, c)) return false
           }
+          for (const ec of probeState.eaCandidates) {
+            if (state.eaCandidates.size < state.maxValues) {
+              state.eaCandidates.add(ec)
+            }
+          }
         }
       }
 
@@ -176,12 +195,15 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
       if (tryPackedVarints(bytes, subStart, subEnd, packedVarints)) {
         for (const v of packedVarints) {
           if (!addCandidate(state, v)) return false
+          addEaCandidate(state, v, depth)
         }
       }
 
       if (lenNum >= 8 && lenNum % 8 === 0) {
         for (let p = subStart; p < subEnd; p += 8) {
-          if (!addCandidate(state, readFixed64(bytes, p))) return false
+          const val = readFixed64(bytes, p)
+          if (!addCandidate(state, val)) return false
+          addEaCandidate(state, val, depth)
         }
       }
     } else {
@@ -204,6 +226,7 @@ export function walkProtobufWire(
   const maxValues = options.maxValues ?? CC_CAPS.maxWireValuesPerFile
   const state: WalkState = {
     candidates: new Set<bigint>(),
+    eaCandidates: new Set<bigint>(),
     topStrings: new Map<number, string>(),
     maxDepth,
     maxValues,
@@ -211,13 +234,20 @@ export function walkProtobufWire(
   }
 
   if (bytes.byteLength === 0) {
-    return { status: 'partial', candidates: state.candidates, topStrings: state.topStrings, hitCap: false }
+    return {
+      status: 'partial',
+      candidates: state.candidates,
+      eaCandidates: state.eaCandidates,
+      topStrings: state.topStrings,
+      hitCap: false
+    }
   }
 
   const ok = walkMessage(bytes, 0, bytes.byteLength, 0, state)
   return {
     status: ok && !state.hitCap ? 'ok' : 'partial',
     candidates: state.candidates,
+    eaCandidates: state.eaCandidates,
     topStrings: state.topStrings,
     hitCap: state.hitCap
   }

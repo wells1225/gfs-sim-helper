@@ -385,6 +385,13 @@ function trayItemMatchesKnownAsset(
         return true
       }
     }
+    if (item.eaCandidates) {
+      for (const c of item.eaCandidates) {
+        if (hasEaKey(eaIndex.tables, CC_TYPES.CASP, c)) {
+          return true
+        }
+      }
+    }
     return false
   }
   if (item.kind === 'lot') {
@@ -395,6 +402,13 @@ function trayItemMatchesKnownAsset(
         hasEaKey(eaIndex.tables, CC_TYPES.OBJD, c)
       ) {
         return true
+      }
+    }
+    if (item.eaCandidates) {
+      for (const c of item.eaCandidates) {
+        if (hasEaKey(eaIndex.tables, CC_TYPES.COBJ, c) || hasEaKey(eaIndex.tables, CC_TYPES.OBJD, c)) {
+          return true
+        }
       }
     }
     return false
