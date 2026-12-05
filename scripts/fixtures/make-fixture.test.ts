@@ -676,4 +676,87 @@ describe('fixture generator', () => {
       expect(entries.every((e) => e.name.endsWith('.pyc'))).toBe(true)
     }
   }, 30_000)
+
+  it('supports v0.9.0 fixture features: script entry text/bytes, custom saves with .ver files, raw logs, and binary stray files', async () => {
+    const outDir = join(workDir, 'v090-builder-features')
+    const baseSpec = await loadSpec(join(SPECS_DIR, 'clean.json'))
+    const userFolder = baseSpec.userFolders[0]!
+    const customSpec = {
+      ...baseSpec,
+      name: 'v090-test',
+      userFolders: [
+        {
+          ...userFolder,
+          saves: [
+            { name: 'Slot_00000003.save', verCount: 3, bytes: 128, mtime: '2026-11-24T10:00:00.000Z' },
+            { name: 'Slot_00000004.save', verCount: 0 }
+          ],
+          scripts: [
+            {
+              relPath: 'CustomScript/sample.ts4script',
+              entries: [
+                'custom/dummy.pyc',
+                { name: 'custom/main.py', text: 'print("hello from fixture")\n' },
+                { name: 'custom/bytes.pyc', hex: '420d0d0a0000000050450000' },
+                { name: 'custom/b64.bin', base64: Buffer.from('MZ\x90\x00PE\x00\x00', 'latin1').toString('base64') }
+              ]
+            }
+          ],
+          extraModFiles: [
+            { relPath: 'notes.txt', content: 'plain text' },
+            { relPath: 'stray_tool.exe', hex: '4d5a900050450000' },
+            { relPath: 'stray_lib.dll', base64: Buffer.from([0x4d, 0x5a, 0x00, 0x01]).toString('base64') }
+          ],
+          logs: {
+            rawLogs: [
+              {
+                relPath: 'lastException_raw.txt',
+                content: '<report><desyncdata>raw clue 85262c58</desyncdata></report>',
+                mtime: '2026-11-24T11:30:00.000Z'
+              }
+            ]
+          }
+        }
+      ]
+    }
+
+    await generateFixture(customSpec, outDir)
+    const userDir = join(outDir, userFolder.relPath)
+
+    // Custom saves & .ver0..ver2
+    const saveEntries = (await readdir(join(userDir, 'saves'))).sort()
+    expect(saveEntries).toEqual([
+      'Slot_00000003.save',
+      'Slot_00000003.save.ver0',
+      'Slot_00000003.save.ver1',
+      'Slot_00000003.save.ver2',
+      'Slot_00000004.save'
+    ])
+    expect((await readFile(join(userDir, 'saves/Slot_00000003.save'))).length).toBe(128)
+    expect((await stat(join(userDir, 'saves/Slot_00000003.save'))).mtime.toISOString()).toBe('2026-11-24T10:00:00.000Z')
+
+    // Script zip entries with explicit text / hex / base64 payloads
+    const scriptBuf = await readFile(join(userDir, 'Mods/CustomScript/sample.ts4script'))
+    const entries = readZipEntries(scriptBuf)
+    expect(entries.map((e) => e.name)).toEqual([
+      'custom/dummy.pyc',
+      'custom/main.py',
+      'custom/bytes.pyc',
+      'custom/b64.bin'
+    ])
+    expect(scriptBuf.includes(Buffer.from('print("hello from fixture")\n', 'utf8'))).toBe(true)
+    expect(scriptBuf.includes(Buffer.from('420d0d0a0000000050450000', 'hex'))).toBe(true)
+    expect(scriptBuf.includes(Buffer.from('MZ\x90\x00PE\x00\x00', 'latin1'))).toBe(true)
+
+    // Stray non-mod files (text + binary)
+    expect(await readFile(join(userDir, 'Mods/notes.txt'), 'utf8')).toBe('plain text')
+    expect(await readFile(join(userDir, 'Mods/stray_tool.exe'))).toEqual(Buffer.from('4d5a900050450000', 'hex'))
+    expect(await readFile(join(userDir, 'Mods/stray_lib.dll'))).toEqual(Buffer.from([0x4d, 0x5a, 0x00, 0x01]))
+
+    // Raw log text file
+    expect(await readFile(join(userDir, 'lastException_raw.txt'), 'utf8')).toBe(
+      '<report><desyncdata>raw clue 85262c58</desyncdata></report>'
+    )
+    expect((await stat(join(userDir, 'lastException_raw.txt'))).mtime.toISOString()).toBe('2026-11-24T11:30:00.000Z')
+  })
 })

@@ -63,9 +63,11 @@ import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, Maker
 import { makerHandlers } from './maker/handlers.ts'
 import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
+import { playSetsHandlers } from './playsets/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
 import { modFolderRoot } from './requests/mod-folder.ts'
 import { saveCopiesHandlers } from './savecopies/handlers.ts'
+import { saveSafetyHandlers } from './savesafety/handlers.ts'
 import type { GameRunState as LocateGameRunState } from './locate/process.ts'
 import { scanHandlers } from './scan/handlers.ts'
 import { sha256File } from './fs-read.ts'
@@ -159,7 +161,9 @@ describe('contract', () => {
       studio3dAddonHandlers(ctx),
       studio3dCreatorHandlers(ctx),
       themePackHandlers(ctx),
-      ccInspectorHandlers(ctx)
+      ccInspectorHandlers(ctx),
+      saveSafetyHandlers(ctx),
+      playSetsHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -588,7 +592,15 @@ describe('auto-update contract (PR 13)', () => {
         'themepack:cancel',
         'themepack:install',
         'themepack:delete',
-        'themepack:build'
+        'themepack:build',
+        'savesafety:set-before-play',
+        'playsets:save',
+        'playsets:rename',
+        'playsets:delete',
+        'playsets:switch',
+        'playsets:restore-all',
+        'playsets:mods-off',
+        'playsets:mods-on'
       ])
     })
 

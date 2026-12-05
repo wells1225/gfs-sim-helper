@@ -304,10 +304,13 @@ export interface KeyStoreDeps {
 }
 
 export interface ScanDeps {
-  // the real functions of PRs 4, 5 and 6, or fakes
+  // the real functions of PRs 4, 5 and 6 (plus v0.9.0 safety passes), or fakes
   buildInventory: typeof import('./inventory/index.ts').buildInventory
   readLogs: typeof import('./logs/index.ts').readLogs
   readFolderFacts: typeof import('./rules/index.ts').readFolderFacts
+  findCulprits: typeof import('./culprit/index.ts').findCulprits
+  checkScripts: typeof import('./scriptsafety/index.ts').checkScripts
+  readSaveSafety: typeof import('./savesafety/index.ts').readSaveSafety
   runRules: typeof import('./rules/index.ts').runRules
   clock: Clock
   newId(): string

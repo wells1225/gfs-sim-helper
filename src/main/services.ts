@@ -12,6 +12,7 @@ import type {
 } from '../shared/model.ts'
 import { clearKey, generateVisionWithKey, generateWithKey, keyStatus, sendWithKey, setKey } from './assist/key-store.ts'
 import { attachCcInspector } from './ccinspector/service.ts'
+import { findCulprits } from './culprit/index.ts'
 import { applyFix, clearCaches, disabledGroups, putBack, setAside } from './fixes/index.ts'
 import { buildInventory } from './inventory/index.ts'
 import type { Host } from './locate/host.ts'
@@ -41,6 +42,8 @@ import type {
 import { makeRedactor } from './redact.ts'
 import { modFolderRoot } from './requests/mod-folder.ts'
 import { readFolderFacts, runRules } from './rules/index.ts'
+import { readSaveSafety } from './savesafety/index.ts'
+import { checkScripts } from './scriptsafety/index.ts'
 import { runGate } from './safety/gate.ts'
 import { createShare } from './share/index.ts'
 import { safeWebLink } from './share/links.ts'
@@ -375,6 +378,9 @@ export function createContext(input: CreateContextInput): AppContext {
     buildInventory,
     readLogs,
     readFolderFacts,
+    findCulprits,
+    checkScripts,
+    readSaveSafety,
     runRules,
     clock,
     newId,

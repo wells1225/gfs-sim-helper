@@ -23,11 +23,15 @@ import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
+import { CulpritSlot } from '../culprit/index.tsx'
 import { FiftyEntry } from '../fiftyfifty/FiftyEntry.tsx'
 import { MAKER_READY } from '../maker/feature.ts'
 import { matchFindingToMakerProject } from '../maker/words.ts'
 import { ModStatusCard } from '../modstatus/ModStatusCard.tsx'
 import { useNav } from '../nav.tsx'
+import { PlaySetsHomeCard } from '../playsets/index.tsx'
+import { EaErrorLookup } from '../savesafety/index.tsx'
+import { ScriptSafetySlot } from '../scriptsafety/index.tsx'
 import { useSession } from '../session.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
 import { CoverageNotice } from './CoverageNotice.tsx'
@@ -45,10 +49,11 @@ const SEVERITY_ORDER: readonly {
   { severity: 'info', heading: 'Good to know', icon: Info, iconColor: 'text-severity-info' }
 ]
 
-const SCAN_STAGES: readonly { id: 'counting' | 'mods' | 'logs' | 'rules'; label: string }[] = [
+const SCAN_STAGES: readonly { id: 'counting' | 'mods' | 'logs' | 'safety-checks' | 'rules'; label: string }[] = [
   { id: 'counting', label: 'Counting files in your mods folder' },
   { id: 'mods', label: 'Checking your mods' },
   { id: 'logs', label: 'Reading crash logs' },
+  { id: 'safety-checks', label: 'Running safety checks' },
   { id: 'rules', label: 'Putting your check-up together' }
 ]
 
@@ -56,7 +61,8 @@ function stageIndex(stage: Progress['stage'] | null): number {
   if (!stage || stage === 'counting') return 0
   if (stage === 'mods') return 1
   if (stage === 'logs') return 2
-  return 3
+  if (stage === 'safety-checks') return 3
+  return 4
 }
 
 function progressLabel(progress: Progress | null): string {
@@ -72,6 +78,9 @@ function progressLabel(progress: Progress | null): string {
   if (progress.stage === 'logs') {
     return 'Reading crash and last exception logs…'
   }
+  if (progress.stage === 'safety-checks') {
+    return 'Running safety checks…'
+  }
   return 'Putting your check-up together…'
 }
 
@@ -83,7 +92,7 @@ function progressValue(progress: Progress | null): number | null {
     }
     return null
   }
-  if (progress.stage === 'logs') return null
+  if (progress.stage === 'logs' || progress.stage === 'safety-checks') return null
   return 95
 }
 
@@ -420,6 +429,14 @@ export function CheckUp() {
       </Alert>
 
       <CoverageNotice inventory={scan.inventory} />
+
+      <PlaySetsHomeCard />
+
+      <CulpritSlot scan={scan} />
+
+      <ScriptSafetySlot scan={scan} />
+
+      <EaErrorLookup scan={scan} />
 
       <ExceptionVerdictCard verdict={scan.exceptionVerdict} />
 

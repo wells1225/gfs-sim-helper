@@ -8,6 +8,13 @@ import type {
   CcTrayResult
 } from './ccinspector.ts'
 import type {
+  PlaySetOutcome,
+  PlaySetPlan,
+  PlaySetsAnswer,
+  PlaySetsState,
+  SaveSafetySettings
+} from './corebundle.ts'
+import type {
   AssistAnswer,
   AssistPreview,
   AssistStatus,
@@ -143,7 +150,7 @@ export interface IpcInvoke {
   // PR 16 owns this block
   'patchguard:watch': { req: void; res: GameVersionWatch }
   'patchguard:seen': { req: void; res: GameVersionWatch } // she said "I've dealt with it": lastSeen := current
-  'patchguard:play': { req: { ignoreUpdate: boolean }; res: PlayAnswer }
+  'patchguard:play': { req: { ignoreUpdate: boolean; ignoreRisk?: boolean }; res: PlayAnswer }
   'patchguard:waiting': { req: void; res: WaitingOnMod[] }
   'patchguard:clear-holding': { req: { entryId: string }; res: ClearHoldingResult } // "Clear the old copy", back-in-mods only
   // PR 17 owns this block
@@ -199,6 +206,18 @@ export interface IpcInvoke {
   'ccinspector:items': { req: { snapshotId: string; page: number; pageSize: number; filter?: CcItemFilter }; res: CcItemsPage }
   'ccinspector:tray': { req: { snapshotId: string; trayId?: string }; res: CcTrayResult }
   'ccinspector:thumbnail': { req: { snapshotId: string } & CcThumbOf; res: CcThumbResult }
+  // v0.9.0 Core Bundle (docs/plan/v0.9.0-core-bundle.md). Every channel answers not-ready while its pillar flag is false.
+  'savesafety:settings': { req: void; res: SaveSafetySettings }
+  'savesafety:set-before-play': { req: { on: boolean }; res: SaveSafetySettings }
+  'playsets:state': { req: void; res: PlaySetsState }
+  'playsets:preview': { req: { scanId: string; setId: string }; res: PlaySetsAnswer<PlaySetPlan> }
+  'playsets:save': { req: { scanId: string; name: string; replaceId?: string }; res: PlaySetsAnswer<PlaySetsState> }
+  'playsets:rename': { req: { setId: string; name: string }; res: PlaySetsAnswer<PlaySetsState> }
+  'playsets:delete': { req: { setId: string }; res: PlaySetsAnswer<PlaySetsState> }
+  'playsets:switch': { req: { scanId: string; setId: string }; res: PlaySetOutcome }
+  'playsets:restore-all': { req: { scanId: string }; res: PlaySetOutcome }
+  'playsets:mods-off': { req: { scanId: string }; res: PlaySetOutcome }
+  'playsets:mods-on': { req: { scanId: string }; res: PlaySetOutcome }
 }
 
 export interface IpcEvents {
@@ -305,7 +324,18 @@ export const INVOKE_CHANNELS = [
   'ccinspector:cancel',
   'ccinspector:items',
   'ccinspector:tray',
-  'ccinspector:thumbnail'
+  'ccinspector:thumbnail',
+  'savesafety:settings',
+  'savesafety:set-before-play',
+  'playsets:state',
+  'playsets:preview',
+  'playsets:save',
+  'playsets:rename',
+  'playsets:delete',
+  'playsets:switch',
+  'playsets:restore-all',
+  'playsets:mods-off',
+  'playsets:mods-on'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { BeforePlayCopy, RiskyScript } from '../../shared/corebundle.ts'
 import type { SimsHelperApi } from '../../shared/ipc.ts'
 import type { GameVersionWatch, PlayAnswer, SaveCopyMade } from '../../shared/model.ts'
 
@@ -6,6 +7,7 @@ export const PLAY_CHECK_DELAY_MS = 60_000
 
 export type PlayNotice =
   | { kind: 'refused'; why: Extract<PlayAnswer, { kind: 'refused' }>['why'] }
+  | { kind: 'save-copy-not-made'; why: Extract<BeforePlayCopy, { kind: 'not-made' }>['why'] }
   | { kind: 'did-not-open' }
 
 export type AutoSaveCopyState =
@@ -20,6 +22,7 @@ export interface PatchGuardSnapshot {
   dismissed: boolean
   starting: boolean
   playNotice: PlayNotice | null
+  riskyStop: RiskyScript[] | null
   bannerMounted: boolean
   autoSaveCopyVersion: string | null
   autoSaveCopy: AutoSaveCopyState
@@ -31,6 +34,7 @@ const INITIAL_SNAPSHOT: PatchGuardSnapshot = {
   dismissed: false,
   starting: false,
   playNotice: null,
+  riskyStop: null,
   bannerMounted: false,
   autoSaveCopyVersion: null,
   autoSaveCopy: { status: 'idle' }
@@ -122,6 +126,10 @@ export class PatchGuardStore {
     this.update({ playNotice: null })
   }
 
+  clearRiskyStop(): void {
+    this.update({ riskyStop: null })
+  }
+
   async markSeen(): Promise<GameVersionWatch | null> {
     try {
       const watch = await this.api.invoke('patchguard:seen')
@@ -154,24 +162,35 @@ export class PatchGuardStore {
     }
   }
 
-  async play(ignoreUpdate: boolean): Promise<PlayAnswer> {
+  async play(ignoreUpdate: boolean, ignoreRisk?: boolean): Promise<PlayAnswer> {
     if (this.snapshot.starting) {
       return { kind: 'refused', why: 'error' }
     }
     this.clearTimer()
-    this.update({ starting: true, playNotice: null })
+    this.update({ starting: true, playNotice: null, riskyStop: null })
     try {
-      const answer = await this.api.invoke('patchguard:play', { ignoreUpdate })
+      const answer = await this.api.invoke(
+        'patchguard:play',
+        ignoreRisk ? { ignoreUpdate, ignoreRisk: true } : { ignoreUpdate }
+      )
       if (answer.kind === 'stopped') {
-        this.watchPromise = Promise.resolve(answer.watch)
-        this.update({ starting: false, watch: answer.watch, watchLoaded: true, dismissed: false })
+        if (answer.why === 'game-updated') {
+          this.watchPromise = Promise.resolve(answer.watch)
+          this.update({ starting: false, watch: answer.watch, watchLoaded: true, dismissed: false, riskyStop: null })
+          return answer
+        }
+        this.update({ starting: false, riskyStop: answer.risky })
         return answer
       }
       if (answer.kind === 'refused') {
-        this.update({ starting: false, playNotice: { kind: 'refused', why: answer.why } })
+        this.update({ starting: false, riskyStop: null, playNotice: { kind: 'refused', why: answer.why } })
         return answer
       }
-      this.update({ starting: false })
+      const saveCopyNotice: PlayNotice | null =
+        answer.saveCopy && answer.saveCopy.kind === 'not-made'
+          ? { kind: 'save-copy-not-made', why: answer.saveCopy.why }
+          : null
+      this.update({ starting: false, riskyStop: null, playNotice: saveCopyNotice })
       this.checkTimer = setTimeout(() => {
         this.checkTimer = null
         void this.api

@@ -41,11 +41,23 @@ export interface TrayItemSpec {
   simThumbs?: number
 }
 
+export type ScriptEntrySpec =
+  | string
+  | {
+      name: string
+      /** UTF-8 text content (e.g. a .py source entry). */
+      text?: string
+      /** Base64-encoded raw bytes (e.g. .pyc or binary payload). */
+      base64?: string
+      /** Hex-encoded raw bytes (e.g. MZ/PE header bytes). */
+      hex?: string
+    }
+
 export interface ScriptFileSpec {
   /** Relative path inside Mods/, using forward slashes. */
   relPath: string
-  /** Entry paths inside the .ts4script zip (typically .pyc files). */
-  entries: string[]
+  /** Entry paths (for dummy .pyc) or explicit entry specs with text/bytes inside the .ts4script zip. */
+  entries: ScriptEntrySpec[]
   mtime?: string
   /** Optional explicit seed for deterministic dummy .pyc contents. */
   payloadSeed?: number
@@ -61,7 +73,22 @@ export interface ArchiveFileSpec {
 export interface ExtraModFileSpec {
   /** Relative path inside Mods/, using forward slashes. */
   relPath: string
-  content: string
+  /** UTF-8 text content (used when neither base64 nor hex is set). */
+  content?: string
+  /** Base64-encoded raw bytes (e.g. stray .exe or binary file in Mods/). */
+  base64?: string
+  /** Hex-encoded raw bytes. */
+  hex?: string
+  mtime?: string
+}
+
+export interface SaveSlotSpec {
+  /** Save filename inside saves/, e.g. 'Slot_00000002.save'. */
+  name: string
+  /** Number of rolling .ver0 .. .ver<N-1> backup files to emit (0..5, default 0). */
+  verCount?: number
+  /** Optional total byte size for the main .save file (default small fixture payload). */
+  bytes?: number
   mtime?: string
 }
 
@@ -139,12 +166,20 @@ export interface McccExceptionFileSpec {
   mtime?: string
 }
 
+export interface RawLogFileSpec {
+  /** Relative path inside the Sims user folder (e.g. 'lastException_raw.txt' or 'Mods/MCCC/mc_lastexception.html'). */
+  relPath: string
+  content: string
+  mtime?: string
+}
+
 export interface UserFolderLogsSpec {
   lastExceptions?: LastExceptionFileSpec[]
   lastUiExceptions?: LastUiExceptionFileSpec[]
   lastCrashes?: LastCrashFileSpec[]
   betterExceptions?: BetterExceptionsFileSpec[]
   mcccExceptions?: McccExceptionFileSpec[]
+  rawLogs?: RawLogFileSpec[]
 }
 
 export interface UserFolderSpec {
@@ -168,6 +203,8 @@ export interface UserFolderSpec {
   /** Optional override for save/tray/config mtimes (useful for stale secondary folders). */
   folderMtime?: string
   packages?: PackageFileSpec[]
+  /** Optional custom save slots and .ver0..4 files; replaces the default Slot_00000002.save set when provided. */
+  saves?: SaveSlotSpec[]
   /** Optional realistic Tray items (protobuf + JPEG thumbnails); replaces the default placeholder Tray set. */
   trayItems?: TrayItemSpec[]
   scripts?: ScriptFileSpec[]

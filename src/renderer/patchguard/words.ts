@@ -1,3 +1,4 @@
+import type { BeforePlayCopy } from '../../shared/corebundle.ts'
 import type { ClearHoldingResult, GameVersionWatch, PlayAnswer } from '../../shared/model.ts'
 import type { PlayNotice } from './store.ts'
 
@@ -21,7 +22,43 @@ export function playNoticeCopy(notice: PlayNotice): PatchGuardNoticeCopy {
       tone: 'info'
     }
   }
+  if (notice.kind === 'save-copy-not-made') {
+    return beforePlaySaveCopyNotice(notice.why)
+  }
   return playRefusalCopy(notice.why)
+}
+
+export function beforePlaySaveCopyNotice(
+  why: Extract<BeforePlayCopy, { kind: 'not-made' }>['why']
+): PatchGuardNoticeCopy {
+  switch (why) {
+    case 'disk-full':
+      return {
+        title: 'The game is starting, but a save copy could not be made',
+        detail: 'Not enough free disk space for a before-play copy. Your existing saves were not changed.',
+        tone: 'warn'
+      }
+    case 'too-big':
+      return {
+        title: 'The game is starting without an automatic save copy',
+        detail: 'Your saves and households are larger than the automatic limit. You can still make a copy on Save copies.',
+        tone: 'info'
+      }
+    case 'game-running':
+    case 'game-state-unknown':
+      return {
+        title: 'The game is starting without a fresh save copy',
+        detail: 'We could not confirm the game was closed before copying, so your saves were left untouched.',
+        tone: 'info'
+      }
+    case 'no-folder':
+    case 'error':
+      return {
+        title: 'The game is starting, but a save copy could not be made',
+        detail: 'Nothing of yours was changed. You can make a copy by hand on Save copies.',
+        tone: 'info'
+      }
+  }
 }
 
 export function playRefusalCopy(why: Extract<PlayAnswer, { kind: 'refused' }>['why']): PatchGuardNoticeCopy {

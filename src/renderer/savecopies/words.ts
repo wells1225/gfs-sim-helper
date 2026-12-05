@@ -9,7 +9,8 @@ export interface Words {
 export const REASON_LABEL: Record<SaveCopyReason, string> = {
   'by-hand': 'Made by you',
   'game-updated': 'Game updated',
-  'before-change': 'Before a mod change'
+  'before-change': 'Before a mod change',
+  'before-play': 'Before playing'
 }
 
 export const BROKEN_COPY = "This copy didn't check out, so it can't be put back."

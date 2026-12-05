@@ -57,6 +57,7 @@ export function safeMakerFolderName(title: string, projectId: string, version: n
 
 const ACTIONS: Readonly<Record<ActionKind, true>> = {
   'turn-mods-on': true,
+  'turn-mods-off': true,
   'clear-caches': true,
   'move-script-up': true,
   'move-package-up': true,
@@ -108,6 +109,12 @@ function isWholeOrigin(value: unknown): boolean {
         origin['runId'].length > 0 &&
         typeof origin['issue'] === 'string' &&
         Object.hasOwn(AUTO_FIX_ISSUES, origin['issue'])
+      )
+    case 'play-set':
+      return (
+        (origin['setId'] === null || (typeof origin['setId'] === 'string' && origin['setId'].length > 0)) &&
+        typeof origin['switchId'] === 'string' &&
+        origin['switchId'].length > 0
       )
     default:
       return false

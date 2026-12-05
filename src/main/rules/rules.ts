@@ -4,6 +4,9 @@ import type { FindingWords } from '../../shared/copy/findings.ts'
 import type { Certainty, Finding, LogKind, ModFile, ModGroup, RelPath, RuleId, Scan, Severity } from '../../shared/model.ts'
 import { isLibraryScriptFile, KNOWN_MODS, type KnownModSignature, matchKnownMod, matchKnownUiMods } from '../modstatus/catalog.ts'
 import { buildEntryIndex, type EntryOwner, matchHint } from './hints.ts'
+import { culpritPackage } from './v09/culprit.ts'
+import { cloudOnlyFiles, eaLaunchError } from './v09/savesafety.ts'
+import { riskyScript, strayProgram } from './v09/scriptsafety.ts'
 
 export type ScanInput = Omit<Scan, 'findings'>
 export type Rule = (scan: ScanInput) => Finding[]
@@ -26,7 +29,12 @@ const RULE_KIND: Record<RuleId, { severity: Severity; certainty: Certainty }> = 
   'duplicate-files': { severity: 'warn', certainty: 'file-problem' },
   'script-older-than-update': { severity: 'info', certainty: 'worth-testing' },
   'stale-thumbnail-cache': { severity: 'info', certainty: 'worth-testing' }, // a date compare, not a recorded mod change
-  'crash-without-cause': { severity: 'warn', certainty: 'worth-testing' }
+  'crash-without-cause': { severity: 'warn', certainty: 'worth-testing' },
+  'ea-launch-error': { severity: 'info', certainty: 'likely' },
+  'risky-script': { severity: 'stop', certainty: 'likely' },
+  'culprit-package': { severity: 'warn', certainty: 'likely' },
+  'stray-program': { severity: 'warn', certainty: 'file-problem' },
+  'cloud-only-files': { severity: 'warn', certainty: 'likely' }
 }
 
 export const DEFAULT_PACKAGE_DEPTH = 5 // what the game writes into a fresh Resource.cfg
@@ -579,6 +587,11 @@ export const missingDependency: Rule = (scan) => {
 
 /** In the order findings of the same severity are shown. */
 export const RULES: readonly (readonly [RuleId, Rule])[] = [
+  ['ea-launch-error', eaLaunchError],
+  ['risky-script', riskyScript],
+  ['culprit-package', culpritPackage],
+  ['stray-program', strayProgram],
+  ['cloud-only-files', cloudOnlyFiles],
   ['mods-off', modsOff],
   ['broken-resource-cfg', brokenResourceCfg],
   ['folder-in-onedrive', folderInOneDrive],

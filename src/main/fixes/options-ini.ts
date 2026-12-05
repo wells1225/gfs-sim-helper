@@ -1,3 +1,11 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { FixRefusal, JournalOrigin, Sha256 } from '../../shared/model.ts'
+import type { ActionPlan, PlannedStep } from '../ports.ts'
+
+export type OptionsEditTarget = 'on' | 'off'
+
 interface ParsedLine {
   text: string
   eol: string
@@ -32,19 +40,37 @@ function detectEol(source: string): string {
   return '\r\n'
 }
 
-const TARGET_VALUES: Record<string, string> = {
+const TARGET_VALUES_ON: Record<string, string> = {
   modsdisabled: '0',
   scriptmodsenabled: '1'
 }
 
+const TARGET_VALUES_OFF: Record<string, string> = {
+  modsdisabled: '1',
+  scriptmodsenabled: '0'
+}
+
 const KEY_ORDER = ['modsdisabled', 'scriptmodsenabled'] as const
 
+const UTF16LE_BOM = Buffer.from([0xff, 0xfe])
+
+function utf16leBomBytes(text: string): Uint8Array {
+  return new Uint8Array(Buffer.concat([UTF16LE_BOM, Buffer.from(text, 'utf16le')]))
+}
+
+function sha256Text(text: string): Sha256 {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
 /**
- * Sets `modsdisabled=0` and `scriptmodsenabled=1` inside `[options]`.
+ * Sets `modsdisabled` and `scriptmodsenabled` inside `[options]`:
+ * - target `'on'` (default): `modsdisabled=0`, `scriptmodsenabled=1`
+ * - target `'off'`: `modsdisabled=1`, `scriptmodsenabled=0`
  * Every other byte, unknown key, section, comment, and line ending stays unchanged.
  * Missing keys are added to `[options]` (or a new `[options]` section if absent).
  */
-export function editOptionsIni(source: string): string {
+export function editOptionsIni(source: string, target: OptionsEditTarget = 'on'): string {
+  const desiredValues = target === 'off' ? TARGET_VALUES_OFF : TARGET_VALUES_ON
   const eol = detectEol(source)
   const lines = splitLinesPreservingEol(source)
 
@@ -82,7 +108,7 @@ export function editOptionsIni(source: string): string {
 
     const [, indent, rawKey, eq] = kvMatch
     const keyLower = rawKey!.toLowerCase()
-    const desired = TARGET_VALUES[keyLower]
+    const desired = desiredValues[keyLower]
     if (desired === undefined) continue
 
     seenKeys.add(keyLower)
@@ -100,7 +126,7 @@ export function editOptionsIni(source: string): string {
         lines[insertAfter] = { text: anchor.text, eol }
       }
       const additions: ParsedLine[] = missing.map((key, idx) => ({
-        text: `${key}=${TARGET_VALUES[key]!}`,
+        text: `${key}=${desiredValues[key]!}`,
         eol: hadFinalEol || idx < missing.length - 1 ? eol : ''
       }))
       lines.splice(insertAfter + 1, 0, ...additions)
@@ -110,10 +136,99 @@ export function editOptionsIni(source: string): string {
       }
       lines.push({ text: '[options]', eol })
       for (const key of missing) {
-        lines.push({ text: `${key}=${TARGET_VALUES[key]!}`, eol })
+        lines.push({ text: `${key}=${desiredValues[key]!}`, eol })
       }
     }
   }
 
   return lines.map((l) => l.text + l.eol).join('')
+}
+
+export interface OptionsSnapshot {
+  optionsText: string
+  optionsEncoding?: 'utf8' | 'utf16le-bom'
+  optionsBeforeSha256?: Sha256
+}
+
+/**
+ * Reads Options.ini from a Sims folder and verifies an exact UTF-8 or UTF-16LE (BOM) round trip.
+ * Returns null if the file is missing, unreadable, or holds bytes that would not survive a round trip.
+ */
+export async function readOptionsSnapshot(folderPath: string): Promise<OptionsSnapshot | null> {
+  let bytes: Buffer
+  try {
+    bytes = await readFile(join(folderPath, 'Options.ini'))
+  } catch {
+    return null
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const decoded = bytes.subarray(2).toString('utf16le')
+    if (!Buffer.from(utf16leBomBytes(decoded)).equals(bytes)) {
+      return null
+    }
+    return {
+      optionsText: decoded,
+      optionsEncoding: 'utf16le-bom',
+      optionsBeforeSha256: createHash('sha256').update(bytes).digest('hex')
+    }
+  }
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(bytes)) {
+    return null
+  }
+  return { optionsText: text }
+}
+
+export interface PlanOptionsEditAt {
+  folderPath: string
+  entryId: string
+  origin?: JournalOrigin
+  optionsText?: string
+  optionsEncoding?: 'utf8' | 'utf16le-bom'
+  optionsBeforeSha256?: Sha256
+}
+
+/**
+ * Plans an Options.ini edit for turning mods `'on'` or `'off'`.
+ * Lifted from the `turn-mods-on` case of `planFix`; `'on'` behavior is byte-identical.
+ */
+export function planOptionsEdit(
+  at: PlanOptionsEditAt,
+  target: OptionsEditTarget = 'on'
+): { status: 'planned'; plan: ActionPlan } | { status: 'refused'; refusal: FixRefusal } {
+  // The edit is built only from the text read from disk: without it there is nothing safe to write.
+  if (at.optionsText === undefined) {
+    return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
+  }
+  const newText = editOptionsIni(at.optionsText, target)
+  if (newText === at.optionsText) {
+    return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
+  }
+  const path = join(at.folderPath, 'Options.ini')
+  let step: PlannedStep
+  if (at.optionsEncoding === 'utf16le-bom') {
+    // The hash is of the raw bytes read; the new bytes keep the byte order mark and UTF-16LE.
+    if (at.optionsBeforeSha256 === undefined) {
+      return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
+    }
+    step = { kind: 'edit', path, newText, newBytes: utf16leBomBytes(newText), beforeSha256: at.optionsBeforeSha256 }
+  } else {
+    // The UTF-8 round trip in applyFix/readOptionsSnapshot makes these the very bytes it read.
+    step = { kind: 'edit', path, newText, beforeSha256: sha256Text(at.optionsText) }
+  }
+
+  return {
+    status: 'planned',
+    plan: {
+      entryId: at.entryId,
+      action: target === 'off' ? 'turn-mods-off' : 'turn-mods-on',
+      summary: target === 'off' ? 'Switched mods off' : 'Turned mods and script mods back on',
+      origin: at.origin ?? { by: 'fix' },
+      folderPath: at.folderPath,
+      groupId: null,
+      groupLabel: null,
+      hasScript: false,
+      steps: [step]
+    }
+  }
 }

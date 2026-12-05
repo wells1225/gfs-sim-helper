@@ -49,6 +49,18 @@ function makeFakeDeps(overrides: Partial<ScanDeps> = {}): {
       nowMs += 20
       return base.facts
     },
+    async findCulprits(input) {
+      callOrder.push(`findCulprits:${input.folderPath}`)
+      return { status: 'off', why: 'not-ready' }
+    },
+    async checkScripts(input) {
+      callOrder.push(`checkScripts:${input.folderPath}`)
+      return { status: 'off', why: 'not-ready' }
+    },
+    async readSaveSafety(input) {
+      callOrder.push(`readSaveSafety:${input.folder.path}`)
+      return { status: 'off', why: 'not-ready' }
+    },
     runRules(scan) {
       callOrder.push(`runRules:${scan.id}`)
       nowMs += 10
@@ -90,6 +102,9 @@ describe('runScan', () => {
       `buildInventory:${join(input.folder.path, 'Mods')}`,
       `readLogs:${input.folder.path}`,
       `readFolderFacts:${input.folder.path}`,
+      `findCulprits:${input.folder.path}`,
+      `checkScripts:${input.folder.path}`,
+      `readSaveSafety:${input.folder.path}`,
       'runRules:20261124-120000-abcd'
     ])
 
@@ -97,10 +112,16 @@ describe('runScan', () => {
     expect(stages).toContain('counting')
     expect(stages).toContain('mods')
     expect(stages).toContain('logs')
+    expect(stages).toContain('safety-checks')
     expect(stages).toContain('rules')
     expect(stages.indexOf('counting')).toBeLessThan(stages.indexOf('mods'))
     expect(stages.indexOf('mods')).toBeLessThan(stages.indexOf('logs'))
-    expect(stages.indexOf('logs')).toBeLessThan(stages.indexOf('rules'))
+    expect(stages.indexOf('logs')).toBeLessThan(stages.indexOf('safety-checks'))
+    expect(stages.indexOf('safety-checks')).toBeLessThan(stages.indexOf('rules'))
+
+    expect(result.scan.culprit).toEqual({ status: 'off', why: 'not-ready' })
+    expect(result.scan.scriptSafety).toEqual({ status: 'off', why: 'not-ready' })
+    expect(result.scan.saveSafety).toEqual({ status: 'off', why: 'not-ready' })
 
     expect(result.scan.id).toBe('20261124-120000-abcd')
     expect(result.scan.tookMs).toBe(220)
@@ -141,6 +162,37 @@ describe('runScan', () => {
     const result = await runScan(deps, makeSampleInput(), (p) => progress.push(p))
 
     expect(result.status).toBe('done')
-    expect(progress.map((p) => p.stage)).toEqual(['counting', 'mods', 'logs', 'rules', 'rules'])
+    expect(progress.map((p) => p.stage)).toEqual([
+      'counting',
+      'mods',
+      'logs',
+      'safety-checks',
+      'safety-checks',
+      'safety-checks',
+      'safety-checks',
+      'rules',
+      'rules'
+    ])
+  })
+
+  it('wraps throws from findCulprits, checkScripts, and readSaveSafety as off/error so the scan still finishes', async () => {
+    const { deps } = makeFakeDeps({
+      async findCulprits() {
+        throw new Error('culprit exploded')
+      },
+      async checkScripts() {
+        throw new Error('scripts exploded')
+      },
+      async readSaveSafety() {
+        throw new Error('savesafety exploded')
+      }
+    })
+
+    const result = await runScan(deps, makeSampleInput())
+    expect(result.status).toBe('done')
+    if (result.status !== 'done') return
+    expect(result.scan.culprit).toEqual({ status: 'off', why: 'error' })
+    expect(result.scan.scriptSafety).toEqual({ status: 'off', why: 'error' })
+    expect(result.scan.saveSafety).toEqual({ status: 'off', why: 'error' })
   })
 })

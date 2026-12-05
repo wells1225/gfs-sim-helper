@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { Button } from '../components/ui/button.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { useNav } from '../nav.tsx'
+import { ScriptRiskStop } from '../scriptsafety/index.tsx'
 import { PlayNoticeAlert } from './PatchGuardBanner.tsx'
 import { usePatchGuardStore } from './store.ts'
 
@@ -19,8 +20,8 @@ export function PlayButton() {
 
   if (!store) return null
 
-  const onPlay = async () => {
-    const answer = await store.play(false)
+  const onPlay = async (ignoreRisk = false) => {
+    const answer = await store.play(false, ignoreRisk ? true : undefined)
     if (answer.kind === 'stopped' && answer.why === 'game-updated') {
       go({ screen: 'patch-day' })
     }
@@ -36,6 +37,13 @@ export function PlayButton() {
         )}
         {state.starting ? 'Starting…' : 'Play'}
       </Button>
+      {state.riskyStop !== null && (
+        <ScriptRiskStop
+          risky={state.riskyStop}
+          onPlayAnyway={() => void onPlay(true)}
+          onDismiss={() => store.clearRiskyStop()}
+        />
+      )}
       {!state.bannerMounted && state.playNotice && (
         <PlayNoticeAlert notice={state.playNotice} onDismiss={() => store.clearPlayNotice()} />
       )}

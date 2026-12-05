@@ -1,3 +1,12 @@
+import type {
+  BeforePlayCopy,
+  CulpritReport,
+  RiskyScript,
+  SaveSafetyFacts,
+  ScriptSafetyReport
+} from './corebundle.ts'
+export { CULPRIT_READY, PLAY_SETS_READY, SAVE_SAFETY_READY, SCRIPT_SAFETY_READY } from './corebundle.ts'
+
 // ── PR 3, unchanged
 export type PackCode = `${'EP' | 'GP' | 'SP' | 'FP'}${string}`
 
@@ -159,6 +168,11 @@ export type RuleId =
   | 'script-older-than-update'
   | 'stale-thumbnail-cache'
   | 'crash-without-cause'
+  | 'culprit-package'
+  | 'risky-script'
+  | 'stray-program'
+  | 'cloud-only-files'
+  | 'ea-launch-error'
 
 export type Severity = 'stop' | 'warn' | 'info'
 export type Certainty = 'file-problem' | 'likely' | 'worth-testing' // badge: "File problem found", "Likely cause", "Worth testing"
@@ -245,6 +259,9 @@ export interface Scan {
   findings: Finding[]
   changes?: ScanChanges | null
   exceptionVerdict?: ExceptionVerdict | null
+  culprit?: CulpritReport
+  scriptSafety?: ScriptSafetyReport
+  saveSafety?: SaveSafetyFacts
 }
 
 export type ScanResult =
@@ -257,6 +274,7 @@ export interface Progress {
     | 'counting'
     | 'mods'
     | 'logs'
+    | 'safety-checks'
     | 'rules'
     | 'copying'
     | 'checking'
@@ -351,13 +369,19 @@ export type JournalStep =
  * Enabling a group is the undo of its disable entry. The two share kinds are a save swap (PR 14). install-mod puts
  * a mod Tyler made into Mods (PR 17).
  */
-export type ActionKind = Exclude<FixId, 'enable-group'> | 'share-receive' | 'share-restore' | 'install-mod'
+export type ActionKind =
+  | Exclude<FixId, 'enable-group'>
+  | 'turn-mods-off'
+  | 'share-receive'
+  | 'share-restore'
+  | 'install-mod'
 
 export type JournalOrigin =
   | { by: 'fix' }
   | { by: 'auto-fix'; runId: string; issue: AutoFixIssue }
   | { by: 'fifty-fifty'; sessionId: string; round: number }
   | { by: 'share'; shareId: string; seq: number | null } // seq null: an old copy put back
+  | { by: 'play-set'; setId: string | null; switchId: string } // setId null = "Play without mods" or "Restore all"
 
 export interface JournalEntry {
   id: string
@@ -596,7 +620,7 @@ export type FindAnswer =
   | { status: 'no-answer'; why: Extract<AssistAnswer, { status: 'no-answer' }>['why'] }
 
 // ── Save copies (PR 15, briefs/pr-15.md)
-export type SaveCopyReason = 'by-hand' | 'game-updated' | 'before-change'
+export type SaveCopyReason = 'by-hand' | 'game-updated' | 'before-change' | 'before-play'
 
 export interface SaveCopyFile {
   name: string // Slot_<8 hex>.save
@@ -648,8 +672,9 @@ export interface WaitingOnMod {
 export type ClearHoldingResult = { kind: 'done' } | { kind: 'refused'; why: 'not-found' | 'not-back-in-mods' | 'error' }
 
 export type PlayAnswer =
-  | { kind: 'started' }
+  | { kind: 'started'; saveCopy?: BeforePlayCopy }
   | { kind: 'stopped'; why: 'game-updated'; watch: GameVersionWatch }
+  | { kind: 'stopped'; why: 'risky-script'; risky: RiskyScript[] }
   | { kind: 'refused'; why: 'already-running' | 'no-install' | 'error' | 'gpu-job-running' } // gpu-job-running: v0.6.0, a 3D GPU job holds the GPU
 
 // ── Asking Tyler for a mod (PR 17, briefs/pr-17.md)
