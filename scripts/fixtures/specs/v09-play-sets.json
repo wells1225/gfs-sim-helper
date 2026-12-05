@@ -1,0 +1,48 @@
+{
+  "name": "v09-play-sets",
+  "description": "v0.9.0 PR-4 Play Sets: a healthy Sims 4 folder with multiple mod groups (folder and loose packages) and mods enabled in Options.ini, for saving/switching play sets and Play without mods today.",
+  "seed": 9401,
+  "baseTime": "2026-12-05T12:00:00.000Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"]
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "gameVersionMtime": "2026-12-01T18:00:00.000Z",
+      "options": {
+        "modsdisabled": 0,
+        "scriptmodsenabled": 1,
+        "showmodliststartup": 1
+      },
+      "resourceCfgDepth": 5,
+      "thumbCacheMtime": "2026-12-05T12:00:00.000Z",
+      "packages": [
+        {
+          "relPath": "CozyFurniture/cozy_sofa.package",
+          "mtime": "2026-11-20T12:00:00.000Z",
+          "keys": [
+            { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x0001000000009401" }
+          ]
+        },
+        {
+          "relPath": "StoryGameplay/drama_tuning.package",
+          "mtime": "2026-11-22T12:00:00.000Z",
+          "keys": [
+            { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x0001000000009402" }
+          ]
+        },
+        {
+          "relPath": "HairPack/wavy_hair.package",
+          "mtime": "2026-11-25T12:00:00.000Z",
+          "keys": [
+            { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x0001000000009403" }
+          ]
+        }
+      ]
+    }
+  ]
+}
