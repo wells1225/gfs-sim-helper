@@ -1,19 +1,668 @@
-import { PLAY_SETS_READY } from '../../shared/corebundle.ts'
+import { AlertTriangle, Layers, Power, RotateCcw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  CORE_CAPS,
+  PLAY_SETS_READY,
+  type PlaySet,
+  type PlaySetMove,
+  type PlaySetPlan,
+  type PlaySetsState
+} from '../../shared/corebundle.ts'
+import { PLAY_SETS_COPY, playSetRefusalWords, playSetSummaryWords } from '../../shared/copy/playsets.ts'
+import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
+import { Badge } from '../components/ui/badge.tsx'
+import { Button } from '../components/ui/button.tsx'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '../components/ui/dialog.tsx'
+import { Input } from '../components/ui/input.tsx'
+import { useOptionalApi } from '../fixes/optional-api.ts'
+import { useNav } from '../nav.tsx'
+import { useSession } from '../session.tsx'
+import { PlaySetPreviewDialog } from './PreviewDialog.tsx'
 
-/** Pillar 4 route screen stub (PR-4 replaces this). Renders nothing while PLAY_SETS_READY is false. */
-export function PlaySetsScreen(): null {
-  if (!PLAY_SETS_READY) return null
-  return null
+export { PlaySetPreviewDialog } from './PreviewDialog.tsx'
+
+export interface PlaySetsProps {
+  /** Defaults to PLAY_SETS_READY; unit tests switch Play Sets on without flipping the shipped flag. */
+  enabled?: boolean
 }
 
-/** Pillar 4 shell banner stub (e.g. mods-off notice; PR-4 replaces this). */
-export function PlaySetsBanner(): null {
-  if (!PLAY_SETS_READY) return null
-  return null
+interface SharedPlaySetsStore {
+  state: PlaySetsState | null
+  listeners: Set<() => void>
+  inflight: Promise<void> | null
 }
 
-/** Pillar 4 Home card stub (PR-4 replaces this). Renders nothing while PLAY_SETS_READY is false. */
-export function PlaySetsHomeCard(): null {
-  if (!PLAY_SETS_READY) return null
-  return null
+const storesByApi = new WeakMap<object, SharedPlaySetsStore>()
+
+function storeFor(api: object): SharedPlaySetsStore {
+  let store = storesByApi.get(api)
+  if (!store) {
+    store = { state: null, listeners: new Set(), inflight: null }
+    storesByApi.set(api, store)
+  }
+  return store
+}
+
+function publishState(api: object, next: PlaySetsState): void {
+  const store = storeFor(api)
+  store.state = next
+  for (const listener of store.listeners) listener()
+}
+
+function usePlaySetsState(active: boolean) {
+  const api = useOptionalApi()
+  const [state, setLocalState] = useState<PlaySetsState | null>(() => (api ? storeFor(api).state : null))
+
+  const setState = useCallback(
+    (next: PlaySetsState) => {
+      if (api) {
+        publishState(api, next)
+      } else {
+        setLocalState(next)
+      }
+    },
+    [api]
+  )
+
+  const refresh = useCallback(async () => {
+    if (!active || !api) return
+    const store = storeFor(api)
+    const run = api
+      .invoke('playsets:state')
+      .then((next) => {
+        publishState(api, next)
+      })
+      .catch(() => {
+        // Keep previous state if the call fails
+      })
+      .finally(() => {
+        if (store.inflight === run) store.inflight = null
+      })
+    store.inflight = run
+    await run
+  }, [active, api])
+
+  useEffect(() => {
+    if (!active || !api) return
+    const store = storeFor(api)
+    const onChange = () => setLocalState(store.state)
+    store.listeners.add(onChange)
+    setLocalState(store.state)
+    if (store.state === null && store.inflight === null) {
+      void refresh()
+    }
+    return () => {
+      store.listeners.delete(onChange)
+    }
+  }, [active, api, refresh])
+
+  return { api, state, setState, refresh }
+}
+
+/** Pillar 4 shell banner: mods-off notice and interrupted switch notice. Renders nothing while PLAY_SETS_READY is false. */
+export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
+  const active = enabled ?? PLAY_SETS_READY
+  const { api, state, setState } = usePlaySetsState(active)
+  const { scan, setScan } = useSession()
+  const { go } = useNav()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (!active || !api || !state || !state.ready) return null
+  if (!state.modsOff && !state.interrupted) return null
+
+  const handleTurnModsOn = async () => {
+    if (!scan) {
+      go({ screen: 'play-sets' })
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await api.invoke('playsets:mods-on', { scanId: scan.id })
+      if (res.ok) {
+        setState(res.state)
+        setScan(null)
+      } else {
+        setError(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setError('Something went wrong while turning your mods back on.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {state.modsOff && (
+        <Alert variant="warn" role="status" aria-label="Mods switched off">
+          <div className="flex items-start gap-2.5">
+            <Power className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div className="flex flex-1 flex-col gap-1.5">
+              <AlertTitle>{PLAY_SETS_COPY.modsOffBannerTitle}</AlertTitle>
+              <AlertDescription>{PLAY_SETS_COPY.modsOffBannerDetail}</AlertDescription>
+              {error && <p className="text-xs text-destructive">{error}</p>}
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <Button size="sm" disabled={busy} onClick={() => void handleTurnModsOn()}>
+                  {PLAY_SETS_COPY.turnModsBackOnButton}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Alert>
+      )}
+
+      {state.interrupted && (
+        <Alert variant="warn" role="status" aria-label="Interrupted play set switch">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div className="flex flex-1 flex-col gap-1.5">
+              <AlertTitle>{PLAY_SETS_COPY.interruptedTitle}</AlertTitle>
+              <AlertDescription>{PLAY_SETS_COPY.interruptedDetail}</AlertDescription>
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <Button size="sm" variant="outline" onClick={() => go({ screen: 'play-sets' })}>
+                  {PLAY_SETS_COPY.homeCardOpenButton}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Alert>
+      )}
+    </div>
+  )
+}
+
+/** Pillar 4 Home card. Renders nothing while PLAY_SETS_READY is false. */
+export function PlaySetsHomeCard({ enabled }: PlaySetsProps = {}) {
+  const active = enabled ?? PLAY_SETS_READY
+  const { api, state } = usePlaySetsState(active)
+  const { go } = useNav()
+
+  if (!active || !api || !state || !state.ready) return null
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers className="size-4 text-muted-foreground" aria-hidden="true" />
+            <CardTitle className="text-base">{PLAY_SETS_COPY.homeCardTitle}</CardTitle>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => go({ screen: 'play-sets' })}>
+            {PLAY_SETS_COPY.homeCardOpenButton}
+          </Button>
+        </div>
+        <CardDescription>{playSetSummaryWords(state)}</CardDescription>
+      </CardHeader>
+    </Card>
+  )
+}
+
+/** Pillar 4 route screen. Renders nothing while PLAY_SETS_READY is false. */
+export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
+  const active = enabled ?? PLAY_SETS_READY
+  const { api, state, setState, refresh } = usePlaySetsState(active)
+  const { scan, setScan } = useSession()
+  const { go } = useNav()
+
+  const [newName, setNewName] = useState('')
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [failedMoves, setFailedMoves] = useState<PlaySetMove[]>([])
+  const [preview, setPreview] = useState<{ set: PlaySet; plan: PlaySetPlan } | null>(null)
+  const [modsOffConfirmOpen, setModsOffConfirmOpen] = useState(false)
+
+  if (!active) return null
+
+  const requireScan = (): string | null => {
+    if (!scan) {
+      setNotice(playSetRefusalWords({ why: 'stale' }))
+      return null
+    }
+    return scan.id
+  }
+
+  const handleSave = async (replaceId?: string, overrideName?: string) => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    const name = (overrideName ?? newName).trim()
+    if (!name) return
+    setBusy(true)
+    setNotice(null)
+    setFailedMoves([])
+    try {
+      const res = await api.invoke('playsets:save', replaceId ? { scanId, name, replaceId } : { scanId, name })
+      if (res.ok) {
+        setState(res.value)
+        if (!replaceId) setNewName('')
+        setPreview(null)
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setNotice('Something went wrong while saving your play set.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRename = async (setId: string) => {
+    if (!api) return
+    const name = renameText.trim()
+    if (!name) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await api.invoke('playsets:rename', { setId, name })
+      if (res.ok) {
+        setState(res.value)
+        setRenamingId(null)
+        setRenameText('')
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setNotice('Something went wrong while renaming your play set.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDelete = async (setId: string) => {
+    if (!api) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await api.invoke('playsets:delete', { setId })
+      if (res.ok) setState(res.value)
+      else setNotice(playSetRefusalWords(res.refusal))
+    } catch {
+      setNotice('Something went wrong while removing that play set.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handlePreview = async (set: PlaySet) => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    setBusy(true)
+    setNotice(null)
+    setFailedMoves([])
+    try {
+      const res = await api.invoke('playsets:preview', { scanId, setId: set.id })
+      if (res.ok) {
+        setPreview({ set, plan: res.value })
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setNotice('Something went wrong while checking that play set.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSwitch = async (setId: string) => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    setBusy(true)
+    setNotice(null)
+    setFailedMoves([])
+    try {
+      const res = await api.invoke('playsets:switch', { scanId, setId })
+      setPreview(null)
+      if (res.ok) {
+        setState(res.state)
+        setScan(null)
+        const failures = res.moves.filter((m) => !m.ok)
+        if (failures.length > 0) setFailedMoves(failures)
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+        await refresh()
+      }
+    } catch {
+      setNotice('Something went wrong while switching play sets.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRestoreAll = async () => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    setBusy(true)
+    setNotice(null)
+    setFailedMoves([])
+    try {
+      const res = await api.invoke('playsets:restore-all', { scanId })
+      if (res.ok) {
+        setState(res.state)
+        setScan(null)
+        const failures = res.moves.filter((m) => !m.ok)
+        if (failures.length > 0) setFailedMoves(failures)
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+        await refresh()
+      }
+    } catch {
+      setNotice('Something went wrong while restoring your mods.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleModsOff = async () => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    setBusy(true)
+    setNotice(null)
+    setModsOffConfirmOpen(false)
+    try {
+      const res = await api.invoke('playsets:mods-off', { scanId })
+      if (res.ok) {
+        setState(res.state)
+        setScan(null)
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setNotice('Something went wrong while switching mods off.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleModsOn = async () => {
+    if (!api) return
+    const scanId = requireScan()
+    if (!scanId) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await api.invoke('playsets:mods-on', { scanId })
+      if (res.ok) {
+        setState(res.state)
+        setScan(null)
+      } else {
+        setNotice(playSetRefusalWords(res.refusal))
+      }
+    } catch {
+      setNotice('Something went wrong while turning your mods back on.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{PLAY_SETS_COPY.screenTitle}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{PLAY_SETS_COPY.screenSubtitle}</p>
+      </div>
+
+      {!scan && (
+        <Alert variant="info" role="status">
+          <div className="flex items-center justify-between gap-3">
+            <AlertDescription>{playSetRefusalWords({ why: 'stale' })}</AlertDescription>
+            <Button size="sm" variant="outline" onClick={() => go({ screen: 'check-up' })}>
+              Go to Check-up
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {notice && (
+        <Alert variant="warn" role="status">
+          <AlertDescription>{notice}</AlertDescription>
+        </Alert>
+      )}
+
+      {failedMoves.length > 0 && (
+        <Alert variant="warn" role="status">
+          <AlertTitle>Some mods could not be moved</AlertTitle>
+          <AlertDescription>
+            <ul className="mt-1 list-disc pl-4 text-sm">
+              {failedMoves.map((m, idx) => (
+                <li key={`${m.did}-${m.groupId}-${idx}`}>
+                  {m.label}: {m.refusal ? playSetRefusalWords({ why: 'fix', refusal: m.refusal }) : 'Could not move.'}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {state?.interrupted && (
+        <Alert variant="warn" role="status" aria-label="Interrupted switch">
+          <div className="flex flex-col gap-2">
+            <AlertTitle>{PLAY_SETS_COPY.interruptedTitle}</AlertTitle>
+            <AlertDescription>{PLAY_SETS_COPY.interruptedDetail}</AlertDescription>
+            <div className="flex flex-wrap gap-2">
+              {state.interrupted.setId && (
+                <Button size="sm" disabled={busy} onClick={() => void handleSwitch(state.interrupted!.setId!)}>
+                  {PLAY_SETS_COPY.finishSwitchingButton}
+                </Button>
+              )}
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRestoreAll()}>
+                {PLAY_SETS_COPY.restoreAllButton}
+              </Button>
+            </div>
+          </div>
+        </Alert>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{PLAY_SETS_COPY.playWithoutModsTitle}</CardTitle>
+          <CardDescription>{PLAY_SETS_COPY.playWithoutModsDetail}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-3">
+          {state?.modsOff ? (
+            <>
+              <Badge variant="secondary">{PLAY_SETS_COPY.modsOffBannerTitle}</Badge>
+              <Button size="sm" disabled={busy} onClick={() => void handleModsOn()}>
+                {PLAY_SETS_COPY.turnModsBackOnButton}
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setModsOffConfirmOpen(true)}>
+              {PLAY_SETS_COPY.playWithoutModsButton}
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{PLAY_SETS_COPY.saveSetTitle}</CardTitle>
+          <CardDescription>{PLAY_SETS_COPY.setAsideUndoNote}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleSave()
+            }}
+          >
+            <Input
+              aria-label="Play set name"
+              placeholder="e.g. Cozy Build"
+              maxLength={CORE_CAPS.maxSetNameChars}
+              value={newName}
+              disabled={busy}
+              onChange={(e) => setNewName(e.target.value)}
+              className="max-w-xs"
+            />
+            <Button type="submit" size="sm" disabled={busy || newName.trim().length === 0}>
+              {PLAY_SETS_COPY.saveSetButton}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-medium">Saved play sets</h2>
+          {state && state.heldByPlaySets > 0 && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRestoreAll()}>
+              <RotateCcw className="mr-1.5 size-3.5" aria-hidden="true" />
+              {PLAY_SETS_COPY.restoreAllButton}
+            </Button>
+          )}
+        </div>
+
+        {!state || state.sets.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{PLAY_SETS_COPY.noSetsYet}</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {state.sets.map((set) => {
+              const isActive = state.activeSetId === set.id
+              const isRenaming = renamingId === set.id
+              return (
+                <Card key={set.id}>
+                  <CardContent className="flex flex-col gap-3 pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isRenaming ? (
+                          <form
+                            className="flex items-center gap-2"
+                            onSubmit={(e) => {
+                              e.preventDefault()
+                              void handleRename(set.id)
+                            }}
+                          >
+                            <Input
+                              aria-label="New play set name"
+                              maxLength={CORE_CAPS.maxSetNameChars}
+                              value={renameText}
+                              disabled={busy}
+                              onChange={(e) => setRenameText(e.target.value)}
+                              className="h-8 max-w-[200px]"
+                            />
+                            <Button type="submit" size="sm" disabled={busy || renameText.trim().length === 0}>
+                              Save
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => {
+                                setRenamingId(null)
+                                setRenameText('')
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                          </form>
+                        ) : (
+                          <>
+                            <span className="font-medium text-foreground">{set.name}</span>
+                            {isActive && (
+                              <Badge variant={state.matchesActive ? 'default' : 'secondary'}>
+                                {state.matchesActive ? 'Active' : 'Changed by hand'}
+                              </Badge>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        {set.on.length} on · {set.off.length} set aside
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={busy} onClick={() => void handlePreview(set)}>
+                        {PLAY_SETS_COPY.switchButton}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void handleSave(set.id, set.name)}
+                      >
+                        {PLAY_SETS_COPY.saveSetAgainButton}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setRenamingId(set.id)
+                          setRenameText(set.name)
+                        }}
+                      >
+                        {PLAY_SETS_COPY.renameButton}
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void handleDelete(set.id)}>
+                        {PLAY_SETS_COPY.removeButton}
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+        )}
+        {state && state.heldByPlaySets > 0 && (
+          <p className="text-xs text-muted-foreground">{PLAY_SETS_COPY.restoreAllHint}</p>
+        )}
+      </div>
+
+      <PlaySetPreviewDialog
+        open={preview !== null}
+        setName={preview?.set.name ?? ''}
+        plan={preview?.plan ?? null}
+        busy={busy}
+        onOpenChange={(open) => {
+          if (!open) setPreview(null)
+        }}
+        onConfirm={() => {
+          if (preview) void handleSwitch(preview.set.id)
+        }}
+        onSaveAgain={
+          preview
+            ? () => {
+                void handleSave(preview.set.id, preview.set.name)
+              }
+            : undefined
+        }
+      />
+
+      <Dialog open={modsOffConfirmOpen} onOpenChange={setModsOffConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{PLAY_SETS_COPY.playWithoutModsConfirmTitle}</DialogTitle>
+            <DialogDescription>{PLAY_SETS_COPY.playWithoutModsConfirmBody}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setModsOffConfirmOpen(false)}>
+              {PLAY_SETS_COPY.previewCancelButton}
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => void handleModsOff()}>
+              {PLAY_SETS_COPY.playWithoutModsConfirmAction}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
 }
