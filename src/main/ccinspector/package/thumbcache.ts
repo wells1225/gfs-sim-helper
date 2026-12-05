@@ -6,9 +6,18 @@ import { validateThumbImage } from './image.ts'
 import { readPackageIndexFromHandle, readResourceRange, withPackageFile, type DbpfRangeEntry } from './reader.ts'
 
 const THUMB_TYPES = new Set<number>([CC_TYPES.THUM_CAS, CC_TYPES.THUM_BB, CC_TYPES.THUM_GENERIC])
+const MAX_32 = 0xffffffffn
 
 function thumbKey(type: number, instance: bigint): string {
   return `${type >>> 0}:${BigInt.asUintN(64, instance).toString(16)}`
+}
+
+function sizeRank(group: number): number {
+  return group & 0xf
+}
+
+function shouldReplaceThumb(existing: DbpfRangeEntry | undefined, candidate: DbpfRangeEntry): boolean {
+  return existing === undefined || sizeRank(candidate.group) > sizeRank(existing.group)
 }
 
 interface CacheFingerprint {
@@ -26,6 +35,7 @@ interface CacheFingerprint {
 export class LocalThumbCacheReader {
   private fingerprint: CacheFingerprint | null = null
   private byTypeInstance = new Map<string, DbpfRangeEntry>()
+  private byBbLow32 = new Map<bigint, DbpfRangeEntry>()
   private rebuilding: Promise<boolean> | null = null
 
   async lookup(
@@ -58,10 +68,14 @@ export class LocalThumbCacheReader {
     }
 
     const mapSnapshot = this.byTypeInstance
+    const bbLow32Snapshot = this.byBbLow32
     let chosen: DbpfRangeEntry | undefined
     for (const t of preferredTypes) {
       chosen = mapSnapshot.get(thumbKey(t, instance))
       if (chosen) break
+    }
+    if (!chosen && instance > 0n && instance <= MAX_32 && preferredTypes.includes(CC_TYPES.THUM_BB)) {
+      chosen = bbLow32Snapshot.get(instance)
     }
     if (!chosen) return null
 
@@ -80,6 +94,7 @@ export class LocalThumbCacheReader {
   clear(): void {
     this.fingerprint = null
     this.byTypeInstance = new Map()
+    this.byBbLow32 = new Map()
   }
 
   private async ensureRebuilt(cachePath: string, info: { size: number; mtimeMs: number }): Promise<boolean> {
@@ -116,18 +131,27 @@ export class LocalThumbCacheReader {
     if (indexed.value.status !== 'ok') {
       // Persistent invalid/too-big cache for this (path, size, mtime): remember negative fingerprint.
       this.byTypeInstance = new Map()
+      this.byBbLow32 = new Map()
       this.fingerprint = { path: cachePath, size: info.size, mtimeMs: info.mtimeMs, ok: false }
       return false
     }
     const nextMap = new Map<string, DbpfRangeEntry>()
+    const nextBbLow32 = new Map<bigint, DbpfRangeEntry>()
     for (const entry of indexed.value.entries) {
       if (!THUMB_TYPES.has(entry.type)) continue
       const key = thumbKey(entry.type, entry.instance)
-      if (!nextMap.has(key)) {
+      if (shouldReplaceThumb(nextMap.get(key), entry)) {
         nextMap.set(key, entry)
+      }
+      if (entry.type === CC_TYPES.THUM_BB) {
+        const low32 = entry.instance & MAX_32
+        if (low32 !== 0n && shouldReplaceThumb(nextBbLow32.get(low32), entry)) {
+          nextBbLow32.set(low32, entry)
+        }
       }
     }
     this.byTypeInstance = nextMap
+    this.byBbLow32 = nextBbLow32
     this.fingerprint = { path: cachePath, size: info.size, mtimeMs: info.mtimeMs, ok: true }
     return true
   }

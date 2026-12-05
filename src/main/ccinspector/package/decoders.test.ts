@@ -741,4 +741,37 @@ describe('Thumbnail validation, embedded extraction, localthumbcache, and LRU (Â
     const clean = sanitizeCcName(boundary)
     expect(clean).toBe('a'.repeat(CC_CAPS.maxNameChars - 1))
   })
+
+  it('prefers highest resolution sizeIdx (group & 0xf) in localthumbcache and resolves 32-bit EA BB low32 variant keys', async () => {
+    const dir = await makeTempDir('cc-thumb-res-')
+    const makeJpegWithWidth = (w: number): Uint8Array =>
+      new Uint8Array([
+        0xff, 0xd8,
+        0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, w & 0xff, 0x00, w & 0xff, 0x01, 0x01, 0x11, 0x00,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+        0x00, 0xff, 0xd9
+      ])
+    const jpg32 = makeJpegWithWidth(32)
+    const jpg116 = makeJpegWithWidth(116)
+    const exactInst = 0x8000000100001234n
+    const variantInst = 0x7ad72d2300003dd5n // low 32 bits match EA object 0x3dd5
+
+    await writeFile(
+      join(dir, 'localthumbcache.package'),
+      buildDbpf([
+        // sizeIdx 0 (32px) appears BEFORE sizeIdx 3 (116px) â€” reader must prefer sizeIdx 3
+        { type: CC_TYPES.THUM_BB, group: 0x00012340, instance: exactInst, rawBytes: jpg32 },
+        { type: CC_TYPES.THUM_BB, group: 0x00012343, instance: exactInst, rawBytes: jpg116 },
+        // Variant-hashed EA object key (low32 = 0x3dd5)
+        { type: CC_TYPES.THUM_BB, group: 0x0003dd51, instance: variantInst, rawBytes: jpg116 }
+      ])
+    )
+
+    const cache = new LocalThumbCacheReader()
+    const exactUrl = await cache.lookup(dir, exactInst, [CC_TYPES.THUM_BB])
+    expect(exactUrl).toBe(`data:image/jpeg;base64,${Buffer.from(jpg116).toString('base64')}`)
+
+    const eaVariantUrl = await cache.lookup(dir, 0x3dd5n, [CC_TYPES.THUM_BB])
+    expect(eaVariantUrl).toBe(`data:image/jpeg;base64,${Buffer.from(jpg116).toString('base64')}`)
+  })
 })

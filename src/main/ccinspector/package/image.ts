@@ -13,6 +13,8 @@ export interface ValidatedImage {
 export type ImageCheckResult = { ok: true; image: ValidatedImage } | { ok: false; why: string }
 
 const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+const EA_TRAY_IMG_MAGIC = [0x8e, 0xfc, 0x24, 0x48, 0x9b, 0x78, 0x0e, 0x3c] as const
+const EA_TRAY_IMG_XOR_KEY = [0x41, 0x25, 0xe6, 0xcd, 0x47, 0xba, 0xb2, 0x1a] as const
 const MAX_SEGMENTS = 10_000
 
 function isPngStart(bytes: Uint8Array, offset: number): boolean {
@@ -214,4 +216,56 @@ export function extractEmbeddedThumbImage(
     }
   }
   return { ok: false, why: 'no-signature' }
+}
+
+/**
+ * Decodes EA's live 1.130 `.hhi`/`.sgi`/`.bpi` Tray thumbnail format:
+ * 24-byte header (`u32 payloadLen`, `u32 0`, 8-byte magic `8efc24489b780e3c`, `u32 2`, `u32 0`)
+ * followed by a JPEG+ALFA payload XOR-masked with a fixed 8-byte key (plus optional trailing zero padding after FFD9).
+ */
+export function extractEaTrayXorThumbImage(
+  bytes: Uint8Array,
+  maxBytes: number = CC_CAPS.maxThumbBytes,
+  maxSide: number = CC_CAPS.maxThumbSide
+): ImageCheckResult {
+  if (bytes.byteLength <= 24) {
+    return { ok: false, why: 'too-short' }
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 24)
+  const payloadLen = view.getUint32(0, true)
+  const reserved = view.getUint32(4, true)
+  if (reserved !== 0 || payloadLen !== bytes.byteLength - 24) {
+    return { ok: false, why: 'bad-tray-header' }
+  }
+  for (let i = 0; i < 8; i += 1) {
+    if (bytes[8 + i] !== EA_TRAY_IMG_MAGIC[i]) {
+      return { ok: false, why: 'bad-tray-magic' }
+    }
+  }
+  if (payloadLen > maxBytes) {
+    return { ok: false, why: 'bad-size' }
+  }
+
+  const decoded = new Uint8Array(payloadLen)
+  for (let i = 0; i < payloadLen; i += 1) {
+    decoded[i] = bytes[24 + i]! ^ EA_TRAY_IMG_XOR_KEY[i & 7]!
+  }
+
+  // Strip trailing zero-padding (or a short trailing footer within 64 bytes) after JPEG EOI (FFD9).
+  let end = decoded.byteLength
+  while (end > 2 && decoded[end - 1] === 0x00) {
+    end -= 1
+  }
+  if (!(end >= 2 && decoded[end - 2] === 0xff && decoded[end - 1] === 0xd9)) {
+    const scanStart = Math.max(2, end - 64)
+    for (let pos = end - 2; pos >= scanStart; pos -= 1) {
+      if (decoded[pos] === 0xff && decoded[pos + 1] === 0xd9) {
+        end = pos + 2
+        break
+      }
+    }
+  }
+  const trimmed = end !== decoded.byteLength ? decoded.subarray(0, end) : decoded
+
+  return validateThumbImage(trimmed, maxBytes, maxSide)
 }
