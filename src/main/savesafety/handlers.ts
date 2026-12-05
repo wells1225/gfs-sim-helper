@@ -16,6 +16,20 @@ export interface SaveSafetyHandlerOptions {
   enabled?: boolean
 }
 
+function parseBeforePlayToggle(req: unknown): boolean | null {
+  try {
+    if (req === null || typeof req !== 'object') return null
+    if (Array.isArray(req) || Object.getPrototypeOf(req) !== Object.prototype) return null
+    const keys = Reflect.ownKeys(req)
+    if (keys.length !== 1 || keys[0] !== 'on') return null
+    const own = Object.getOwnPropertyDescriptor(req, 'on')
+    if (!own || !('value' in own) || own.enumerable !== true) return null
+    return typeof own.value === 'boolean' ? own.value : null
+  } catch {
+    return null
+  }
+}
+
 /** Pillar 3 IPC handlers (§5.3). Answers default off/not-ready while SAVE_SAFETY_READY is false. */
 export function saveSafetyHandlers(
   ctx: AppContext,
@@ -30,7 +44,8 @@ export function saveSafetyHandlers(
     },
     async 'savesafety:set-before-play'(req) {
       if (!isEnabled()) return { ...NOT_READY_SETTINGS }
-      const on = (req as { on?: unknown } | null | undefined)?.on === true
+      const on = parseBeforePlayToggle(req)
+      if (on === null) return readSaveSafetySettings(ctx.paths.stateDir)
       return setBeforePlayCopySetting(ctx, on)
     }
   }

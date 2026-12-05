@@ -160,89 +160,95 @@ export async function beforePlayCopy(
     return { kind: 'not-needed', why: 'not-ready' }
   }
 
-  const now = options.now ?? ctx.clock.now()
-  let settings: SaveSafetySettings
   try {
-    settings = await readSaveSafetySettings(ctx.paths.stateDir)
-  } catch {
-    settings = { beforePlayCopy: 'on', last: null }
-  }
-
-  const finish = async (outcome: BeforePlayCopy): Promise<BeforePlayCopy> => {
-    await recordLast(ctx, settings, now, outcome)
-    return outcome
-  }
-
-  try {
-    // 2. Switched off
-    if (settings.beforePlayCopy === 'off') {
-      return await finish({ kind: 'not-needed', why: 'switched-off' })
-    }
-
-    // 3. Game state check
-    const game = await askGameState(ctx)
-    if (game === 'running') {
-      return await finish({ kind: 'not-made', why: 'game-running' })
-    }
-    if (game !== 'not-running') {
-      return await finish({ kind: 'not-made', why: 'game-state-unknown' })
-    }
-
-    // 4. Saved or scanned Sims folder
-    const folderPath = ctx.session.scan?.folder.path ?? (await readSavedFolderPath(ctx.paths.stateDir))
-    if (folderPath === null || !(await isSimsFolder(folderPath))) {
-      return await finish({ kind: 'not-made', why: 'no-folder' })
-    }
-
-    const copies = await listSaveCopies(ctx.paths)
-    const currentSaves = await statSaves(folderPath)
-
-    // 5. Every Slot_*.save (name, bytes, mtime) matches the newest checked copy's SaveCopyFile rows
-    const newestChecked = copies.find((copy) => copy.status === 'checked')
-    if (newestChecked !== undefined && savesMatchCopy(currentSaves, newestChecked.saves)) {
-      return await finish({ kind: 'not-needed', why: 'nothing-changed' })
-    }
-
-    // 6. A before-play copy younger than beforePlayEveryMs exists AND no journal entry is newer than it
-    const nowMs = now.getTime()
-    const recentBeforePlay = copies.find(
-      (copy) =>
-        copy.reason === 'before-play' &&
-        copy.status === 'checked' &&
-        Math.abs(nowMs - Date.parse(copy.at)) < CORE_CAPS.beforePlayEveryMs
-    )
-    if (recentBeforePlay !== undefined) {
-      const copyAtMs = Date.parse(recentBeforePlay.at)
-      const journal = await ctx.safety.listJournal().catch(() => [])
-      const hasNewerJournal = journal.some((entry) => {
-        const atMs = Date.parse(entry.at)
-        const undoneMs = entry.undoneAt !== null ? Date.parse(entry.undoneAt) : Number.NaN
-        return (!Number.isNaN(atMs) && atMs > copyAtMs) || (!Number.isNaN(undoneMs) && undoneMs > copyAtMs)
-      })
-      if (!hasNewerJournal) {
-        return await finish({ kind: 'not-needed', why: 'made-recently' })
+    return await oneAtATime(ctx, async () => {
+      const now = options.now ?? ctx.clock.now()
+      let settings: SaveSafetySettings
+      try {
+        settings = await readSaveSafetySettings(ctx.paths.stateDir)
+      } catch {
+        settings = { beforePlayCopy: 'on', last: null }
       }
-    }
 
-    // 7. Total saves/ + Tray/ bytes exceed maxBeforePlayBytes (4 GB)
-    const savesTotal = currentSaves.reduce((sum, s) => sum + s.bytes, 0)
-    const trayTotal = await trayBytes(folderPath)
-    const maxBytes = options.maxBytes ?? CORE_CAPS.maxBeforePlayBytes
-    if (savesTotal + trayTotal > maxBytes) {
-      return await finish({ kind: 'not-made', why: 'too-big' })
-    }
+      const finish = async (outcome: BeforePlayCopy): Promise<BeforePlayCopy> => {
+        await recordLast(ctx, settings, now, outcome)
+        return outcome
+      }
 
-    // 8. Make the save copy via unchanged makeSaveCopy
-    const deps: SaveCopyDeps = options.freeBytes ? { ...ctx, freeBytes: options.freeBytes } : ctx
-    const made = await makeSaveCopy(deps, folderPath, 'before-play')
-    if (made.kind === 'done') {
-      if (made.copy.status !== 'checked') {
+      try {
+        // 2. Switched off
+        if (settings.beforePlayCopy === 'off') {
+          return await finish({ kind: 'not-needed', why: 'switched-off' })
+        }
+
+        // 3. Game state check
+        const game = await askGameState(ctx)
+        if (game === 'running') {
+          return await finish({ kind: 'not-made', why: 'game-running' })
+        }
+        if (game !== 'not-running') {
+          return await finish({ kind: 'not-made', why: 'game-state-unknown' })
+        }
+
+        // 4. Saved or scanned Sims folder
+        const folderPath = ctx.session.scan?.folder.path ?? (await readSavedFolderPath(ctx.paths.stateDir))
+        if (folderPath === null || !(await isSimsFolder(folderPath))) {
+          return await finish({ kind: 'not-made', why: 'no-folder' })
+        }
+
+        const copies = await listSaveCopies(ctx.paths)
+        const currentSaves = await statSaves(folderPath)
+
+        // 5. Every Slot_*.save (name, bytes, mtime) matches the newest checked copy's SaveCopyFile rows
+        const newestChecked = copies.find((copy) => copy.status === 'checked')
+        if (newestChecked !== undefined && savesMatchCopy(currentSaves, newestChecked.saves)) {
+          return await finish({ kind: 'not-needed', why: 'nothing-changed' })
+        }
+
+        // 6. A before-play copy younger than beforePlayEveryMs exists AND no journal entry is newer than it
+        const nowMs = now.getTime()
+        const recentBeforePlay = copies.find(
+          (copy) =>
+            copy.reason === 'before-play' &&
+            copy.status === 'checked' &&
+            Math.abs(nowMs - Date.parse(copy.at)) < CORE_CAPS.beforePlayEveryMs
+        )
+        if (recentBeforePlay !== undefined) {
+          const copyAtMs = Date.parse(recentBeforePlay.at)
+          const journal = await ctx.safety.listJournal().catch(() => [])
+          const hasNewerJournal = journal.some((entry) => {
+            const atMs = Date.parse(entry.at)
+            const undoneMs = entry.undoneAt !== null ? Date.parse(entry.undoneAt) : Number.NaN
+            return (!Number.isNaN(atMs) && atMs > copyAtMs) || (!Number.isNaN(undoneMs) && undoneMs > copyAtMs)
+          })
+          if (!hasNewerJournal) {
+            return await finish({ kind: 'not-needed', why: 'made-recently' })
+          }
+        }
+
+        // 7. Total saves/ + Tray/ bytes exceed maxBeforePlayBytes (4 GB)
+        const savesTotal = currentSaves.reduce((sum, s) => sum + s.bytes, 0)
+        const trayTotal = await trayBytes(folderPath)
+        const maxBytes = options.maxBytes ?? CORE_CAPS.maxBeforePlayBytes
+        if (savesTotal + trayTotal > maxBytes) {
+          return await finish({ kind: 'not-made', why: 'too-big' })
+        }
+
+        // 8. Make the save copy via unchanged makeSaveCopy
+        const deps: SaveCopyDeps = options.freeBytes ? { ...ctx, freeBytes: options.freeBytes } : ctx
+        const made = await makeSaveCopy(deps, folderPath, 'before-play')
+        if (made.kind === 'done') {
+          if (made.copy.status !== 'checked') {
+            return await finish({ kind: 'not-made', why: 'error' })
+          }
+          return await finish({ kind: 'made', copyId: made.copy.id })
+        }
+        return await finish({ kind: 'not-made', why: made.why })
+      } catch {
         return await finish({ kind: 'not-made', why: 'error' })
       }
-      return await finish({ kind: 'made', copyId: made.copy.id })
-    }
-    return await finish({ kind: 'not-made', why: made.why })
+    })
   } catch {
-    return await finish({ kind: 'not-made', why: 'error' })
+    return { kind: 'not-made', why: 'error' }
   }
 }

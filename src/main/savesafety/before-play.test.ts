@@ -282,4 +282,51 @@ describe('saveSafetyHandlers', () => {
     const onAgain = await handlers['savesafety:set-before-play']({ on: true })
     expect(onAgain).toEqual({ beforePlayCopy: 'on', last: null })
   })
+
+  it('serializes beforePlayCopy with set-before-play via oneAtATime so an off toggle is never overwritten', async () => {
+    const w = await makeWorld()
+    const handlers = saveSafetyHandlers(w.ctx, { enabled: true })
+
+    let releaseCopy!: () => void
+    let copyStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      copyStarted = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      releaseCopy = resolve
+    })
+
+    const copyPromise = beforePlayCopy(w.ctx, {
+      enabled: true,
+      freeBytes: async () => {
+        copyStarted()
+        await gate
+        return 10 * 1024 * 1024 * 1024
+      }
+    })
+
+    await started
+    const togglePromise = handlers['savesafety:set-before-play']({ on: false })
+    await new Promise((r) => setTimeout(r, 25))
+    releaseCopy()
+
+    const [copyOutcome, toggleResult] = await Promise.all([copyPromise, togglePromise])
+    expect(copyOutcome.kind).toBe('made')
+    expect(toggleResult.beforePlayCopy).toBe('off')
+    const saved = await readSaveSafetySettings(w.ctx.paths.stateDir)
+    expect(saved.beforePlayCopy).toBe('off')
+    expect(saved.last?.outcome).toEqual(copyOutcome)
+  })
+
+  it('ignores malformed savesafety:set-before-play payloads without flipping the setting off', async () => {
+    const w = await makeWorld()
+    const handlers = saveSafetyHandlers(w.ctx, { enabled: true })
+    const rawSet = handlers['savesafety:set-before-play'] as (req: unknown) => Promise<unknown>
+
+    for (const bad of [null, undefined, {}, { on: 'yes' }, { on: 1 }, { on: 0 }, { on: null }, ['on'], { on: false, extra: 1 }]) {
+      const res = await rawSet(bad)
+      expect(res).toEqual({ beforePlayCopy: 'on', last: null })
+      expect(await readSaveSafetySettings(w.ctx.paths.stateDir)).toEqual({ beforePlayCopy: 'on', last: null })
+    }
+  })
 })
