@@ -12,6 +12,7 @@ import type { Host } from '../locate/host.ts'
 import { playGame } from '../patchguard/play.ts'
 import type { AppContext, Gate, GateDeps } from '../ports.ts'
 import { runGate } from '../safety/gate.ts'
+import { oneAtATime } from '../safety/lock.ts'
 import { listSaveCopies, makeSaveCopy } from '../savecopies/index.ts'
 import { createContext } from '../services.ts'
 import { beforePlayCopy } from './before-play.ts'
@@ -283,7 +284,7 @@ describe('saveSafetyHandlers', () => {
     expect(onAgain).toEqual({ beforePlayCopy: 'on', last: null })
   })
 
-  it('serializes beforePlayCopy with set-before-play via oneAtATime so an off toggle is never overwritten', async () => {
+  it('does not deadlock when called inside patchguard:play oneAtATime lock, and never overwrites an off toggle', async () => {
     const w = await makeWorld()
     const handlers = saveSafetyHandlers(w.ctx, { enabled: true })
 
@@ -296,26 +297,44 @@ describe('saveSafetyHandlers', () => {
       releaseCopy = resolve
     })
 
-    const copyPromise = beforePlayCopy(w.ctx, {
-      enabled: true,
-      freeBytes: async () => {
-        copyStarted()
-        await gate
-        return 10 * 1024 * 1024 * 1024
-      }
-    })
+    // Mirror patchguard:play, which holds oneAtATime(ctx) while running playGame -> beforePlayCopy.
+    const playPromise = oneAtATime(w.ctx, () =>
+      playGame(
+        w.ctx,
+        { ignoreUpdate: true, ignoreRisk: true },
+        {
+          riskyNow: async () => [],
+          beforePlayCopy: (c) =>
+            beforePlayCopy(c, {
+              enabled: true,
+              freeBytes: async () => {
+                copyStarted()
+                await gate
+                return 10 * 1024 * 1024 * 1024
+              }
+            })
+        }
+      )
+    )
 
-    await started
+    const startedOrDeadlock = await Promise.race([
+      started.then(() => 'started' as const),
+      new Promise<'deadlock'>((resolve) => setTimeout(() => resolve('deadlock'), 1500))
+    ])
+    expect(startedOrDeadlock).toBe('started')
+
     const togglePromise = handlers['savesafety:set-before-play']({ on: false })
     await new Promise((r) => setTimeout(r, 25))
     releaseCopy()
 
-    const [copyOutcome, toggleResult] = await Promise.all([copyPromise, togglePromise])
-    expect(copyOutcome.kind).toBe('made')
+    const [playAnswer, toggleResult] = await Promise.all([playPromise, togglePromise])
+    expect(playAnswer.kind).toBe('started')
+    if (playAnswer.kind !== 'started') return
+    expect(playAnswer.saveCopy?.kind).toBe('made')
     expect(toggleResult.beforePlayCopy).toBe('off')
     const saved = await readSaveSafetySettings(w.ctx.paths.stateDir)
     expect(saved.beforePlayCopy).toBe('off')
-    expect(saved.last?.outcome).toEqual(copyOutcome)
+    expect(saved.last?.outcome).toEqual(playAnswer.saveCopy)
   })
 
   it('ignores malformed savesafety:set-before-play payloads without flipping the setting off', async () => {
