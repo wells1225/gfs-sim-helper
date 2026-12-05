@@ -1,0 +1,71 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`save-safety copy (§6) > matches the reviewed snapshot 1`] = `
+{
+  "before-play: disk-full": {
+    "detail": "Free up some space on your drive so automatic before-play copies can run again. Your saves were not changed.",
+    "title": "Last Play could not save a copy: low disk space",
+    "tone": "warn",
+  },
+  "before-play: error": {
+    "detail": "Nothing of yours was changed. You can still make a copy by hand below.",
+    "title": "Last Play could not save a copy",
+    "tone": "info",
+  },
+  "before-play: game-running": {
+    "detail": "We could not confirm The Sims 4 was closed before copying, so your saves were left untouched.",
+    "title": "Last Play started without a fresh copy",
+    "tone": "info",
+  },
+  "before-play: game-state-unknown": {
+    "detail": "We could not confirm The Sims 4 was closed before copying, so your saves were left untouched.",
+    "title": "Last Play started without a fresh copy",
+    "tone": "info",
+  },
+  "before-play: made": {
+    "detail": "A copy was made right before The Sims 4 started.",
+    "title": "Last Play saved a fresh copy of your saves",
+    "tone": "info",
+  },
+  "before-play: made-recently": {
+    "detail": "A before-play copy was made within the last 6 hours and no mod changes happened since.",
+    "title": "Last Play already had a recent copy",
+    "tone": "info",
+  },
+  "before-play: no-folder": {
+    "detail": "Nothing of yours was changed. You can still make a copy by hand below.",
+    "title": "Last Play could not save a copy",
+    "tone": "info",
+  },
+  "before-play: nothing-changed": {
+    "detail": "Your saves had not changed since your newest checked copy.",
+    "title": "Last Play did not need a new copy",
+    "tone": "info",
+  },
+  "before-play: switched-off": null,
+  "before-play: too-big": {
+    "detail": "Your saves and households are larger than the automatic 4 GB limit. You can still use Save a copy now below.",
+    "title": "Last Play skipped the automatic copy",
+    "tone": "info",
+  },
+  "cloud-only-files: 1": {
+    "detail": "At least 1 Sims file is stored only in OneDrive right now, not on this PC. When files are online-only, The Sims 4 can miss saves or mods, or pause while Windows downloads them. Open File Explorer, right-click your The Sims 4 folder, and choose "Always keep on this device". Nothing in your folder was changed.",
+    "title": "Some of your Sims files are only in OneDrive, not on this PC",
+  },
+  "cloud-only-files: 4": {
+    "detail": "At least 4 Sims files are stored only in OneDrive right now, not on this PC. When files are online-only, The Sims 4 can miss saves or mods, or pause while Windows downloads them. Open File Explorer, right-click your The Sims 4 folder, and choose "Always keep on this device". Nothing in your folder was changed.",
+    "title": "Some of your Sims files are only in OneDrive, not on this PC",
+  },
+  "ea-launch-error: 85262c58": {
+    "detail": "This error comes from the game itself, not from your mods. It also happens with no mods at all. Close The Sims 4, open the EA app, and run Repair on The Sims 4. If it still shows up, clear the EA app cache from the EA app menu under Help > App Recovery, then try again.",
+    "title": "Game message 85262c58: not caused by your mods",
+  },
+  "ea-lookup: unknown": {
+    "detail": "Run a check-up to look at your crash logs and mods, or use Send to Tyler so he can take a look.",
+    "title": "We do not have a special note for that code yet",
+    "tone": "info",
+  },
+  "ver-backups: 1 of 1": "The game also keeps up to 5 older versions of each save. 1 of your 1 save has them.",
+  "ver-backups: 2 of 3": "The game also keeps up to 5 older versions of each save. 2 of your 3 saves have them.",
+}
+`;

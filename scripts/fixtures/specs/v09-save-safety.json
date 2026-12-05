@@ -1,0 +1,74 @@
+{
+  "name": "v09-save-safety",
+  "description": "v0.9.0 PR-3 Save-Safety Quick Wins: multiple save slots with rolling .ver0..4 backups and a log mentioning EA launch error 85262c58.",
+  "seed": 903,
+  "baseTime": "2026-12-05T12:00:00.000Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"]
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "gameVersionMtime": "2026-12-01T18:00:00.000Z",
+      "options": {
+        "modsdisabled": 0,
+        "scriptmodsenabled": 1,
+        "showmodliststartup": 1
+      },
+      "resourceCfgDepth": 5,
+      "thumbCacheMtime": "2026-12-05T12:00:00.000Z",
+      "saves": [
+        {
+          "name": "Slot_00000002.save",
+          "verCount": 3,
+          "bytes": 131072,
+          "mtime": "2026-12-05T10:00:00.000Z"
+        },
+        {
+          "name": "Slot_00000005.save",
+          "verCount": 0,
+          "bytes": 65536,
+          "mtime": "2026-12-04T20:00:00.000Z"
+        },
+        {
+          "name": "Slot_00000009.save",
+          "verCount": 2,
+          "bytes": 98304,
+          "mtime": "2026-12-05T11:30:00.000Z"
+        }
+      ],
+      "packages": [
+        {
+          "relPath": "cozy_couch.package",
+          "mtime": "2026-11-28T12:00:00.000Z",
+          "keys": [
+            { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x0001000000000903" }
+          ]
+        }
+      ],
+      "logs": {
+        "lastExceptions": [
+          {
+            "fileName": "lastException_v09_ea.txt",
+            "mtime": "2026-12-05T11:45:00.000Z",
+            "reports": [
+              {
+                "sessionId": "session-v09-001",
+                "createTime": "2026-12-05 11:45:00",
+                "buildSignature": "1.130.60.1030",
+                "categoryId": "marketplace_load",
+                "message": "Unable to start: corrupt marketplace data 85262c58:29f00e76:00000000",
+                "tracebackLines": [
+                  "File \"T:\\InGame\\Gameplay\\Scripts\\Core\\sims4\\service_manager.py\", line 412, in start_services"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
