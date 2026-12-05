@@ -6,7 +6,7 @@ import { PLAY_SETS_COPY } from '../../shared/copy/playsets.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { NavProvider } from '../nav.tsx'
-import { SessionProvider } from '../session.tsx'
+import { SessionProvider, useSession } from '../session.tsx'
 import { fakeApi } from '../testing/fake-api.ts'
 import { PlaySetsBanner, PlaySetsHomeCard, PlaySetsScreen } from './index.tsx'
 
@@ -169,5 +169,77 @@ describe('PlaySets renderer components', () => {
     expect(await screen.findByText(PLAY_SETS_COPY.interruptedTitle)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: PLAY_SETS_COPY.finishSwitchingButton })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: PLAY_SETS_COPY.restoreAllButton })).toBeInTheDocument()
+  })
+
+  it('syncs PlaySetsBanner and PlaySetsScreen when mods-off and mods-on run from either component', async () => {
+    const user = userEvent.setup()
+    const modsOffState = makeState({ modsOff: { at: new Date('2026-12-05T00:00:00.000Z'), entryId: 'e-off' } })
+    const modsOnState = makeState({ modsOff: null })
+    const emptyPlan: PlaySetPlan = {
+      setId: '',
+      toSetAside: [],
+      toPutBack: [],
+      leftAlone: [],
+      missing: [],
+      newSince: [],
+      reinstalled: []
+    }
+    const api = fakeApi({
+      'playsets:state': makeState({ modsOff: null }),
+      'playsets:mods-off': vi.fn().mockResolvedValue({
+        ok: true,
+        switchId: 'sw-off',
+        moves: [],
+        plan: emptyPlan,
+        state: modsOffState
+      }),
+      'playsets:mods-on': vi.fn().mockResolvedValue({
+        ok: true,
+        switchId: 'sw-on',
+        moves: [],
+        plan: emptyPlan,
+        state: modsOnState
+      })
+    })
+
+    function RefreshScanButton() {
+      const { setScan } = useSession()
+      return (
+        <button type="button" onClick={() => setScan(sampleScan({ id: 'scan-2' }))}>
+          Load fresh scan
+        </button>
+      )
+    }
+
+    renderWithProviders(
+      <>
+        <PlaySetsBanner enabled />
+        <PlaySetsScreen enabled />
+        <RefreshScanButton />
+      </>,
+      api,
+      sampleScan({ id: 'scan-1' })
+    )
+
+    // Initially mods are on: PlaySetsBanner shows nothing.
+    await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton })
+    expect(screen.queryByRole('status', { name: 'Mods switched off' })).not.toBeInTheDocument()
+
+    // Turning mods off on PlaySetsScreen immediately surfaces PlaySetsBanner.
+    await user.click(screen.getByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton }))
+    await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsConfirmAction }))
+    expect(await screen.findByRole('status', { name: 'Mods switched off' })).toBeInTheDocument()
+
+    // Load a fresh scan without remounting either component, then click "Turn mods back on" in the banner.
+    await user.click(screen.getByRole('button', { name: 'Load fresh scan' }))
+    const banner = await screen.findByRole('status', { name: 'Mods switched off' })
+    const bannerButton = banner.querySelector('button')!
+    await user.click(bannerButton)
+
+    // Banner disappears AND PlaySetsScreen underneath immediately returns to mods-on state.
+    await waitFor(() => {
+      expect(screen.queryByRole('status', { name: 'Mods switched off' })).not.toBeInTheDocument()
+    })
+    expect(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton })).toBeInTheDocument()
   })
 })

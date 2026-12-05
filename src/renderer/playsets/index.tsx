@@ -34,33 +34,75 @@ export interface PlaySetsProps {
   enabled?: boolean
 }
 
+interface SharedPlaySetsStore {
+  state: PlaySetsState | null
+  listeners: Set<() => void>
+  inflight: Promise<void> | null
+}
+
+const storesByApi = new WeakMap<object, SharedPlaySetsStore>()
+
+function storeFor(api: object): SharedPlaySetsStore {
+  let store = storesByApi.get(api)
+  if (!store) {
+    store = { state: null, listeners: new Set(), inflight: null }
+    storesByApi.set(api, store)
+  }
+  return store
+}
+
+function publishState(api: object, next: PlaySetsState): void {
+  const store = storeFor(api)
+  store.state = next
+  for (const listener of store.listeners) listener()
+}
+
 function usePlaySetsState(active: boolean) {
   const api = useOptionalApi()
-  const [state, setState] = useState<PlaySetsState | null>(null)
+  const [state, setLocalState] = useState<PlaySetsState | null>(() => (api ? storeFor(api).state : null))
+
+  const setState = useCallback(
+    (next: PlaySetsState) => {
+      if (api) {
+        publishState(api, next)
+      } else {
+        setLocalState(next)
+      }
+    },
+    [api]
+  )
 
   const refresh = useCallback(async () => {
     if (!active || !api) return
-    try {
-      const next = await api.invoke('playsets:state')
-      setState(next)
-    } catch {
-      // Keep previous state if the call fails
-    }
+    const store = storeFor(api)
+    const run = api
+      .invoke('playsets:state')
+      .then((next) => {
+        publishState(api, next)
+      })
+      .catch(() => {
+        // Keep previous state if the call fails
+      })
+      .finally(() => {
+        if (store.inflight === run) store.inflight = null
+      })
+    store.inflight = run
+    await run
   }, [active, api])
 
   useEffect(() => {
     if (!active || !api) return
-    let cancelled = false
-    api
-      .invoke('playsets:state')
-      .then((next) => {
-        if (!cancelled) setState(next)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    const store = storeFor(api)
+    const onChange = () => setLocalState(store.state)
+    store.listeners.add(onChange)
+    setLocalState(store.state)
+    if (store.state === null && store.inflight === null) {
+      void refresh()
     }
-  }, [active, api])
+    return () => {
+      store.listeners.delete(onChange)
+    }
+  }, [active, api, refresh])
 
   return { api, state, setState, refresh }
 }
@@ -92,6 +134,8 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
       } else {
         setError(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setError('Something went wrong while turning your mods back on.')
     } finally {
       setBusy(false)
     }
@@ -207,6 +251,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setNotice('Something went wrong while saving your play set.')
     } finally {
       setBusy(false)
     }
@@ -227,6 +273,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setNotice('Something went wrong while renaming your play set.')
     } finally {
       setBusy(false)
     }
@@ -240,6 +288,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       const res = await api.invoke('playsets:delete', { setId })
       if (res.ok) setState(res.value)
       else setNotice(playSetRefusalWords(res.refusal))
+    } catch {
+      setNotice('Something went wrong while removing that play set.')
     } finally {
       setBusy(false)
     }
@@ -259,6 +309,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setNotice('Something went wrong while checking that play set.')
     } finally {
       setBusy(false)
     }
@@ -283,6 +335,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
         await refresh()
       }
+    } catch {
+      setNotice('Something went wrong while switching play sets.')
     } finally {
       setBusy(false)
     }
@@ -306,6 +360,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
         await refresh()
       }
+    } catch {
+      setNotice('Something went wrong while restoring your mods.')
     } finally {
       setBusy(false)
     }
@@ -326,6 +382,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setNotice('Something went wrong while switching mods off.')
     } finally {
       setBusy(false)
     }
@@ -345,6 +403,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
+    } catch {
+      setNotice('Something went wrong while turning your mods back on.')
     } finally {
       setBusy(false)
     }
@@ -379,8 +439,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           <AlertTitle>Some mods could not be moved</AlertTitle>
           <AlertDescription>
             <ul className="mt-1 list-disc pl-4 text-sm">
-              {failedMoves.map((m) => (
-                <li key={`${m.did}-${m.groupId}`}>
+              {failedMoves.map((m, idx) => (
+                <li key={`${m.did}-${m.groupId}-${idx}`}>
                   {m.label}: {m.refusal ? playSetRefusalWords({ why: 'fix', refusal: m.refusal }) : 'Could not move.'}
                 </li>
               ))}
