@@ -56,9 +56,9 @@ function makeFakeHost(root: string): Host {
   }
 }
 
-describe('ccInspectorHandlers (PR 1 not-ready stubs)', () => {
-  it('returns { status: "not-ready" } on every channel without touching any port on ctx', async () => {
-    const handlers = ccInspectorHandlers(untouchableContext())
+describe('ccInspectorHandlers (disabled guard & default enabled)', () => {
+  it('returns { status: "not-ready" } on every channel without touching any port on ctx when disabled', async () => {
+    const handlers = ccInspectorHandlers(untouchableContext(), { enabled: false })
 
     expect(await handlers['ccinspector:status'](undefined)).toEqual({ status: 'not-ready' })
     expect(await handlers['ccinspector:build']({})).toEqual({ status: 'not-ready' })
@@ -76,6 +76,32 @@ describe('ccInspectorHandlers (PR 1 not-ready stubs)', () => {
         itemId: 'i1'
       })
     ).toEqual({ status: 'not-ready' })
+  })
+
+  it('defaults to enabled when options.enabled is omitted', async () => {
+    const dir = await makeTempDir('cc-default-on-')
+    const ctx = createContext({
+      host: makeFakeHost(dir),
+      paths: appPaths({
+        localAppData: join(dir, 'local'),
+        appData: join(dir, 'roaming'),
+        desktopDir: join(dir, 'desktop'),
+        env: {}
+      }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (t) => Buffer.from(t, 'utf8'),
+        decryptString: (d) => Buffer.from(d).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+    const handlers = ccInspectorHandlers(ctx)
+    expect(await handlers['ccinspector:status'](undefined)).toEqual({
+      status: 'ok',
+      building: false,
+      snapshot: null
+    })
   })
 })
 
