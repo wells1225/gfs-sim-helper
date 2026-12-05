@@ -12,8 +12,8 @@ afterEach(() => {
 })
 
 describe('EaErrorLookup', () => {
-  it('renders nothing when SAVE_SAFETY_READY is false', () => {
-    const { container } = render(<EaErrorLookup scan={sampleScan()} />)
+  it('renders nothing when enabled is false', () => {
+    const { container } = render(<EaErrorLookup scan={sampleScan()} enabled={false} />)
     expect(container.innerHTML).toBe('')
   })
 
@@ -36,12 +36,12 @@ describe('EaErrorLookup', () => {
 })
 
 describe('SaveSafetyControls', () => {
-  it('renders nothing when SAVE_SAFETY_READY is false', () => {
+  it('renders nothing when enabled is false', () => {
     const api = fakeApi()
     const { container } = render(
       <ApiProvider value={api}>
         <SessionProvider initialScan={null}>
-          <SaveSafetyControls />
+          <SaveSafetyControls enabled={false} />
         </SessionProvider>
       </ApiProvider>
     )

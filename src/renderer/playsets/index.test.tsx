@@ -48,17 +48,18 @@ function renderWithProviders(ui: React.ReactNode, api = fakeApi(), initialScan =
 }
 
 describe('PlaySets renderer components', () => {
-  it('renders nothing when PLAY_SETS_READY is false and enabled is not passed', () => {
+  it('renders nothing when enabled is false', () => {
     const api = fakeApi({ 'playsets:state': makeState({ modsOff: { at: new Date(), entryId: 'e1' } }) })
     const { container } = renderWithProviders(
       <>
-        <PlaySetsScreen />
-        <PlaySetsBanner />
-        <PlaySetsHomeCard />
+        <PlaySetsScreen enabled={false} />
+        <PlaySetsBanner enabled={false} />
+        <PlaySetsHomeCard enabled={false} />
       </>,
       api
     )
     expect(container.innerHTML).toBe('')
+    expect(api.calls).toEqual([])
   })
 
   it('shows PlaySetsBanner when mods are switched off and calls playsets:mods-on on click', async () => {

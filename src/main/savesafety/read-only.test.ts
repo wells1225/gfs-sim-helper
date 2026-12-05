@@ -198,7 +198,7 @@ describe('readSaveSafety orchestrator', () => {
     const inv = makeInventory()
     const logs = [makeLog('lastException.txt')]
 
-    expect(await readSaveSafety({ folder, inventory: inv, logs })).toEqual({
+    expect(await readSaveSafety({ folder, inventory: inv, logs, enabled: false })).toEqual({
       status: 'off',
       why: 'not-ready'
     })

@@ -92,7 +92,7 @@ describe('patchGuardHandlers', () => {
     expect(s1.lastSeen).toBe('1.130.12.1020')
 
     const p2 = await h['patchguard:play']({ ignoreUpdate: false })
-    expect(p2).toEqual({ kind: 'started', saveCopy: { kind: 'not-needed', why: 'not-ready' } })
+    expect(p2).toEqual({ kind: 'started', saveCopy: { kind: 'not-made', why: 'no-folder' } })
     expect(opened).toEqual([join(installDir, 'Game', 'Bin', 'TS4_x64.exe')])
 
     // 4. Waiting & clear-holding
@@ -123,7 +123,7 @@ describe('patchGuardHandlers', () => {
 
     release()
     await copying
-    expect(await play).toEqual({ kind: 'started', saveCopy: { kind: 'not-needed', why: 'not-ready' } })
+    expect(await play).toEqual({ kind: 'started', saveCopy: { kind: 'not-made', why: 'no-folder' } })
     expect(opened).toEqual([join(installDir, 'Game', 'Bin', 'TS4_x64.exe')])
   })
 })

@@ -365,47 +365,46 @@ describe('v0.9.0 Core Bundle contract (§2.4)', () => {
     }
   })
 
-  it('ships all four readiness flags false and answers off/[]/not-ready everywhere', async () => {
-    expect([CULPRIT_READY, SCRIPT_SAFETY_READY, SAVE_SAFETY_READY, PLAY_SETS_READY]).toEqual([
-      false,
-      false,
-      false,
-      false
-    ])
+  it('ships all four readiness flags enabled in v0.9.0 after live-PC §9 passed', () => {
+    expect([CULPRIT_READY, SCRIPT_SAFETY_READY, SAVE_SAFETY_READY, PLAY_SETS_READY]).toEqual([true, true, true, true])
     expect([
       model.CULPRIT_READY,
       model.SCRIPT_SAFETY_READY,
       model.SAVE_SAFETY_READY,
       model.PLAY_SETS_READY
-    ]).toEqual([false, false, false, false])
+    ]).toEqual([true, true, true, true])
+  })
+
+  it('answers off/[]/not-ready everywhere when a pillar is not ready', async () => {
+    const off = { enabled: false }
 
     const { findings: _f, ...scan } = sampleScan()
     expect(
-      await findCulprits({ folderPath: scan.folder.path, inventory: scan.inventory, logs: scan.logs })
+      await findCulprits({ folderPath: scan.folder.path, inventory: scan.inventory, logs: scan.logs }, off)
     ).toEqual({ status: 'off', why: 'not-ready' })
-    expect(await checkScripts({ folderPath: scan.folder.path, inventory: scan.inventory })).toEqual({
+    expect(await checkScripts({ folderPath: scan.folder.path, inventory: scan.inventory }, off)).toEqual({
       status: 'off',
       why: 'not-ready'
     })
     expect(
-      await readSaveSafety({ folder: scan.folder, inventory: scan.inventory, logs: scan.logs })
+      await readSaveSafety({ folder: scan.folder, inventory: scan.inventory, logs: scan.logs, ...off })
     ).toEqual({ status: 'off', why: 'not-ready' })
 
-    expect(culpritPackage(scan)).toEqual([])
-    expect(riskyScript(scan)).toEqual([])
-    expect(strayProgram(scan)).toEqual([])
-    expect(cloudOnlyFiles(scan)).toEqual([])
-    expect(eaLaunchError(scan)).toEqual([])
+    expect(culpritPackage(scan, off)).toEqual([])
+    expect(riskyScript(scan, off)).toEqual([])
+    expect(strayProgram(scan, off)).toEqual([])
+    expect(cloudOnlyFiles(scan, off)).toEqual([])
+    expect(eaLaunchError(scan, off)).toEqual([])
 
     const ctx = makeContext()
-    expect(await riskyNow(ctx)).toEqual([])
-    expect(await beforePlayCopy(ctx)).toEqual({ kind: 'not-needed', why: 'not-ready' })
+    expect(await riskyNow(ctx, off)).toEqual([])
+    expect(await beforePlayCopy(ctx, off)).toEqual({ kind: 'not-needed', why: 'not-ready' })
 
-    const ss = saveSafetyHandlers(ctx)
+    const ss = saveSafetyHandlers(ctx, off)
     expect(await ss['savesafety:settings'](undefined)).toEqual({ beforePlayCopy: 'off', last: null })
     expect(await ss['savesafety:set-before-play']({ on: true })).toEqual({ beforePlayCopy: 'off', last: null })
 
-    const ps = playSetsHandlers(ctx)
+    const ps = playSetsHandlers(ctx, off)
     expect(await ps['playsets:state'](undefined)).toEqual({
       ready: false,
       folderPath: null,
