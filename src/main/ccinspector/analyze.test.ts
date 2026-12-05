@@ -454,12 +454,14 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     expect(detailAfter.trayItem.ccItemCount).toBe(0)
   })
 
-  it('keeps notInTray ON for a base-game-only household whose EA CASP IDs are <= 0xFFFFFFFF (via eaCandidates)', () => {
-    const eaCasp32 = 0x0001f416n
+  it('keeps notInTray ON for a base-game-only household with >=3 high-confidence EA CASP hits and OFF on stray 32-bit hits', () => {
+    const eaCasps = [0x0001f416n, 0x00024237n, 0x00069ca3n]
     const customCasp = 0x8000000100000001n
-    const eaIndex = makeEaComplete({ casp: [eaCasp32] })
+    const eaIndex = makeEaComplete({ casp: eaCasps })
+    const customPkg = makePkgInput('Tops/UnusedTop.package', [makeItem(customCasp, { name: 'Unused Top' })])
 
-    const tray: TrayScanResult = {
+    // 1. Valid base-game household: 3/3 EA CASPs from measured outfit path -> notInTray ON
+    const validTray: TrayScanResult = {
       status: 'ok',
       skipped: 0,
       truncated: false,
@@ -471,21 +473,45 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
           creator: 'firehot44s',
           modifiedAt: '2026-12-05T00:00:00.000Z',
           thumbPaths: [],
-          candidates: new Set([0x0c2416b81ad4001bn]), // only Sim ID > 32-bit, no custom CC
-          eaCandidates: new Set([eaCasp32]),
+          candidates: new Set([0x0c2416b81ad4001bn]),
+          eaCandidates: new Set(eaCasps),
           read: 'ok'
         }
       ]
     }
+    const validOut = analyzeCcCollection({ packages: [customPkg], tray: validTray, eaIndex, truncated: false })
+    expect(validOut.notInTray).toEqual({ state: 'on' })
+    expect(validOut.packages[0]!.trayUse).toBe('not-used')
 
-    const customPkg = makePkgInput('Tops/UnusedTop.package', [makeItem(customCasp, { name: 'Unused Top' })])
-    const out = analyzeCcCollection({
-      packages: [customPkg],
-      tray,
-      eaIndex,
-      truncated: false
-    })
-    expect(out.notInTray).toEqual({ state: 'on' })
-    expect(out.packages[0]!.trayUse).toBe('not-used')
+    // 2. Stray single EA hit or low hit-rate noise (3 hits out of 10 random IDs) -> stays OFF
+    const noisyTray: TrayScanResult = {
+      status: 'ok',
+      skipped: 0,
+      truncated: false,
+      items: [
+        {
+          instanceHex: '0x002416B81AD4001B',
+          kind: 'household',
+          title: 'Noisy',
+          creator: null,
+          modifiedAt: '2026-12-05T00:00:00.000Z',
+          thumbPaths: [],
+          candidates: new Set([0x0c2416b81ad4001cn]),
+          eaCandidates: new Set([...eaCasps, 0x1001n, 0x1002n, 0x1003n, 0x1004n, 0x1005n, 0x1006n, 0x1007n]),
+          read: 'ok'
+        }
+      ]
+    }
+    const noisyOut = analyzeCcCollection({ packages: [customPkg], tray: noisyTray, eaIndex, truncated: false })
+    expect(noisyOut.notInTray).toEqual({ state: 'off', why: 'library-unreadable' })
+    expect(noisyOut.packages[0]!.trayUse).toBe('unknown')
+
+    // 3. Only 2 EA hits (below threshold of 3) -> stays OFF
+    const twoHitTray: TrayScanResult = {
+      ...validTray,
+      items: [{ ...validTray.items[0]!, eaCandidates: new Set([0x0001f416n, 0x00024237n]) }]
+    }
+    const twoHitOut = analyzeCcCollection({ packages: [customPkg], tray: twoHitTray, eaIndex, truncated: false })
+    expect(twoHitOut.notInTray).toEqual({ state: 'off', why: 'library-unreadable' })
   })
 })

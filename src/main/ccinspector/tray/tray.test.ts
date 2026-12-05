@@ -239,11 +239,18 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
     await writeFile(join(trayDir, `0x00000001!${hhInstHex}.trayitem`), concatBytes(trayMetaHdr, trayMetaBody))
 
     // 2. Framed .householdbinary: 16-byte header [2, total-4, 0, bodyLen] + protobuf + 5-byte trailer
-    //    Includes packed fixed64 EA CASP IDs <= 0xFFFFFFFF at nested depth (like 1.6.21.1.5.1)
-    const eaCaspPacked = new Uint8Array(16)
+    //    Includes packed fixed64 EA CASP IDs <= 0xFFFFFFFF at measured path 1.6.21.1.5.1,
+    //    plus 1,000 unrelated 32-bit numbers at a non-outfit path (which must NOT enter eaCandidates).
+    const eaCaspPacked = new Uint8Array(24)
     const pv = new DataView(eaCaspPacked.buffer)
     pv.setBigUint64(0, 0x0001f416n, true)
     pv.setBigUint64(8, 0x00024237n, true)
+    pv.setBigUint64(16, 0x00069ca3n, true)
+    const randomNoise = new Uint8Array(1000 * 8)
+    const nv = new DataView(randomNoise.buffer)
+    for (let i = 0; i < 1000; i += 1) {
+      nv.setBigUint64(i * 8, BigInt(0x10000 + i), true)
+    }
     const hhProto = concatBytes(
       fieldBytes(
         1,
@@ -251,6 +258,7 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
           6,
           concatBytes(
             fieldFixed64(1, simInstBig),
+            fieldBytes(18, fieldBytes(2, randomNoise)), // unrelated nested path -> must be ignored
             fieldBytes(21, fieldBytes(1, fieldBytes(5, fieldBytes(1, eaCaspPacked))))
           )
         )
@@ -300,8 +308,11 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
     expect(hh.title).toBe('Brenner')
     expect(hh.creator).toBe('firehot44s')
     expect(hh.candidates.has(simInstBig)).toBe(true)
+    expect(hh.eaCandidates?.size).toBe(3)
     expect(hh.eaCandidates?.has(0x0001f416n)).toBe(true)
     expect(hh.eaCandidates?.has(0x00024237n)).toBe(true)
+    expect(hh.eaCandidates?.has(0x00069ca3n)).toBe(true)
+    expect(hh.eaCandidates?.has(0x10000n)).toBe(false)
     // All 3 thumbnails attached: larger .hhi first, then smaller .hhi, then Sim-ID-linked .sgi
     expect(hh.thumbPaths).toHaveLength(3)
     expect(hh.thumbPaths[0]!.includes('0x29ee4103')).toBe(true)

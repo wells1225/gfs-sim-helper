@@ -373,6 +373,8 @@ function evaluateNotInTrayState(
   return { state: 'on' }
 }
 
+const MIN_EA_HOUSEHOLD_CASP_MATCHES = 3
+
 function trayItemMatchesKnownAsset(
   item: ScannedTrayItem,
   eaIndex: Extract<EaIndexResult, { status: 'complete' }>,
@@ -385,11 +387,18 @@ function trayItemMatchesKnownAsset(
         return true
       }
     }
-    if (item.eaCandidates) {
+    // Base-game EA CASP IDs are <= 0xFFFFFFFF and come only from measured 1.130 outfit/base paths.
+    // Need at least MIN_EA_HOUSEHOLD_CASP_MATCHES distinct hits AND >= 50% hit rate so stray 32-bit
+    // numbers can never pass by chance.
+    if (item.eaCandidates && item.eaCandidates.size >= MIN_EA_HOUSEHOLD_CASP_MATCHES) {
+      let hits = 0
       for (const c of item.eaCandidates) {
         if (hasEaKey(eaIndex.tables, CC_TYPES.CASP, c)) {
-          return true
+          hits += 1
         }
+      }
+      if (hits >= MIN_EA_HOUSEHOLD_CASP_MATCHES && hits * 2 >= item.eaCandidates.size) {
+        return true
       }
     }
     return false
@@ -404,16 +413,9 @@ function trayItemMatchesKnownAsset(
         return true
       }
     }
-    if (item.eaCandidates) {
-      for (const c of item.eaCandidates) {
-        if (hasEaKey(eaIndex.tables, CC_TYPES.COBJ, c) || hasEaKey(eaIndex.tables, CC_TYPES.OBJD, c)) {
-          return true
-        }
-      }
-    }
     return false
   }
-  // Room items are not required to match a household/lot asset per §6.4.
+  // Room items do not need a household/lot asset match per §6.4.
   return true
 }
 

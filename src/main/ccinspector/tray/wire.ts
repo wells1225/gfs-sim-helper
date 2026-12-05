@@ -7,11 +7,25 @@ const MAX_32 = 0xffffffffn
 const MIN_EA_ID = 0x100n
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
 
+// Exact measured Sims 4 1.130 .householdbinary protobuf field paths carrying Sim CASP part IDs:
+// - 1.6.21.1.5.1: packed fixed64 outfit CASP part IDs (50/50 matched EA CASP on live 1.130)
+// - 1.6.28.5.1.1: varint genetic/base CASP part IDs (8/8 matched EA CASP on live 1.130)
+const HH_OUTFIT_CASP_PATH = [1, 6, 21, 1, 5, 1] as const
+const HH_BASE_CASP_PATH = [1, 6, 28, 5, 1, 1] as const
+
+function pathEquals(stack: readonly number[], expected: readonly number[]): boolean {
+  if (stack.length !== expected.length) return false
+  for (let i = 0; i < expected.length; i += 1) {
+    if (stack[i] !== expected[i]) return false
+  }
+  return true
+}
+
 export interface WireWalkResult {
   status: 'ok' | 'partial'
   /** All varint and fixed64 values strictly greater than 0xFFFFFFFF collected up to maxValues. */
   candidates: Set<bigint>
-  /** Nested 32-bit EA asset ID candidates (0x100..0xFFFFFFFF) used only for EA base-game Library verification. */
+  /** Measured 1.130 household outfit/base CASP part IDs (0x100..0xFFFFFFFF) from exact schema paths only. */
   eaCandidates: Set<bigint>
   /** Valid, sanitized UTF-8 string values at top-level field numbers (first valid string per field). */
   topStrings: Map<number, string>
@@ -82,8 +96,7 @@ function addCandidate(state: WalkState, value: bigint): boolean {
   return true
 }
 
-function addEaCandidate(state: WalkState, value: bigint, depth: number): void {
-  if (depth < 2) return
+function addEaCandidate(state: WalkState, value: bigint): void {
   if (value < MIN_EA_ID || value > MAX_32) return
   if (state.eaCandidates.size >= state.maxValues) return
   state.eaCandidates.add(value)
@@ -107,7 +120,14 @@ function tryPackedVarints(bytes: Uint8Array, start: number, end: number, out: bi
  * Walks one protobuf message slice `[start, end)`.
  * Returns true only if the slice parsed cleanly to `end` with valid wire tags and no truncation.
  */
-function walkMessage(bytes: Uint8Array, start: number, end: number, depth: number, state: WalkState): boolean {
+function walkMessage(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  depth: number,
+  path: number[],
+  state: WalkState
+): boolean {
   let pos = start
   const maxSteps = end - start
   let steps = 0
@@ -124,19 +144,23 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
     const wireType = Number(tagRead.value & 7n)
     const fieldNumber = tagRead.value >> 3n
     if (fieldNumber === 0n || fieldNumber > 0x1fffffffn) return false
+    const fNum = Number(fieldNumber)
 
     if (wireType === 0) {
       const valRead = readVarint(bytes, pos, end)
       if (!valRead) return false
       pos = valRead.next
       if (!addCandidate(state, valRead.value)) return false
-      addEaCandidate(state, valRead.value, depth)
+      path.push(fNum)
+      if (pathEquals(path, HH_BASE_CASP_PATH)) {
+        addEaCandidate(state, valRead.value)
+      }
+      path.pop()
     } else if (wireType === 1) {
       if (pos + 8 > end) return false
       const val = readFixed64(bytes, pos)
       pos += 8
       if (!addCandidate(state, val)) return false
-      addEaCandidate(state, val, depth)
     } else if (wireType === 5) {
       if (pos + 4 > end) return false
       pos += 4
@@ -154,7 +178,6 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
       if (lenNum === 0) continue
 
       if (depth === 0) {
-        const fNum = Number(fieldNumber)
         if (!state.topStrings.has(fNum)) {
           const decoded = tryDecodeUtf8String(bytes, subStart, subEnd)
           if (decoded !== null) {
@@ -162,6 +185,9 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
           }
         }
       }
+
+      path.push(fNum)
+      const isOutfitCaspPackedField = pathEquals(path, HH_OUTFIT_CASP_PATH)
 
       // Per §4.5: try nested message, packed varints, and packed fixed64 — keeping every valid result.
       if (depth < state.maxDepth) {
@@ -173,15 +199,19 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
           maxValues: state.maxValues - state.candidates.size,
           hitCap: false
         }
-        const nestedOk = walkMessage(bytes, subStart, subEnd, depth + 1, probeState)
+        const nestedOk = walkMessage(bytes, subStart, subEnd, depth + 1, path, probeState)
         if (probeState.hitCap) {
           for (const c of probeState.candidates) addCandidate(state, c)
           state.hitCap = true
+          path.pop()
           return false
         }
         if (nestedOk) {
           for (const c of probeState.candidates) {
-            if (!addCandidate(state, c)) return false
+            if (!addCandidate(state, c)) {
+              path.pop()
+              return false
+            }
           }
           for (const ec of probeState.eaCandidates) {
             if (state.eaCandidates.size < state.maxValues) {
@@ -194,18 +224,26 @@ function walkMessage(bytes: Uint8Array, start: number, end: number, depth: numbe
       const packedVarints: bigint[] = []
       if (tryPackedVarints(bytes, subStart, subEnd, packedVarints)) {
         for (const v of packedVarints) {
-          if (!addCandidate(state, v)) return false
-          addEaCandidate(state, v, depth)
+          if (!addCandidate(state, v)) {
+            path.pop()
+            return false
+          }
         }
       }
 
       if (lenNum >= 8 && lenNum % 8 === 0) {
         for (let p = subStart; p < subEnd; p += 8) {
           const val = readFixed64(bytes, p)
-          if (!addCandidate(state, val)) return false
-          addEaCandidate(state, val, depth)
+          if (!addCandidate(state, val)) {
+            path.pop()
+            return false
+          }
+          if (isOutfitCaspPackedField) {
+            addEaCandidate(state, val)
+          }
         }
       }
+      path.pop()
     } else {
       // Wire types 3, 4, 6, 7 are unsupported -> partial.
       return false
@@ -243,7 +281,7 @@ export function walkProtobufWire(
     }
   }
 
-  const ok = walkMessage(bytes, 0, bytes.byteLength, 0, state)
+  const ok = walkMessage(bytes, 0, bytes.byteLength, 0, [], state)
   return {
     status: ok && !state.hitCap ? 'ok' : 'partial',
     candidates: state.candidates,
