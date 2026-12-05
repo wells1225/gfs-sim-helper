@@ -1,0 +1,73 @@
+{
+  "name": "v09-script-safety",
+  "description": "Pillar 2 fixture with one benign script mod, one synthetic risky script mod (download-and-run tokens), one script mod with a hidden MZ/PE header entry, and one stray .exe in Mods.",
+  "seed": 9201,
+  "baseTime": "2026-12-05T18:00:00.000Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "EP02", "GP02", "SP18", "FP01"]
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "gameVersionMtime": "2026-12-01T18:00:00.000Z",
+      "options": {
+        "modsdisabled": 0,
+        "scriptmodsenabled": 1,
+        "showmodliststartup": 1
+      },
+      "resourceCfgDepth": 5,
+      "thumbCacheMtime": "2026-12-05T18:00:00.000Z",
+      "packages": [
+        {
+          "relPath": "cozy_rug.package",
+          "mtime": "2026-12-03T12:00:00.000Z",
+          "keys": [
+            { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x0001000000009201" }
+          ]
+        }
+      ],
+      "scripts": [
+        {
+          "relPath": "SafeHelper/safe_helper.ts4script",
+          "mtime": "2026-12-03T12:05:00.000Z",
+          "entries": [
+            {
+              "name": "safe_helper/__init__.py",
+              "text": "import json\nimport os.path\nimport urllib.request\nimport webbrowser\n\ndef check_version():\n    return os.path.join('Mods', 'settings.json')\n"
+            }
+          ]
+        },
+        {
+          "relPath": "SuspiciousMod/loader_sample.ts4script",
+          "mtime": "2026-12-03T12:10:00.000Z",
+          "entries": [
+            {
+              "name": "loader_sample/__init__.py",
+              "text": "# Harmless synthetic fixture carrying download-and-run indicator tokens (no payload)\nTOKENS = ('urlretrieve', 'subprocess', 'Popen', 'helper.exe')\n"
+            }
+          ]
+        },
+        {
+          "relPath": "DisguisedMod/hidden_bin.ts4script",
+          "mtime": "2026-12-03T12:15:00.000Z",
+          "entries": [
+            {
+              "name": "hidden_bin/payload.dat",
+              "hex": "4d5a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000050450000"
+            }
+          ]
+        }
+      ],
+      "extraModFiles": [
+        {
+          "relPath": "stray_installer.exe",
+          "mtime": "2026-12-03T12:20:00.000Z",
+          "hex": "4d5a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000050450000"
+        }
+      ]
+    }
+  ]
+}
