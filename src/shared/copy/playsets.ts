@@ -40,7 +40,17 @@ export const PLAY_SETS_COPY = {
   noSetsYet: 'No play sets saved yet. Save your current mods to switch back to them later.',
   homeCardTitle: 'Play sets',
   homeCardOpenButton: 'Open Play sets',
-  unreadableNotice: 'We could not read your saved play sets list, so we are starting fresh. Your old file was kept safe.'
+  unreadableNotice: 'We could not read your saved play sets list, so we are starting fresh. Your old file was kept safe.',
+  saveFailed: 'Something went wrong while saving your play set.',
+  renameFailed: 'Something went wrong while renaming your play set.',
+  removeFailed: 'Something went wrong while removing that play set.',
+  previewFailed: 'Something went wrong while checking that play set.',
+  switchFailed: 'Something went wrong while switching play sets.',
+  restoreAllFailed: 'Something went wrong while restoring your mods.',
+  modsOffFailed: 'Something went wrong while switching mods off.',
+  modsOnFailed: 'Something went wrong while turning your mods back on.',
+  movesFailedTitle: 'Some mods could not be moved',
+  moveFailedFallback: 'Could not move.'
 } as const
 
 export interface PlaySetPreviewSectionCopy {

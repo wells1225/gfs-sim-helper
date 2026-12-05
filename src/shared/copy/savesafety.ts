@@ -52,6 +52,43 @@ export function verBackupsLine(ver: VerBackups): string {
   return `The game also keeps up to 5 older versions of each save. ${ver.slotsWithBackups} of your ${ver.slots} ${noun} them.`
 }
 
+/** The Play button's words while Play runs, which may include the before-play copy (§5.3.1). */
+export const SAVING_BEFORE_PLAY_TEXT = 'Saving a copy of your saves first…'
+
+/** Calm notice beside the Play button when the game started without a before-play copy (§5.3.1). */
+export function beforePlayNotMadeNotice(
+  why: Extract<BeforePlayCopy, { kind: 'not-made' }>['why']
+): SaveSafetyNoticeWords {
+  switch (why) {
+    case 'disk-full':
+      return {
+        title: 'The game is starting, but a save copy could not be made',
+        detail: 'Not enough free disk space for a before-play copy. Your existing saves were not changed.',
+        tone: 'warn'
+      }
+    case 'too-big':
+      return {
+        title: 'The game is starting without an automatic save copy',
+        detail: 'Your saves and households are larger than the automatic limit. You can still make a copy on Save copies.',
+        tone: 'info'
+      }
+    case 'game-running':
+    case 'game-state-unknown':
+      return {
+        title: 'The game is starting without a fresh save copy',
+        detail: 'We could not confirm the game was closed before copying, so your saves were left untouched.',
+        tone: 'info'
+      }
+    case 'no-folder':
+    case 'error':
+      return {
+        title: 'The game is starting, but a save copy could not be made',
+        detail: 'Nothing of yours was changed. You can make a copy by hand on Save copies.',
+        tone: 'info'
+      }
+  }
+}
+
 /** Calm summary of the last before-play save copy outcome for the Save copies screen. */
 export function beforePlayLastNotice(outcome: BeforePlayCopy): SaveSafetyNoticeWords | null {
   if (outcome.kind === 'made') {

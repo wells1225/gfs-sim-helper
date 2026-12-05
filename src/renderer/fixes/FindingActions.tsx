@@ -8,7 +8,7 @@ import { Button } from '../components/ui/button.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
-import { FIX_BUTTON_LABEL, UNEXPECTED_COPY, progressCopy, refusalMessage, type RefusalCopy } from './words.ts'
+import { UNEXPECTED_COPY, fixButtonLabel, progressCopy, refusalMessage, type RefusalCopy } from './words.ts'
 
 /**
  * What "Try again" repeats: the fix itself, or the undo of one entry. `neverRan` marks an undo from a stopped card
@@ -374,7 +374,7 @@ export function FindingActions({
             variant={makerProject ? 'outline' : 'default'}
             onClick={() => void runFix(req.fix)}
           >
-            {FIX_BUTTON_LABEL[req.fix]}
+            {fixButtonLabel(finding.rule, req.fix)}
           </Button>
         ))}
       </div>

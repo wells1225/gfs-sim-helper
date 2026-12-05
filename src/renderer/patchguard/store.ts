@@ -7,7 +7,6 @@ export const PLAY_CHECK_DELAY_MS = 60_000
 
 export type PlayNotice =
   | { kind: 'refused'; why: Extract<PlayAnswer, { kind: 'refused' }>['why'] }
-  | { kind: 'save-copy-not-made'; why: Extract<BeforePlayCopy, { kind: 'not-made' }>['why'] }
   | { kind: 'did-not-open' }
 
 export type AutoSaveCopyState =
@@ -23,6 +22,8 @@ export interface PatchGuardSnapshot {
   starting: boolean
   playNotice: PlayNotice | null
   riskyStop: RiskyScript[] | null
+  /** What the last started Play said about the before-play save copy (§5.3.1). */
+  saveCopy: BeforePlayCopy | null
   bannerMounted: boolean
   autoSaveCopyVersion: string | null
   autoSaveCopy: AutoSaveCopyState
@@ -35,6 +36,7 @@ const INITIAL_SNAPSHOT: PatchGuardSnapshot = {
   starting: false,
   playNotice: null,
   riskyStop: null,
+  saveCopy: null,
   bannerMounted: false,
   autoSaveCopyVersion: null,
   autoSaveCopy: { status: 'idle' }
@@ -48,6 +50,8 @@ export class PatchGuardStore {
   private checkTimer: ReturnType<typeof setTimeout> | null = null
   private bannerCount = 0
   private playButtonCount = 0
+  /** Whether the latest Play attempt already overrode the game-updated stop, so Play anyway keeps it. */
+  private lastIgnoreUpdate = false
 
   constructor(api: SimsHelperApi) {
     this.api = api
@@ -162,12 +166,22 @@ export class PatchGuardStore {
     }
   }
 
+  /** "Play anyway" on the risk stop: skips the risk check and keeps the game-updated override if this attempt had it. */
+  playAnyway(): Promise<PlayAnswer> {
+    return this.play(this.lastIgnoreUpdate, true)
+  }
+
+  clearSaveCopy(): void {
+    if (this.snapshot.saveCopy !== null) this.update({ saveCopy: null })
+  }
+
   async play(ignoreUpdate: boolean, ignoreRisk?: boolean): Promise<PlayAnswer> {
     if (this.snapshot.starting) {
       return { kind: 'refused', why: 'error' }
     }
     this.clearTimer()
-    this.update({ starting: true, playNotice: null, riskyStop: null })
+    this.lastIgnoreUpdate = ignoreUpdate
+    this.update({ starting: true, playNotice: null, riskyStop: null, saveCopy: null })
     try {
       const answer = await this.api.invoke(
         'patchguard:play',
@@ -186,11 +200,7 @@ export class PatchGuardStore {
         this.update({ starting: false, riskyStop: null, playNotice: { kind: 'refused', why: answer.why } })
         return answer
       }
-      const saveCopyNotice: PlayNotice | null =
-        answer.saveCopy && answer.saveCopy.kind === 'not-made'
-          ? { kind: 'save-copy-not-made', why: answer.saveCopy.why }
-          : null
-      this.update({ starting: false, riskyStop: null, playNotice: saveCopyNotice })
+      this.update({ starting: false, riskyStop: null, saveCopy: answer.saveCopy ?? null })
       this.checkTimer = setTimeout(() => {
         this.checkTimer = null
         void this.api

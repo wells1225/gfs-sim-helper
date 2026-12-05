@@ -36,6 +36,8 @@ export interface PlaySetsProps {
 
 interface SharedPlaySetsStore {
   state: PlaySetsState | null
+  /** Goes up on every publish, so an older playsets:state reply never overwrites newer state from an action. */
+  version: number
   listeners: Set<() => void>
   inflight: Promise<void> | null
 }
@@ -45,7 +47,7 @@ const storesByApi = new WeakMap<object, SharedPlaySetsStore>()
 function storeFor(api: object): SharedPlaySetsStore {
   let store = storesByApi.get(api)
   if (!store) {
-    store = { state: null, listeners: new Set(), inflight: null }
+    store = { state: null, version: 0, listeners: new Set(), inflight: null }
     storesByApi.set(api, store)
   }
   return store
@@ -54,10 +56,12 @@ function storeFor(api: object): SharedPlaySetsStore {
 function publishState(api: object, next: PlaySetsState): void {
   const store = storeFor(api)
   store.state = next
+  store.version += 1
   for (const listener of store.listeners) listener()
 }
 
-function usePlaySetsState(active: boolean) {
+/** refreshOnMount re-reads even when cached state exists, so outside changes (like a History undo) show up. */
+function usePlaySetsState(active: boolean, refreshOnMount = false) {
   const api = useOptionalApi()
   const [state, setLocalState] = useState<PlaySetsState | null>(() => (api ? storeFor(api).state : null))
 
@@ -75,10 +79,11 @@ function usePlaySetsState(active: boolean) {
   const refresh = useCallback(async () => {
     if (!active || !api) return
     const store = storeFor(api)
+    const versionAtStart = store.version
     const run = api
       .invoke('playsets:state')
       .then((next) => {
-        publishState(api, next)
+        if (store.version === versionAtStart) publishState(api, next)
       })
       .catch(() => {
         // Keep previous state if the call fails
@@ -96,13 +101,13 @@ function usePlaySetsState(active: boolean) {
     const onChange = () => setLocalState(store.state)
     store.listeners.add(onChange)
     setLocalState(store.state)
-    if (store.state === null && store.inflight === null) {
+    if ((refreshOnMount || store.state === null) && store.inflight === null) {
       void refresh()
     }
     return () => {
       store.listeners.delete(onChange)
     }
-  }, [active, api, refresh])
+  }, [active, api, refresh, refreshOnMount])
 
   return { api, state, setState, refresh }
 }
@@ -135,7 +140,7 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
         setError(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setError('Something went wrong while turning your mods back on.')
+      setError(PLAY_SETS_COPY.modsOnFailed)
     } finally {
       setBusy(false)
     }
@@ -210,7 +215,7 @@ export function PlaySetsHomeCard({ enabled }: PlaySetsProps = {}) {
 /** Pillar 4 route screen. Renders nothing while PLAY_SETS_READY is false. */
 export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   const active = enabled ?? PLAY_SETS_READY
-  const { api, state, setState, refresh } = usePlaySetsState(active)
+  const { api, state, setState, refresh } = usePlaySetsState(active, true)
   const { scan, setScan } = useSession()
   const { go } = useNav()
 
@@ -252,7 +257,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice('Something went wrong while saving your play set.')
+      setNotice(PLAY_SETS_COPY.saveFailed)
     } finally {
       setBusy(false)
     }
@@ -274,7 +279,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice('Something went wrong while renaming your play set.')
+      setNotice(PLAY_SETS_COPY.renameFailed)
     } finally {
       setBusy(false)
     }
@@ -289,7 +294,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       if (res.ok) setState(res.value)
       else setNotice(playSetRefusalWords(res.refusal))
     } catch {
-      setNotice('Something went wrong while removing that play set.')
+      setNotice(PLAY_SETS_COPY.removeFailed)
     } finally {
       setBusy(false)
     }
@@ -310,7 +315,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice('Something went wrong while checking that play set.')
+      setNotice(PLAY_SETS_COPY.previewFailed)
     } finally {
       setBusy(false)
     }
@@ -336,7 +341,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         await refresh()
       }
     } catch {
-      setNotice('Something went wrong while switching play sets.')
+      setNotice(PLAY_SETS_COPY.switchFailed)
     } finally {
       setBusy(false)
     }
@@ -361,7 +366,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         await refresh()
       }
     } catch {
-      setNotice('Something went wrong while restoring your mods.')
+      setNotice(PLAY_SETS_COPY.restoreAllFailed)
     } finally {
       setBusy(false)
     }
@@ -383,7 +388,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice('Something went wrong while switching mods off.')
+      setNotice(PLAY_SETS_COPY.modsOffFailed)
     } finally {
       setBusy(false)
     }
@@ -404,7 +409,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice('Something went wrong while turning your mods back on.')
+      setNotice(PLAY_SETS_COPY.modsOnFailed)
     } finally {
       setBusy(false)
     }
@@ -436,12 +441,12 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
 
       {failedMoves.length > 0 && (
         <Alert variant="warn" role="status">
-          <AlertTitle>Some mods could not be moved</AlertTitle>
+          <AlertTitle>{PLAY_SETS_COPY.movesFailedTitle}</AlertTitle>
           <AlertDescription>
             <ul className="mt-1 list-disc pl-4 text-sm">
               {failedMoves.map((m, idx) => (
                 <li key={`${m.did}-${m.groupId}-${idx}`}>
-                  {m.label}: {m.refusal ? playSetRefusalWords({ why: 'fix', refusal: m.refusal }) : 'Could not move.'}
+                  {m.label}: {m.refusal ? playSetRefusalWords({ why: 'fix', refusal: m.refusal }) : PLAY_SETS_COPY.moveFailedFallback}
                 </li>
               ))}
             </ul>
