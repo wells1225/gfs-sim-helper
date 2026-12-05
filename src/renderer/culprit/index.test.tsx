@@ -22,8 +22,8 @@ function culpritFinding(id: string) {
 }
 
 describe('CulpritSlot', () => {
-  it('renders nothing while CULPRIT_READY is false', () => {
-    const { container } = render(<CulpritSlot scan={sampleScan({ culprit: REPORT, findings: [culpritFinding('a')] })} />)
+  it('renders nothing when enabled is false', () => {
+    const { container } = render(<CulpritSlot enabled={false} scan={sampleScan({ culprit: REPORT, findings: [culpritFinding('a')] })} />)
     expect(container).toBeEmptyDOMElement()
   })
 

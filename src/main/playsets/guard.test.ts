@@ -119,12 +119,12 @@ describe('isPlaySetsRequest', () => {
 })
 
 describe('refusalBeforeChange', () => {
-  it('defaults to PLAY_SETS_READY (false) when ready is omitted and refuses not-ready first', async () => {
+  it('defaults to PLAY_SETS_READY (true) when ready is omitted and moves past not-ready', async () => {
     const isRecovering = vi.fn(async () => true)
     const isFiftyFiftyRunning = vi.fn(async () => true)
     const { ready: _omit, ...depsWithoutReady } = baseDeps({ isRecovering, isFiftyFiftyRunning })
-    expect(await refusalBeforeChange(depsWithoutReady, null)).toEqual({ why: 'not-ready' })
-    expect(isRecovering).not.toHaveBeenCalled()
+    expect(await refusalBeforeChange(depsWithoutReady, null)).toEqual({ why: 'recovering' })
+    expect(isRecovering).toHaveBeenCalledTimes(1)
     expect(isFiftyFiftyRunning).not.toHaveBeenCalled()
   })
 

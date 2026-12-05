@@ -38,8 +38,8 @@ function doneReport(hits: CulpritHit[]): CulpritReport {
 }
 
 describe('culpritPackage', () => {
-  it('returns [] while CULPRIT_READY is false', () => {
-    expect(culpritPackage(scanWith(doneReport([hit()])))).toEqual([])
+  it('returns [] when enabled is false', () => {
+    expect(culpritPackage(scanWith(doneReport([hit()])), { enabled: false })).toEqual([])
   })
 
   it('returns [] when the report is off or has no hits', () => {
@@ -99,8 +99,11 @@ describe('culpritPackage', () => {
     expect(culpritPackage(named, { enabled: true })).toEqual([])
   })
 
-  it('is registered in RULES and returns [] there while the flag is off', () => {
-    expect(runAllRules(scanWith(doneReport([hit()]))).filter((f) => f.rule === 'culprit-package')).toEqual([])
+  it('is registered in RULES and runs there with the shipped flag on', () => {
+    const scan = scanWith(doneReport([hit()]))
+    const fromRules = runAllRules(scan).filter((f) => f.rule === 'culprit-package')
+    expect(fromRules).toHaveLength(1)
+    expect(fromRules).toEqual(culpritPackage(scan, { enabled: true }))
   })
 })
 

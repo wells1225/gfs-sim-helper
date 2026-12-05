@@ -143,7 +143,7 @@ describe('patchguard play', () => {
 
     expect(await playGame(ctx, { ignoreUpdate: true })).toEqual({
       kind: 'started',
-      saveCopy: { kind: 'not-needed', why: 'not-ready' }
+      saveCopy: { kind: 'not-made', why: 'no-folder' }
     })
     expect(opened).toEqual([exePath])
   })
@@ -156,7 +156,7 @@ describe('patchguard play', () => {
 
     expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({
       kind: 'started',
-      saveCopy: { kind: 'not-needed', why: 'not-ready' }
+      saveCopy: { kind: 'not-made', why: 'no-folder' }
     })
     expect(opened).toEqual([exePath])
     await expect(stat(join(paths.stateDir, 'game-version.json'))).rejects.toThrow()

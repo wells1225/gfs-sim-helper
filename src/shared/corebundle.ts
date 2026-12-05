@@ -1,11 +1,12 @@
 import type { FixRefusal, LogKind } from './model.ts'
 
-// Readiness flags: all false until the v0.9.0 Release PR flips each pillar whose live checks pass.
+// Readiness flags: live since v0.9.0 after the live-PC checklist in docs/plan/v0.9.0-core-bundle.md §9 passed on
+// Sims 4 1.130.60.1030. When one is false, that pillar's channels, rules and screens stay off.
 // Defined here (and re-exported from src/shared/model.ts) so guard.ts avoids circular runtime imports.
-export const CULPRIT_READY: boolean = false
-export const SCRIPT_SAFETY_READY: boolean = false
-export const SAVE_SAFETY_READY: boolean = false
-export const PLAY_SETS_READY: boolean = false
+export const CULPRIT_READY: boolean = true
+export const SCRIPT_SAFETY_READY: boolean = true
+export const SAVE_SAFETY_READY: boolean = true
+export const PLAY_SETS_READY: boolean = true
 
 export const CORE_CAPS = {
   // Pillar 1

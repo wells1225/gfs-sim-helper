@@ -11,7 +11,7 @@ function baseScan(): Omit<Scan, 'findings'> {
 }
 
 describe('riskyScript rule (§5.2.4)', () => {
-  it('returns [] when disabled (default SCRIPT_SAFETY_READY = false)', () => {
+  it('returns [] when enabled is false', () => {
     const scan: Omit<Scan, 'findings'> = {
       ...baseScan(),
       scriptSafety: {
@@ -30,7 +30,7 @@ describe('riskyScript rule (§5.2.4)', () => {
         tookMs: 5
       }
     }
-    expect(riskyScript(scan)).toEqual([])
+    expect(riskyScript(scan, { enabled: false })).toEqual([])
   })
 
   it('emits one top-severity finding per risky script with set-aside-files fix', () => {
@@ -88,7 +88,7 @@ describe('riskyScript rule (§5.2.4)', () => {
 })
 
 describe('strayProgram rule (§5.2.4)', () => {
-  it('returns [] when disabled (default SCRIPT_SAFETY_READY = false)', () => {
+  it('returns [] when enabled is false', () => {
     const exe: ModFile = {
       relPath: 'evil.exe',
       kind: 'other',
@@ -103,7 +103,7 @@ describe('strayProgram rule (§5.2.4)', () => {
       ...base,
       inventory: { ...base.inventory, files: [exe] }
     }
-    expect(strayProgram(scan)).toEqual([])
+    expect(strayProgram(scan, { enabled: false })).toEqual([])
   })
 
   it('flags every STRAY_PROGRAM_EXTENSIONS file with kind other and ignores normal files', () => {

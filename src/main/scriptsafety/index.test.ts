@@ -63,9 +63,9 @@ function makeInventory(files: ModFile[]): Inventory {
 }
 
 describe('checkScripts (§5.2.1, §5.2.3)', () => {
-  it('returns off: not-ready when disabled (default SCRIPT_SAFETY_READY = false)', async () => {
+  it('returns off: not-ready when disabled', async () => {
     const folder = await makeTempSimsFolder()
-    const report = await checkScripts({ folderPath: folder, inventory: makeInventory([]) })
+    const report = await checkScripts({ folderPath: folder, inventory: makeInventory([]) }, { enabled: false })
     expect(report).toEqual({ status: 'off', why: 'not-ready' })
   })
 

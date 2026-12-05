@@ -31,7 +31,7 @@ const SETTINGS: SaveSafetySettings = {
   }
 }
 
-test('SaveSafetyControls stays hidden on Save copies while SAVE_SAFETY_READY is false', async () => {
+test('SaveSafetyControls is shown on Save copies only once SAVE_SAFETY_READY', async () => {
   const running = await launchApp()
   try {
     await stubIpc(running.app, {

@@ -62,7 +62,7 @@ const NO_TRANSITIONS = `(() => {
   else window.addEventListener('DOMContentLoaded', attach, { once: true });
 })();`
 
-test('ScriptRiskStop stays hidden while SCRIPT_SAFETY_READY is false', async () => {
+test('ScriptRiskStop is shown only once SCRIPT_SAFETY_READY', async () => {
   const running = await launchApp()
   try {
     const scan = sampleScan()

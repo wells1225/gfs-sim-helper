@@ -47,7 +47,8 @@ function renderScreen(answers: FakeApiAnswers = {}): FakeApi {
   return api
 }
 
-const changing = (api: FakeApi) => api.calls.filter((c) => c.channel !== 'savecopies:list')
+const READS = new Set(['savecopies:list', 'savesafety:settings'])
+const changing = (api: FakeApi) => api.calls.filter((c) => !READS.has(c.channel))
 
 describe('SaveCopiesScreen', () => {
   it('shows an empty list and changes nothing until she clicks', async () => {

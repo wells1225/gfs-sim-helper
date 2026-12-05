@@ -93,7 +93,7 @@ test.describe('shots', () => {
         }
       })
       await openPlaySets(running)
-      await expect(running.page.getByText('Mods are switched off.')).toBeVisible()
+      await expect(running.page.getByRole('heading', { name: 'Mods are switched off.' })).toBeVisible()
       expect(running.consoleErrors).toEqual([])
       await shoot(running.page, PR_SLUG, 'play-sets-mods-off')
     } finally {

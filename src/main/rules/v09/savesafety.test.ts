@@ -4,7 +4,7 @@ import { sampleScan } from '../../../shared/testing/sample.ts'
 import { cloudOnlyFiles, eaLaunchError } from './savesafety.ts'
 
 describe('v0.9.0 save-safety rules (§5.3.2, §5.3.4)', () => {
-  it('returns [] when SAVE_SAFETY_READY is false (default)', () => {
+  it('returns [] when enabled is false', () => {
     const { findings: _f, ...base } = sampleScan()
     const scan = {
       ...base,
@@ -15,8 +15,8 @@ describe('v0.9.0 save-safety rules (§5.3.2, §5.3.4)', () => {
         eaErrors: [{ id: 'corrupt-marketplace-data' as const, code: '85262c58', logFile: 'lastException.txt' }]
       }
     }
-    expect(cloudOnlyFiles(scan)).toEqual([])
-    expect(eaLaunchError(scan)).toEqual([])
+    expect(cloudOnlyFiles(scan, { enabled: false })).toEqual([])
+    expect(eaLaunchError(scan, { enabled: false })).toEqual([])
   })
 
   it('raises cloud-only-files warning with no fix button when onlineOnly > 0', () => {

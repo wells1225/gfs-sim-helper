@@ -190,7 +190,9 @@ describe('PlayButton', () => {
     expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument()
     cleanup()
 
-    renderPlay({ 'patchguard:play': () => new Promise<PlayAnswer>((resolve) => (finish = resolve)) })
+    renderPlay({ 'patchguard:play': () => new Promise<PlayAnswer>((resolve) => (finish = resolve)) }, true, {
+      saveSafetyEnabled: false
+    })
     await user.click(screen.getByRole('button', { name: 'Play' }))
     expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled()
     expect(screen.queryByText('Saving a copy of your saves first…')).toBeNull()

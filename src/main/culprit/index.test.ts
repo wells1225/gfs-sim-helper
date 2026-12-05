@@ -79,9 +79,12 @@ function done(report: CulpritReport): Extract<CulpritReport, { status: 'done' }>
 const KEY_TEXT = `missing resource ${KEY_TYPE.toString(16)}!00000000!${INSTANCE.toString(16)}`
 
 describe('findCulprits gates and off states', () => {
-  it('is off: not-ready while CULPRIT_READY is false and no override is given', async () => {
+  it('is off: not-ready when enabled is false', async () => {
     const inventory = await inventoryOf([])
-    expect(await findCulprits({ folderPath, inventory, logs: [logReport('a.txt')] })).toEqual({ status: 'off', why: 'not-ready' })
+    expect(await findCulprits({ folderPath, inventory, logs: [logReport('a.txt')] }, { enabled: false })).toEqual({
+      status: 'off',
+      why: 'not-ready'
+    })
   })
 
   it('is off: no-logs without error logs (a crash log carries no clue)', async () => {
