@@ -1,0 +1,139 @@
+{
+  "name": "v09-culprit",
+  "description": "Crash-to-Culprit v2: a Better Exceptions report naming one .package (plus its full mod list, which must be ignored), and a lastException holding a tuning class name held by one package, a resource key held by packages in two groups (ambiguous), an instance id held only by a package newer than the log, and a frame inside an app-installed 'Sims Helper - ' folder.",
+  "seed": 9091,
+  "baseTime": "2026-11-20T20:00:00.000Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"]
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "gameVersionMtime": "2026-11-10T18:00:00.000Z",
+      "options": {
+        "modsdisabled": 0,
+        "scriptmodsenabled": 1,
+        "showmodliststartup": 1
+      },
+      "resourceCfgDepth": 5,
+      "thumbCacheMtime": "2026-11-20T20:00:00.000Z",
+      "packages": [
+        {
+          "relPath": "CAS/Hair/long_wavy_hair.package",
+          "mtime": "2026-11-15T12:00:00.000Z",
+          "keys": [{ "type": "0x034AEECB", "group": "0x00000000", "instance": "0x8D2F1A0B3C4E5F61" }]
+        },
+        {
+          "relPath": "CAS/Tops/cozy_sweater.package",
+          "mtime": "2026-11-15T12:01:00.000Z",
+          "keys": [{ "type": "0x034AEECB", "group": "0x00000000", "instance": "0x8D2F1A0B3C4E5F62" }]
+        },
+        {
+          "relPath": "Gameplay/loot_override.package",
+          "mtime": "2026-11-15T12:02:00.000Z",
+          "keys": [{ "type": "0x0C772E27", "group": "0x00000000", "instance": "0x94E0617DD83CD213" }]
+        },
+        {
+          "relPath": "Shared A/shared_a.package",
+          "mtime": "2026-11-15T12:03:00.000Z",
+          "keys": [{ "type": "0x545AC67A", "group": "0x00000000", "instance": "0x00B2D882B9A0E1C8" }]
+        },
+        {
+          "relPath": "Shared B/shared_b.package",
+          "mtime": "2026-11-15T12:04:00.000Z",
+          "keys": [{ "type": "0x545AC67A", "group": "0x80000000", "instance": "0x00B2D882B9A0E1C8" }]
+        },
+        {
+          "relPath": "Updated/new_mod.package",
+          "mtime": "2026-11-22T09:00:00.000Z",
+          "keys": [{ "type": "0x6017E896", "group": "0x00000000", "instance": "0x7E5D3C1B2A496870" }]
+        }
+      ],
+      "scripts": [
+        {
+          "relPath": "Sims Helper - Fast Homework/fast_homework.ts4script",
+          "mtime": "2026-11-15T12:05:00.000Z",
+          "entries": ["fast_homework/__init__.pyc", "fast_homework/main.pyc"]
+        }
+      ],
+      "logs": {
+        "lastExceptions": [
+          {
+            "fileName": "lastException_63887300001.txt",
+            "mtime": "2026-11-20T19:42:07.000Z",
+            "reports": [
+              {
+                "sessionId": "4e5f60718293a4b5c6d7e8f9",
+                "createTime": "2026-11-20 19:42:07",
+                "buildSignature": "Local.Unknown.Unknown.1.130.60.1030-1.200.000.999.Release",
+                "categoryId": "loot_ops.py:612",
+                "message": "Error applying loot <class 'sims4.tuning.instances.creator:Fixture_LootOverride'> (AttributeError: 'NoneType' object has no attribute 'sim_info')",
+                "tracebackLines": [
+                  "  File \"T:\\InGame\\Gameplay\\Scripts\\Server\\interactions\\utils\\loot_ops.py\", line 612, in apply_to_resolver",
+                  "AttributeError: 'NoneType' object has no attribute 'sim_info'"
+                ]
+              },
+              {
+                "sessionId": "4e5f60718293a4b5c6d7e8f9",
+                "createTime": "2026-11-20 19:42:09",
+                "buildSignature": "Local.Unknown.Unknown.1.130.60.1030-1.200.000.999.Release",
+                "categoryId": "resource_loader.py:88",
+                "message": "Could not load resource 545AC67A!00000000!00B2D882B9A0E1C8 or object 0x7E5D3C1B2A496870 (KeyError)",
+                "tracebackLines": [
+                  "  File \"T:\\InGame\\Gameplay\\Scripts\\Core\\sims4\\resources.py\", line 88, in load",
+                  "KeyError: 0x7E5D3C1B2A496870"
+                ]
+              },
+              {
+                "sessionId": "4e5f60718293a4b5c6d7e8f9",
+                "createTime": "2026-11-20 19:42:11",
+                "buildSignature": "Local.Unknown.Unknown.1.130.60.1030-1.200.000.999.Release",
+                "categoryId": "main.py:14",
+                "message": "Exception in homework helper (ValueError: bad value)",
+                "tracebackLines": [
+                  "  File \"C:\\Users\\Player\\Documents\\Electronic Arts\\The Sims 4\\Mods\\Sims Helper - Fast Homework\\fast_homework.ts4script\\fast_homework\\main.py\", line 14, in on_homework",
+                  "ValueError: bad value"
+                ]
+              }
+            ]
+          }
+        ],
+        "betterExceptions": [
+          {
+            "fileName": "BE-ExceptionReport.html",
+            "mtime": "2026-11-20T19:51:15.000Z",
+            "createTime": "2026-11-20 19:51:12",
+            "buildSignature": "1.130.60.1030-1.200.000.999.Release",
+            "categoryId": "cas_part.py:301",
+            "possibleCause": "long_wavy_hair.package",
+            "confidence": 80,
+            "recommendedAction": "Update or remove long_wavy_hair.package.",
+            "rawReport": {
+              "sessionId": "5f60718293a4b5c6d7e8f9a0",
+              "createTime": "2026-11-20 19:51:12",
+              "buildSignature": "Local.Unknown.Unknown.1.130.60.1030-1.200.000.999.Release",
+              "categoryId": "cas_part.py:301",
+              "message": "Exception while loading CAS part (IndexError: list index out of range)",
+              "tracebackLines": [
+                "  File \"T:\\InGame\\Gameplay\\Scripts\\Server\\cas\\cas_part.py\", line 301, in load",
+                "  File \"C:\\Users\\Player\\AppData\\Local\\Temp\\cas_cache.py\", line 9, in read",
+                "IndexError: list index out of range"
+              ]
+            },
+            "modList": [
+              "CAS\\Hair\\long_wavy_hair.package*11/15/2026",
+              "CAS\\Tops\\cozy_sweater.package*11/15/2026",
+              "Gameplay\\loot_override.package*11/15/2026",
+              "Shared A\\shared_a.package*11/15/2026",
+              "Shared B\\shared_b.package*11/15/2026",
+              "Sims Helper - Fast Homework\\fast_homework.ts4script*11/15/2026"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

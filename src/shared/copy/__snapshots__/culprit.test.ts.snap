@@ -1,0 +1,41 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`culprit words > match the reviewed snapshot 1`] = `
+{
+  "button": "Set aside just this one and test",
+  "why": {
+    "holds-resource": "This file changes the part of the game the error mentions.",
+    "named-in-log": "The error report names this file.",
+  },
+  "words": {
+    "holds-resource: folder": {
+      "detail": "This file changes the part of the game the error mentions. That makes it worth testing, not proven. Set aside just this one and test: play for a while and see if the error comes back. Nothing is deleted, and you can undo it any time in History.",
+      "title": "“loot_override.package” in your “Gameplay” folder may be linked to an error",
+    },
+    "holds-resource: no group": {
+      "detail": "This file changes the part of the game the error mentions. That makes it worth testing, not proven. Set aside just this one and test: play for a while and see if the error comes back. Nothing is deleted, and you can undo it any time in History.",
+      "title": "“loot_override.package” may be linked to an error",
+    },
+    "named-in-log: CurseForge mod": {
+      "detail": "The error report names this file. So it is likely part of the problem, though one mod's error can sometimes show up while another mod is the real cause. Set aside just this one and test: play for a while and see if the error comes back. Nothing is deleted, and you can undo it any time in History.",
+      "title": "An error report points to “wicked_wardrobe.ts4script” from Wicked Wardrobe",
+    },
+    "named-in-log: folder": {
+      "detail": "The error report names this file. So it is likely part of the problem, though one mod's error can sometimes show up while another mod is the real cause. Set aside just this one and test: play for a while and see if the error comes back. Nothing is deleted, and you can undo it any time in History.",
+      "title": "An error report points to “long_hair.package” in your “Hair” folder",
+    },
+    "named-in-log: loose file": {
+      "detail": "The error report names this file. So it is likely part of the problem, though one mod's error can sometimes show up while another mod is the real cause. Set aside just this one and test: play for a while and see if the error comes back. Nothing is deleted, and you can undo it any time in History.",
+      "title": "An error report points to “long_hair.package”",
+    },
+    "summary: 1": {
+      "detail": "We read your recent error reports and found one file they lead to. Its card below has a button to set just that file aside and test.",
+      "title": "Your error reports point to one file",
+    },
+    "summary: 3": {
+      "detail": "We read your recent error reports and found the files they lead to. Each card below has a button to set just that file aside and test.",
+      "title": "Your error reports point to 3 files",
+    },
+  },
+}
+`;
