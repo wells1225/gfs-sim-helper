@@ -958,3 +958,47 @@ describe('a mod still in its zip is not installed (re-check 8)', () => {
     expect(only(withFiles([other('Notes/xml_injector_notes.txt')]), 'missing-dependency')).toEqual([])
   })
 })
+
+describe('v0.9.0 crash-without-cause post-step', () => {
+  it('drops crash-without-cause when saveSafety holds an EA error sighting with modsToBlame: false', () => {
+    const base = cleanScan({
+      logs: [crashLog()],
+      facts: { ...CLEAN_FACTS, options: { status: 'ok', mods: 'off', scriptMods: 'off' } }
+    })
+    // Without EA sighting, crash-without-cause is present alongside mods-off
+    expect(runRules(base).map((f) => f.rule)).toContain('crash-without-cause')
+    expect(runRules(base).map((f) => f.rule)).toContain('mods-off')
+
+    // With corrupt-marketplace-data (85262c58, modsToBlame: false), crash-without-cause is dropped, others stay
+    const withEa = {
+      ...base,
+      saveSafety: {
+        status: 'done' as const,
+        cloud: { status: 'not-checked' as const, why: 'not-windows' as const },
+        ver: null,
+        eaErrors: [{ id: 'corrupt-marketplace-data' as const, code: '85262c58', logFile: 'lastException.txt' }]
+      }
+    }
+    const after = runRules(withEa).map((f) => f.rule)
+    expect(after).not.toContain('crash-without-cause')
+    expect(after).toContain('mods-off')
+  })
+
+  it('keeps crash-without-cause when saveSafety is off or has no EA error sightings', () => {
+    const base = cleanScan({ logs: [crashLog()] })
+    expect(
+      runRules({ ...base, saveSafety: { status: 'off', why: 'not-ready' } }).map((f) => f.rule)
+    ).toContain('crash-without-cause')
+    expect(
+      runRules({
+        ...base,
+        saveSafety: {
+          status: 'done',
+          cloud: { status: 'not-checked', why: 'not-in-onedrive' },
+          ver: null,
+          eaErrors: []
+        }
+      }).map((f) => f.rule)
+    ).toContain('crash-without-cause')
+  })
+})

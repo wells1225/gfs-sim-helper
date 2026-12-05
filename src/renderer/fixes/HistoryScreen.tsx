@@ -433,6 +433,9 @@ export function HistoryScreen() {
                         {entry.undo === 'cannot-undo' && entry.action === 'clear-caches' && (
                           <span>· Rebuilt automatically by the game</span>
                         )}
+                        {entry.undo === 'cannot-undo' && entry.action === 'turn-mods-off' && (
+                          <span>· Use Turn mods back on</span>
+                        )}
                       </div>
                     </div>
 
@@ -522,6 +525,89 @@ export function HistoryScreen() {
                               <span className="font-medium text-foreground">{entry.summary}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatEntryTimestamp(entry.at)}
+                              </span>
+                            </div>
+                            <div>{renderEntryStatus(entry)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </Card>
+              )
+            }
+
+            if (row.kind === 'play-set') {
+              const expanded = Boolean(expandedSessions[`ps:${row.switchId}`])
+              const changeLabel =
+                row.entries.length === 1 ? '1 change' : `${row.entries.length} changes`
+              const isModsOff = row.setId === null && row.entries.some((e) => e.action === 'turn-mods-off')
+              return (
+                <Card key={`ps-${row.switchId}`} className="gap-3 px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Layers className="size-4 text-primary" aria-hidden="true" />
+                        <span className="text-[0.9375rem] font-semibold text-foreground">
+                          {isModsOff ? 'Play without mods' : 'Play set'}
+                        </span>
+                        <Badge variant="secondary" className="tabular-nums">
+                          {changeLabel}
+                        </Badge>
+                        {row.allUndone && (
+                          <Badge variant="secondary" className="text-muted-foreground">
+                            Undone
+                          </Badge>
+                        )}
+                        {row.needsAttention && <Badge variant="warn">Needs attention</Badge>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="size-3.5" aria-hidden="true" />
+                          {formatEntryTimestamp(row.latestAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={expanded}
+                      onClick={() => toggleSession(`ps:${row.switchId}`)}
+                    >
+                      {expanded ? (
+                        <>
+                          Hide details
+                          <ChevronUp className="size-4" aria-hidden="true" />
+                        </>
+                      ) : (
+                        <>
+                          Show details
+                          <ChevronDown className="size-4" aria-hidden="true" />
+                        </>
+                      )}
+                    </Button>
+                  </div>
+
+                  {expanded && (
+                    <>
+                      <Separator />
+                      <div className="flex flex-col gap-2.5">
+                        {row.entries.map((entry) => (
+                          <div
+                            key={entry.id}
+                            id={`history-entry-${entry.id}`}
+                            tabIndex={-1}
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-none"
+                          >
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-medium text-foreground">{entry.summary}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {formatEntryTimestamp(entry.at)}
+                                {entry.undo === 'cannot-undo' && entry.action === 'turn-mods-off'
+                                  ? ' · Use Turn mods back on'
+                                  : ''}
                               </span>
                             </div>
                             <div>{renderEntryStatus(entry)}</div>

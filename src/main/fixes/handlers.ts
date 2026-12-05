@@ -26,7 +26,7 @@ export type FixChannel =
  * Fails closed: only a missing file, or a file that plainly says the test is over, lets a fix through.
  * A file that is there but cannot be read or understood counts as a test in progress.
  */
-async function isFiftyFiftyRunning(stateDir: string): Promise<boolean> {
+export async function isFiftyFiftyRunning(stateDir: string): Promise<boolean> {
   let raw: string
   try {
     raw = await readFile(join(stateDir, 'fiftyfifty.json'), 'utf8')
@@ -43,7 +43,7 @@ async function isFiftyFiftyRunning(stateDir: string): Promise<boolean> {
   }
 }
 
-async function readSavedFolderPath(stateDir: string): Promise<string | null> {
+export async function readSavedFolderPath(stateDir: string): Promise<string | null> {
   try {
     const raw = await readFile(join(stateDir, 'settings.json'), 'utf8')
     const parsed: unknown = JSON.parse(raw)

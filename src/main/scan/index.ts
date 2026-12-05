@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import type { CulpritReport, SaveSafetyFacts, ScriptSafetyReport } from '../../shared/corebundle.ts'
 import type { LocateView, Progress, Scan, ScanResult, SimsFolder, Symptom } from '../../shared/model.ts'
 import type { OnProgress, ScanDeps } from '../ports.ts'
 import { classifyExceptionVerdict } from '../rules/verdict.ts'
@@ -49,6 +50,31 @@ export async function runScan(
       game: input.game
     })
 
+    emit({ task: 'scan', stage: 'safety-checks', done: 0, total: 3 })
+    let culprit: CulpritReport
+    try {
+      culprit = await deps.findCulprits({ folderPath: input.folder.path, inventory, logs })
+    } catch {
+      culprit = { status: 'off', why: 'error' }
+    }
+    emit({ task: 'scan', stage: 'safety-checks', done: 1, total: 3 })
+
+    let scriptSafety: ScriptSafetyReport
+    try {
+      scriptSafety = await deps.checkScripts({ folderPath: input.folder.path, inventory })
+    } catch {
+      scriptSafety = { status: 'off', why: 'error' }
+    }
+    emit({ task: 'scan', stage: 'safety-checks', done: 2, total: 3 })
+
+    let saveSafety: SaveSafetyFacts
+    try {
+      saveSafety = await deps.readSaveSafety({ folder: input.folder, inventory, logs })
+    } catch {
+      saveSafety = { status: 'off', why: 'error' }
+    }
+    emit({ task: 'scan', stage: 'safety-checks', done: 3, total: 3 })
+
     emit({ task: 'scan', stage: 'rules', done: 0, total: 1 })
 
     const otherFolders = input.folders.filter((f) => !sameFolderPath(f.path, input.folder.path))
@@ -63,7 +89,10 @@ export async function runScan(
       gameRunning: input.gameRunning,
       facts,
       inventory,
-      logs
+      logs,
+      culprit,
+      scriptSafety,
+      saveSafety
     }
 
     const findings = deps.runRules(baseScan)

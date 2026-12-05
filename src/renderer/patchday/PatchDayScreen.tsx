@@ -970,7 +970,11 @@ export function PatchDayScreen() {
                       {item.status === 'in-mods' && <Badge variant="ok">In Mods</Badge>}
                       {item.status === 'set-aside' && (
                         <Badge variant="warn">
-                          {item.origin === 'fifty-fifty' ? 'Set aside by 50/50 test' : 'Set aside'}
+                          {item.origin === 'fifty-fifty'
+                            ? 'Set aside by 50/50 test'
+                            : item.origin === 'play-set'
+                              ? 'Set aside by play set'
+                              : 'Set aside'}
                         </Badge>
                       )}
                       {item.status === 'needs-attention' && <Badge variant="warn">Needs attention</Badge>}

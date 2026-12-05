@@ -232,3 +232,17 @@ The lint is strict about words, comments included:
   the Phase 1 PC check card.
 - **Swatches and the Modular builder** use `Studio3dCreateRequest.swatches` / `.modular` and
   `studio3d:preview-mesh`'s `swatchIndex`; no new channel.
+
+## v0.9.0 Core Bundle (Contract, PR-1 to PR-4, Release)
+
+Plan: [`v0.9.0-core-bundle.md`](v0.9.0-core-bundle.md). After the Contract PR merges, shared files stay frozen until
+the Release PR (or an approved contract amendment), and each feature PR owns only its row.
+
+| PR | Branch | Builds | Reviews | Owns |
+|---|---|---|---|---|
+| Contract | `feat/v090-contract` | Neon (Fable: `guard.ts` only) | Opus | `src/shared/corebundle.ts`; edits to `src/shared/{model,ipc}.ts`; every site in §3.4; `src/main/{ipc,ports,services,contract.test}.ts`; `src/main/scan/index.ts`; `src/main/patchguard/play.ts` and its test; `src/main/rules/{rules,index}.ts`; `src/main/logs/clue-text.ts`; `src/main/fixes/options-ini.ts` plus the `planFix` lift; `src/main/savecopies/store.ts`; `src/main/corebundle.contract.test.ts`; `src/main/playsets/guard.ts`; all stubs in §8; `scripts/fixtures/` builder additions; `docs/plan/v0.9.0-core-bundle.md` and this table |
+| PR-1 Culprit | `feat/v090-culprit` | Opus | Neon | `src/main/culprit/**`, `src/main/rules/v09/culprit.ts`, `src/shared/copy/culprit.ts`, `src/renderer/culprit/**`, `scripts/fixtures/specs/v09-culprit.json`, `test/e2e/screens/v09-culprit.spec.ts` |
+| PR-2 Script safety | `feat/v090-script-safety` | Neon | Opus | `src/main/scriptsafety/**`, `src/main/rules/v09/scriptsafety.ts`, `src/shared/copy/scriptsafety.ts`, `src/renderer/scriptsafety/**`, `scripts/fixtures/specs/v09-script-safety.json`, `test/e2e/screens/v09-script-safety.spec.ts` |
+| PR-3 Save safety | `feat/v090-save-safety` | Neon | Opus | `src/main/savesafety/**`, `src/main/savecopies/keep.ts` and its test, `src/main/rules/v09/savesafety.ts`, `src/shared/copy/savesafety.ts`, `src/renderer/savesafety/**`, `scripts/fixtures/specs/v09-save-safety.json`, `test/e2e/screens/v09-save-safety.spec.ts` |
+| PR-4 Play Sets | `feat/v090-play-sets` | Opus | Neon | `src/main/playsets/**` except `guard.ts`, `src/shared/copy/playsets.ts`, `src/renderer/playsets/**`, `scripts/fixtures/specs/v09-play-sets.json`, `test/e2e/screens/v09-play-sets.spec.ts` |
+| Release | `chore/release-0.9.0` | Opus | Neon | the four readiness flags, version, changelog, `AGENTS.md` line for new commands if any, `test/e2e/live/v09-*.spec.ts` |

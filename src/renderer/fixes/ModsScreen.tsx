@@ -624,7 +624,11 @@ export function ModsScreen() {
                       {item.needsAttention ? (
                         <Badge variant="warn">Needs attention</Badge>
                       ) : (
-                        !item.enabled && <Badge variant="warn">Set aside</Badge>
+                        !item.enabled && (
+                          <Badge variant="warn">
+                            {item.disabledEntry?.origin === 'play-set' ? 'Set aside by play set' : 'Set aside'}
+                          </Badge>
+                        )
                       )}
                     </div>
 

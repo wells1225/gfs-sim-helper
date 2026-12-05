@@ -15,6 +15,7 @@ import {
 import type { Symptom } from '../../shared/model.ts'
 import { Button } from '../components/ui/button.tsx'
 import { useNav } from '../nav.tsx'
+import { PlaySetsHomeCard } from '../playsets/index.tsx'
 import { useSession } from '../session.tsx'
 
 interface SymptomOption {
@@ -138,6 +139,8 @@ export function WhatHappened() {
         </span>
         <ChevronRight className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
       </button>
+
+      <PlaySetsHomeCard />
 
       <div className="flex justify-end">
         <Button variant="ghost" size="sm" onClick={() => go({ screen: 'pick-folder' })}>

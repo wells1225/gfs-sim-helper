@@ -23,6 +23,16 @@ export type HistoryRow =
       allUndone: boolean
       needsAttention: boolean
     }
+  | {
+      kind: 'play-set'
+      switchId: string
+      setId: string | null
+      latestAt: IsoTime
+      entries: JournalEntry[]
+      canUndoCount: number
+      allUndone: boolean
+      needsAttention: boolean
+    }
 
 /**
  * Orders journal entries newest first and folds every entry belonging to the same
@@ -37,6 +47,7 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
   const rows: HistoryRow[] = []
   const sessionIndex = new Map<string, number>()
   const autoFixIndex = new Map<string, number>()
+  const playSetIndex = new Map<string, number>()
 
   for (const entry of sorted) {
     if (entry.origin.by === 'fifty-fifty') {
@@ -80,6 +91,27 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
           allUndone: false,
           needsAttention: false,
           hasCacheClear: false
+        })
+      }
+    } else if (entry.origin.by === 'play-set') {
+      const { switchId, setId } = entry.origin
+      const existingIdx = playSetIndex.get(switchId)
+      if (existingIdx !== undefined) {
+        const row = rows[existingIdx]!
+        if (row.kind === 'play-set') {
+          row.entries.push(entry)
+        }
+      } else {
+        playSetIndex.set(switchId, rows.length)
+        rows.push({
+          kind: 'play-set',
+          switchId,
+          setId,
+          latestAt: entry.at,
+          entries: [entry],
+          canUndoCount: 0,
+          allUndone: false,
+          needsAttention: false
         })
       }
     } else {
@@ -144,6 +176,29 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
       row.allUndone = undoableTotal > 0 && undoneCount === undoableTotal
       row.needsAttention = needsAttention
       row.hasCacheClear = hasCacheClear
+    } else if (row.kind === 'play-set') {
+      let canUndoCount = 0
+      let undoableTotal = 0
+      let undoneCount = 0
+      let needsAttention = false
+
+      for (const entry of row.entries) {
+        if (entry.status === 'needs-attention' || entry.status === 'in-progress') {
+          needsAttention = true
+        }
+        if (entry.undo === 'can-undo') {
+          undoableTotal += 1
+          if (entry.status === 'undone') {
+            undoneCount += 1
+          } else {
+            canUndoCount += 1
+          }
+        }
+      }
+
+      row.canUndoCount = canUndoCount
+      row.allUndone = undoableTotal > 0 && undoneCount === undoableTotal
+      row.needsAttention = needsAttention
     }
   }
 

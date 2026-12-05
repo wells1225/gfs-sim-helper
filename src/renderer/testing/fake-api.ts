@@ -308,7 +308,28 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'ccinspector:cancel': { status: 'not-ready' },
   'ccinspector:items': { status: 'not-ready' },
   'ccinspector:tray': { status: 'not-ready' },
-  'ccinspector:thumbnail': { status: 'not-ready' }
+  'ccinspector:thumbnail': { status: 'not-ready' },
+  // v0.9.0 Core Bundle: not-ready answers while pillar flags are false
+  'savesafety:settings': { beforePlayCopy: 'off', last: null },
+  'savesafety:set-before-play': { beforePlayCopy: 'off', last: null },
+  'playsets:state': {
+    ready: false,
+    folderPath: null,
+    sets: [],
+    activeSetId: null,
+    matchesActive: false,
+    modsOff: null,
+    interrupted: null,
+    heldByPlaySets: 0
+  },
+  'playsets:preview': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:save': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:rename': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:delete': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:switch': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:restore-all': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:mods-off': { ok: false, refusal: { why: 'not-ready' } },
+  'playsets:mods-on': { ok: false, refusal: { why: 'not-ready' } }
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

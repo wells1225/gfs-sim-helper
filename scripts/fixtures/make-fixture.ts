@@ -214,6 +214,31 @@ function planGameInstall(install: GameInstallSpec, baseDate: Date, files: Planne
   }
 }
 
+function decodePayload(spec: { content?: string; text?: string; base64?: string; hex?: string }): Buffer | null {
+  if (spec.base64 !== undefined) {
+    return Buffer.from(spec.base64, 'base64')
+  }
+  if (spec.hex !== undefined) {
+    return Buffer.from(spec.hex.replace(/\s+/g, ''), 'hex')
+  }
+  const text = spec.text ?? spec.content
+  if (text !== undefined) {
+    return Buffer.from(text, 'utf8')
+  }
+  return null
+}
+
+function makeSavePayload(label: string, rng: ReturnType<typeof createRng>, bytes?: number): Buffer {
+  const header = Buffer.from(label, 'ascii')
+  if (bytes === undefined) {
+    return Buffer.concat([header, rng.bytes(32)])
+  }
+  if (bytes <= header.length) {
+    return header.subarray(0, Math.max(0, bytes))
+  }
+  return Buffer.concat([header, rng.bytes(bytes - header.length)])
+}
+
 function planUserFolder(
   folder: UserFolderSpec,
   baseDate: Date,
@@ -257,22 +282,41 @@ function planUserFolder(
     mtime: folderDate
   })
 
-  // saves/ (8-digit Slot_XXXXXXXX.save + rolling .ver0/.ver1)
-  files.push({
-    relPath: joinPosix(root, 'saves/Slot_00000002.save'),
-    data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-00000002:', 'ascii'), rng.bytes(32)]),
-    mtime: folderDate
-  })
-  files.push({
-    relPath: joinPosix(root, 'saves/Slot_00000002.save.ver0'),
-    data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-VER0:', 'ascii'), rng.bytes(32)]),
-    mtime: new Date(folderDate.getTime() - 3600_000)
-  })
-  files.push({
-    relPath: joinPosix(root, 'saves/Slot_00000002.save.ver1'),
-    data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-VER1:', 'ascii'), rng.bytes(32)]),
-    mtime: new Date(folderDate.getTime() - 7200_000)
-  })
+  // saves/ (8-digit Slot_XXXXXXXX.save + rolling .ver0..4)
+  if (folder.saves !== undefined) {
+    for (const slot of folder.saves) {
+      const slotDate = slot.mtime ? parseUtcDate(slot.mtime) : folderDate
+      files.push({
+        relPath: joinPosix(root, 'saves', slot.name),
+        data: makeSavePayload(`SIMS4-FIXTURE-SAVE-${slot.name}:`, rng, slot.bytes),
+        mtime: slotDate
+      })
+      const verCount = Math.max(0, Math.min(5, slot.verCount ?? 0))
+      for (let v = 0; v < verCount; v += 1) {
+        files.push({
+          relPath: joinPosix(root, 'saves', `${slot.name}.ver${v}`),
+          data: makeSavePayload(`SIMS4-FIXTURE-SAVE-${slot.name}-VER${v}:`, rng),
+          mtime: new Date(slotDate.getTime() - (v + 1) * 3600_000)
+        })
+      }
+    }
+  } else {
+    files.push({
+      relPath: joinPosix(root, 'saves/Slot_00000002.save'),
+      data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-00000002:', 'ascii'), rng.bytes(32)]),
+      mtime: folderDate
+    })
+    files.push({
+      relPath: joinPosix(root, 'saves/Slot_00000002.save.ver0'),
+      data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-VER0:', 'ascii'), rng.bytes(32)]),
+      mtime: new Date(folderDate.getTime() - 3600_000)
+    })
+    files.push({
+      relPath: joinPosix(root, 'saves/Slot_00000002.save.ver1'),
+      data: Buffer.concat([Buffer.from('SIMS4-FIXTURE-SAVE-VER1:', 'ascii'), rng.bytes(32)]),
+      mtime: new Date(folderDate.getTime() - 7200_000)
+    })
+  }
 
   // Tray/ (realistic protobuf Tray sets when trayItems is provided, else default placeholder set)
   if (folder.trayItems && folder.trayItems.length > 0) {
@@ -401,10 +445,19 @@ function planUserFolder(
       UserFolderSpec['scripts']
     >[number]
     const scriptSeed = script.payloadSeed ?? specSeed + 2000 + i
-    const entries = script.entries.map((entryName, entryIdx) => ({
-      name: entryName,
-      data: makeDummyPyc(entryName, scriptSeed + entryIdx * 31)
-    }))
+    const entries = script.entries.map((entrySpec, entryIdx) => {
+      if (typeof entrySpec === 'string') {
+        return {
+          name: entrySpec,
+          data: makeDummyPyc(entrySpec, scriptSeed + entryIdx * 31)
+        }
+      }
+      const explicit = decodePayload(entrySpec)
+      return {
+        name: entrySpec.name,
+        data: explicit ?? makeDummyPyc(entrySpec.name, scriptSeed + entryIdx * 31)
+      }
+    })
     files.push({
       relPath: joinPosix(root, 'Mods', script.relPath),
       data: writeZip(entries),
@@ -425,11 +478,11 @@ function planUserFolder(
     })
   }
 
-  // Extra loose files in Mods/
+  // Extra loose files in Mods/ (text or raw binary, e.g. stray programs)
   for (const extra of folder.extraModFiles ?? []) {
     files.push({
       relPath: joinPosix(root, 'Mods', extra.relPath),
-      data: Buffer.from(extra.content, 'utf8'),
+      data: decodePayload(extra) ?? Buffer.alloc(0),
       mtime: extra.mtime ? parseUtcDate(extra.mtime) : folderDate
     })
   }
@@ -536,6 +589,13 @@ function planUserFolder(
         relPath: joinPosix(root, 'Mods', mccc.relPath),
         data: Buffer.from(renderMcccLastExceptionHtml(mccc), 'utf8'),
         mtime: mccc.mtime ? parseUtcDate(mccc.mtime) : folderDate
+      })
+    }
+    for (const rawLog of logs.rawLogs ?? []) {
+      files.push({
+        relPath: joinPosix(root, rawLog.relPath),
+        data: Buffer.from(rawLog.content, 'utf8'),
+        mtime: rawLog.mtime ? parseUtcDate(rawLog.mtime) : folderDate
       })
     }
   }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
   DisabledGroup,
@@ -27,7 +27,7 @@ import {
 import { readResourceCfg, readResourceCfgSnapshot } from '../inventory/resource-cfg.ts'
 import { DEFAULT_PACKAGE_DEPTH } from '../rules/rules.ts'
 import { DISABLE, holdingModPath } from './disable.ts'
-import { editOptionsIni } from './options-ini.ts'
+import { planOptionsEdit, readOptionsSnapshot } from './options-ini.ts'
 
 /**
  * The Resource.cfg a fresh Sims 4 install writes: packages load up to 5 folders deep. CRLF, as the game writes it
@@ -43,12 +43,6 @@ export const STANDARD_RESOURCE_CFG = [
   'PackedFile */*/*/*/*/*.package',
   ''
 ].join('\r\n')
-
-const UTF16LE_BOM = Buffer.from([0xff, 0xfe])
-
-function utf16leBomBytes(text: string): Uint8Array {
-  return new Uint8Array(Buffer.concat([UTF16LE_BOM, Buffer.from(text, 'utf16le')]))
-}
 
 function normRelPath(relPath: string): string {
   return relPath.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').toLowerCase()
@@ -286,41 +280,17 @@ export function planFix(
 
   switch (request.fix) {
     case 'turn-mods-on': {
-      // The edit is built only from the text read from disk: without it there is nothing safe to write.
-      if (at.optionsText === undefined) {
-        return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-      }
-      const newText = editOptionsIni(at.optionsText)
-      if (newText === at.optionsText) {
-        return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
-      }
-      const path = join(folderPath, 'Options.ini')
-      let step: PlannedStep
-      if (at.optionsEncoding === 'utf16le-bom') {
-        // The hash is of the raw bytes read; the new bytes keep the byte order mark and UTF-16LE.
-        if (at.optionsBeforeSha256 === undefined) {
-          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-        }
-        step = { kind: 'edit', path, newText, newBytes: utf16leBomBytes(newText), beforeSha256: at.optionsBeforeSha256 }
-      } else {
-        // The UTF-8 round trip in applyFix makes these the very bytes it read.
-        step = { kind: 'edit', path, newText, beforeSha256: sha256Text(at.optionsText) }
-      }
-
-      return {
-        status: 'planned',
-        plan: {
-          entryId: at.entryId,
-          action: 'turn-mods-on',
-          summary: 'Turned mods and script mods back on',
-          origin,
+      return planOptionsEdit(
+        {
           folderPath,
-          groupId: null,
-          groupLabel: null,
-          hasScript: false,
-          steps: [step]
-        }
-      }
+          entryId: at.entryId,
+          origin,
+          optionsText: at.optionsText,
+          optionsEncoding: at.optionsEncoding,
+          optionsBeforeSha256: at.optionsBeforeSha256
+        },
+        'on'
+      )
     }
 
     case 'repair-resource-cfg': {
@@ -614,29 +584,13 @@ export async function applyFix(
   let stagedDir: string | null = null
 
   if (request.fix === 'turn-mods-on') {
-    let bytes: Buffer
-    try {
-      bytes = await readFile(join(scan.folder.path, 'Options.ini'))
-    } catch {
+    const snapshot = await readOptionsSnapshot(scan.folder.path)
+    if (snapshot === null) {
       return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
     }
-    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
-      // UTF-16LE with its byte order mark, as some installs write it. The same round trip rule holds.
-      const decoded = bytes.subarray(2).toString('utf16le')
-      if (!Buffer.from(utf16leBomBytes(decoded)).equals(bytes)) {
-        return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-      }
-      at.optionsText = decoded
-      at.optionsEncoding = 'utf16le-bom'
-      at.optionsBeforeSha256 = createHash('sha256').update(bytes).digest('hex')
-    } else {
-      const text = bytes.toString('utf8')
-      // Bytes that are not UTF-8 would not survive the round trip, so leave the file alone.
-      if (!Buffer.from(text, 'utf8').equals(bytes)) {
-        return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-      }
-      at.optionsText = text
-    }
+    at.optionsText = snapshot.optionsText
+    if (snapshot.optionsEncoding !== undefined) at.optionsEncoding = snapshot.optionsEncoding
+    if (snapshot.optionsBeforeSha256 !== undefined) at.optionsBeforeSha256 = snapshot.optionsBeforeSha256
   } else if (request.fix === 'repair-resource-cfg') {
     const looked = await lookAtResourceCfg(deps, scan.inventory.modsDir, at)
     if (looked.status === 'refused') return looked
@@ -965,8 +919,4 @@ export function disabledGroupOf(entry: JournalEntry, groupId: string): DisabledG
     at: entry.at,
     origin: entry.origin.by
   }
-}
-
-function sha256Text(text: string): string {
-  return createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
 }

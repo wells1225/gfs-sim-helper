@@ -8,9 +8,11 @@ import { fixHandlers } from './fixes/handlers.ts'
 import { makerHandlers } from './maker/handlers.ts'
 import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
+import { playSetsHandlers } from './playsets/handlers.ts'
 import type { AppContext } from './ports.ts'
 import { requestsHandlers } from './requests/handlers.ts'
 import { saveCopiesHandlers } from './savecopies/handlers.ts'
+import { saveSafetyHandlers } from './savesafety/handlers.ts'
 import { scanHandlers } from './scan/handlers.ts'
 import { shareHandlers } from './share/handlers.ts'
 import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
@@ -40,7 +42,9 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     studio3dAddonHandlers(ctx),
     studio3dCreatorHandlers(ctx),
     themePackHandlers(ctx),
-    ccInspectorHandlers(ctx)
+    ccInspectorHandlers(ctx),
+    saveSafetyHandlers(ctx),
+    playSetsHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -178,7 +182,18 @@ export const CHANGING_CHANNELS = {
   'ccinspector:cancel': false,
   'ccinspector:items': false,
   'ccinspector:tray': false,
-  'ccinspector:thumbnail': false
+  'ccinspector:thumbnail': false,
+  'savesafety:settings': false,
+  'savesafety:set-before-play': true,
+  'playsets:state': false,
+  'playsets:preview': false,
+  'playsets:save': true,
+  'playsets:rename': true,
+  'playsets:delete': true,
+  'playsets:switch': true,
+  'playsets:restore-all': true,
+  'playsets:mods-off': true,
+  'playsets:mods-on': true
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

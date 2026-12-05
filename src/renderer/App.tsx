@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
-import { CC_INSPECTOR_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
+import { CC_INSPECTOR_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
@@ -25,6 +25,7 @@ import { ThemePackScreen } from './themepack/ThemePackScreen.tsx'
 import { PatchGuardBanner } from './patchguard/PatchGuardBanner.tsx'
 import { PlayButton } from './patchguard/PlayButton.tsx'
 import { PatchDayScreen } from './patchday/PatchDayScreen.tsx'
+import { PlaySetsBanner, PlaySetsScreen } from './playsets/index.tsx'
 import { AskTylerScreen } from './requests/AskTylerScreen.tsx'
 import { AskTylerSetupScreen } from './requests/AskTylerSetupScreen.tsx'
 import { REQUESTS_READY } from './requests/feature.ts'
@@ -103,6 +104,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <ThemePackScreen />
     case 'cc-inspector':
       return <CcInspectorScreen />
+    case 'play-sets':
+      return <PlaySetsScreen />
   }
 }
 
@@ -206,6 +209,7 @@ function Shell() {
     ...(STUDIO3D_READY ? [{ label: 'Make furniture', screen: 'studio3d' as const }] : []),
     ...(THEMEPACK_READY ? [{ label: 'Theme Packs', screen: 'theme-packs' as const }] : []),
     ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : []),
+    ...(PLAY_SETS_READY ? [{ label: 'Play sets', screen: 'play-sets' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
     { label: 'About', screen: 'about' }
   ]
@@ -272,6 +276,7 @@ function Shell() {
           <>
             {api !== null && <UpdateBanner />}
             <PatchGuardBanner />
+            <PlaySetsBanner />
             <ShareBanner />
             <RecoveryNotice recovery={recovery} />
             <ResumeBanner />

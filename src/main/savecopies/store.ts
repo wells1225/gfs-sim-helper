@@ -22,7 +22,7 @@ export const COPY_FILE = 'copy.json'
 /** A saved game in saves/: Slot_ and 8 hex digits, in any letter case (Windows). Its .ver0 to .ver4 files are not. */
 export const SAVE_NAME = /^Slot_[0-9a-f]{8}\.save$/i
 
-const REASONS: readonly SaveCopyReason[] = ['by-hand', 'game-updated', 'before-change']
+const REASONS: readonly SaveCopyReason[] = ['by-hand', 'game-updated', 'before-change', 'before-play']
 const SHA256 = /^[0-9a-f]{64}$/
 
 const isCount = (value: unknown): value is number =>

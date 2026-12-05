@@ -18,6 +18,7 @@ import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { formatBytes } from '../fixes/words.ts'
+import { SaveSafetyControls } from '../savesafety/index.tsx'
 import {
   BROKEN_COPY,
   PUT_BACK_DONE,
@@ -383,6 +384,7 @@ export function SaveCopiesScreen() {
   return (
     <main className="flex flex-col gap-5">
       {header}
+      <SaveSafetyControls />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground tabular-nums" data-testid="save-copies-summary">
           {loading ? 'Looking for your copies…' : plural(copies.length, 'copy kept', 'copies kept')}

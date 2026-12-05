@@ -141,7 +141,10 @@ describe('patchguard play', () => {
       createDx9Exe: true
     })
 
-    expect(await playGame(ctx, { ignoreUpdate: true })).toEqual({ kind: 'started' })
+    expect(await playGame(ctx, { ignoreUpdate: true })).toEqual({
+      kind: 'started',
+      saveCopy: { kind: 'not-needed', why: 'not-ready' }
+    })
     expect(opened).toEqual([exePath])
   })
 
@@ -151,7 +154,10 @@ describe('patchguard play', () => {
       storedVersion: null
     })
 
-    expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({ kind: 'started' })
+    expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({
+      kind: 'started',
+      saveCopy: { kind: 'not-needed', why: 'not-ready' }
+    })
     expect(opened).toEqual([exePath])
     await expect(stat(join(paths.stateDir, 'game-version.json'))).rejects.toThrow()
   })
@@ -178,6 +184,89 @@ describe('patchguard play', () => {
     })
 
     expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({ kind: 'refused', why: 'error' })
+    expect(opened).toEqual([exePath])
+  })
+
+  it('runs riskyNow then beforePlayCopy after exe check and before openGame, stopping on risky scripts unless ignoreRisk is true', async () => {
+    const { ctx, exePath, opened } = await makePlayHarness({
+      version: '1.130.12.1020',
+      storedVersion: '1.130.12.1020'
+    })
+    const order: string[] = []
+    const origOpenGame = ctx.openGame
+    ctx.openGame = async (path) => {
+      order.push('openGame')
+      return origOpenGame(path)
+    }
+
+    const risky = [
+      {
+        relPath: 'Bad/mod.ts4script',
+        groupId: 'dir:bad',
+        indicators: ['shell-launch' as const],
+        entry: 'bad/run.py'
+      }
+    ]
+
+    // Risky script stops Play before beforePlayCopy or openGame
+    const stopped = await playGame(
+      ctx,
+      { ignoreUpdate: false },
+      {
+        riskyNow: async () => {
+          order.push('riskyNow')
+          return risky
+        },
+        beforePlayCopy: async () => {
+          order.push('beforePlayCopy')
+          return { kind: 'made', copyId: 'c-1' }
+        }
+      }
+    )
+    expect(stopped).toEqual({ kind: 'stopped', why: 'risky-script', risky })
+    expect(order).toEqual(['riskyNow'])
+    expect(opened).toEqual([])
+
+    // ignoreRisk: true skips riskyNow, runs beforePlayCopy, then opens game
+    order.length = 0
+    const bypassed = await playGame(
+      ctx,
+      { ignoreUpdate: false, ignoreRisk: true },
+      {
+        riskyNow: async () => {
+          order.push('riskyNow')
+          return risky
+        },
+        beforePlayCopy: async () => {
+          order.push('beforePlayCopy')
+          return { kind: 'made', copyId: 'c-2' }
+        }
+      }
+    )
+    expect(bypassed).toEqual({ kind: 'started', saveCopy: { kind: 'made', copyId: 'c-2' } })
+    expect(order).toEqual(['beforePlayCopy', 'openGame'])
+    expect(opened).toEqual([exePath])
+  })
+
+  it('fails open when riskyNow or beforePlayCopy throws, still opening the game', async () => {
+    const { ctx, exePath, opened } = await makePlayHarness({
+      version: '1.130.12.1020',
+      storedVersion: '1.130.12.1020'
+    })
+
+    const answer = await playGame(
+      ctx,
+      { ignoreUpdate: false },
+      {
+        riskyNow: async () => {
+          throw new Error('risk check crashed')
+        },
+        beforePlayCopy: async () => {
+          throw new Error('copy crashed')
+        }
+      }
+    )
+    expect(answer).toEqual({ kind: 'started', saveCopy: { kind: 'not-made', why: 'error' } })
     expect(opened).toEqual([exePath])
   })
 })
