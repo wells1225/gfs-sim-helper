@@ -1,0 +1,42 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`scriptsafety copy (§6) > matches the reviewed snapshot 1`] = `
+{
+  "partial: 1": {
+    "detail": "One script mod was too large or took too long to check, so we left it alone to keep your check-up fast.",
+    "title": "Some script mods were skipped during the safety check",
+  },
+  "partial: 3": {
+    "detail": "3 script mods were too large or took too long to check, so we left them alone to keep your check-up fast.",
+    "title": "Some script mods were skipped during the safety check",
+  },
+  "play-stop: 1": {
+    "detail": "This script mod can do things a mod should not need, such as starting other programs. We did not run it. You can set it aside now (and undo it anytime in History), or play anyway.",
+    "playAnywayLabel": "Play anyway",
+    "setAsideLabel": "Set these aside",
+    "title": "A script mod needs a closer look before you play",
+  },
+  "play-stop: 2": {
+    "detail": "These script mods can do things a mod should not need, such as starting other programs. We did not run them. You can set them aside now (and undo it anytime in History), or play anyway.",
+    "playAnywayLabel": "Play anyway",
+    "setAsideLabel": "Set these aside",
+    "title": "2 script mods need a closer look before you play",
+  },
+  "risky-script: named": {
+    "detail": "This script mod can do things a mod should not need, such as starting other programs. We did not run it. Set it aside, then check with the person who made it. You can undo this anytime in History.",
+    "title": "Check “loader_sample” before you play",
+  },
+  "risky-script: unnamed": {
+    "detail": "This script mod can do things a mod should not need, such as starting other programs. We did not run it. Set it aside, then check with the person who made it. You can undo this anytime in History.",
+    "title": "A script mod needs a closer look",
+  },
+  "stray-program: named": {
+    "detail": "This is a program, not a mod. The game never uses it. Setting it aside is safe, and you can undo it anytime in History.",
+    "title": "“stray_installer.exe” is a program, not a mod",
+  },
+  "stray-program: unnamed": {
+    "detail": "This is a program, not a mod. The game never uses it. Setting it aside is safe, and you can undo it anytime in History.",
+    "title": "A program file is in your mods folder",
+  },
+}
+`;
