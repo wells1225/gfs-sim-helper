@@ -259,7 +259,8 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
           concatBytes(
             fieldFixed64(1, simInstBig),
             fieldBytes(18, fieldBytes(2, randomNoise)), // unrelated nested path -> must be ignored
-            fieldBytes(21, fieldBytes(1, fieldBytes(5, fieldBytes(1, eaCaspPacked))))
+            fieldBytes(21, fieldBytes(1, fieldBytes(5, fieldBytes(1, eaCaspPacked)))),
+            fieldBytes(28, fieldBytes(5, fieldBytes(1, fieldVarint(1, 0x00001b41n)))) // measured 1.6.28.5.1.1 base CASP path
           )
         )
       ),
@@ -308,11 +309,17 @@ describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
     expect(hh.title).toBe('Brenner')
     expect(hh.creator).toBe('firehot44s')
     expect(hh.candidates.has(simInstBig)).toBe(true)
-    expect(hh.eaCandidates?.size).toBe(3)
+    expect(hh.eaCandidates?.size).toBe(4)
     expect(hh.eaCandidates?.has(0x0001f416n)).toBe(true)
     expect(hh.eaCandidates?.has(0x00024237n)).toBe(true)
     expect(hh.eaCandidates?.has(0x00069ca3n)).toBe(true)
+    expect(hh.eaCandidates?.has(0x00001b41n)).toBe(true)
     expect(hh.eaCandidates?.has(0x10000n)).toBe(false)
+
+    // eaCandidates hitting maxValues fails closed (status: 'partial', hitCap: true)
+    const eaCapped = walkProtobufWire(hhProto, { maxValues: 2 })
+    expect(eaCapped.status).toBe('partial')
+    expect(eaCapped.hitCap).toBe(true)
     // All 3 thumbnails attached: larger .hhi first, then smaller .hhi, then Sim-ID-linked .sgi
     expect(hh.thumbPaths).toHaveLength(3)
     expect(hh.thumbPaths[0]!.includes('0x29ee4103')).toBe(true)

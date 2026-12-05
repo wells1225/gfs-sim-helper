@@ -96,10 +96,15 @@ function addCandidate(state: WalkState, value: bigint): boolean {
   return true
 }
 
-function addEaCandidate(state: WalkState, value: bigint): void {
-  if (value < MIN_EA_ID || value > MAX_32) return
-  if (state.eaCandidates.size >= state.maxValues) return
+function addEaCandidate(state: WalkState, value: bigint): boolean {
+  if (value < MIN_EA_ID || value > MAX_32) return true
+  if (state.eaCandidates.has(value)) return true
+  if (state.eaCandidates.size >= state.maxValues) {
+    state.hitCap = true
+    return false
+  }
   state.eaCandidates.add(value)
+  return true
 }
 
 function tryPackedVarints(bytes: Uint8Array, start: number, end: number, out: bigint[]): boolean {
@@ -153,7 +158,10 @@ function walkMessage(
       if (!addCandidate(state, valRead.value)) return false
       path.push(fNum)
       if (pathEquals(path, HH_BASE_CASP_PATH)) {
-        addEaCandidate(state, valRead.value)
+        if (!addEaCandidate(state, valRead.value)) {
+          path.pop()
+          return false
+        }
       }
       path.pop()
     } else if (wireType === 1) {
@@ -214,8 +222,9 @@ function walkMessage(
             }
           }
           for (const ec of probeState.eaCandidates) {
-            if (state.eaCandidates.size < state.maxValues) {
-              state.eaCandidates.add(ec)
+            if (!addEaCandidate(state, ec)) {
+              path.pop()
+              return false
             }
           }
         }
@@ -239,7 +248,10 @@ function walkMessage(
             return false
           }
           if (isOutfitCaspPackedField) {
-            addEaCandidate(state, val)
+            if (!addEaCandidate(state, val)) {
+              path.pop()
+              return false
+            }
           }
         }
       }

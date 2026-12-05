@@ -458,7 +458,12 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
     const eaCasps = [0x0001f416n, 0x00024237n, 0x00069ca3n]
     const customCasp = 0x8000000100000001n
     const eaIndex = makeEaComplete({ casp: eaCasps })
-    const customPkg = makePkgInput('Tops/UnusedTop.package', [makeItem(customCasp, { name: 'Unused Top' })])
+    const customPkg = makePkgInput('Tops/UnusedTop.package', [makeItem(customCasp, { name: 'Unused Top' })], {
+      inspectedOverrides: { resourceTypes: [CC_TYPES.CASP, 0x00b2d882, 0x2bc04edf] }
+    })
+    const tuningPkg = makePkgInput('Mods/TuningPlusItem.package', [makeItem(0x8000000100000002n, { name: 'Tuned' })], {
+      inspectedOverrides: { resourceTypes: [CC_TYPES.CASP, 0x03b33ddf] } // XML tuning -> must stay unknown
+    })
 
     // 1. Valid base-game household: 3/3 EA CASPs from measured outfit path -> notInTray ON
     const validTray: TrayScanResult = {
@@ -479,9 +484,15 @@ describe('analyzeCcCollection §6 health & Library rules', () => {
         }
       ]
     }
-    const validOut = analyzeCcCollection({ packages: [customPkg], tray: validTray, eaIndex, truncated: false })
+    const validOut = analyzeCcCollection({
+      packages: [customPkg, tuningPkg],
+      tray: validTray,
+      eaIndex,
+      truncated: false
+    })
     expect(validOut.notInTray).toEqual({ state: 'on' })
     expect(validOut.packages[0]!.trayUse).toBe('not-used')
+    expect(validOut.packages[1]!.trayUse).toBe('unknown')
 
     // 2. Stray single EA hit or low hit-rate noise (3 hits out of 10 random IDs) -> stays OFF
     const noisyTray: TrayScanResult = {

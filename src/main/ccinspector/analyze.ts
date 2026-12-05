@@ -14,9 +14,21 @@ import type { ScannedTrayItem, TrayScanResult } from './tray/index.ts'
 
 /**
  * Resource types allowed inside a package for the "Not used in your saved Library (Tray)" filter (§6.4).
- * Starts narrowly as CC_TYPES; additional asset types (textures, rigs, etc.) are added only after measurement.
+ * Includes CC_TYPES plus measured pure visual/mesh/texture asset types only (no tuning XML, SimData, scripts, or animations).
  */
-export const CC_ASSET_TYPES: ReadonlySet<number> = new Set<number>(Object.values(CC_TYPES))
+export const CC_ASSET_TYPES: ReadonlySet<number> = new Set<number>([
+  ...Object.values(CC_TYPES),
+  0x00b2d882, // DST texture (measured in studio3d/package/types.ts and live 1.130 Mods/)
+  0x2bc04edf, // LRLE CAS diffuse texture (measured in 1.130 ClientFullBuild* / v080-opus-feasibility.md)
+  0x3453cf95, // RLE2 CAS diffuse/shadow texture (v080-opus-feasibility.md)
+  0xba856c78, // RLES CAS specular texture (v080-opus-feasibility.md)
+  0x01d0e75d, // MATD standalone material definition (studio3d/package/types.ts)
+  0x03b4c61d, // LITE lamp lighting (studio3d/package/types.ts)
+  0xac16fbec, // RMAP CAS region map (pure CAS texture metadata)
+  0xd382bf57, // FTPT object footprint (studio3d/package/types.ts)
+  0xd3044521, // RSLT object placement slots (studio3d/package/types.ts)
+  0x8eaf13de // RIG mesh skeleton rig (studio3d/package/types.ts)
+])
 
 const MAX_32 = 0xffffffffn
 
