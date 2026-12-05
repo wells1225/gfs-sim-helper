@@ -15,7 +15,8 @@ import { FindingActions } from './FindingActions.tsx'
 import { HistoryScreen } from './HistoryScreen.tsx'
 import { ModsScreen } from './ModsScreen.tsx'
 import { RecoveryNotice } from './RecoveryNotice.tsx'
-import { FIX_BUTTON_LABEL, refusalMessage } from './words.ts'
+import { FIX_BUTTON_LABEL, fixButtonLabel, refusalMessage } from './words.ts'
+import { CULPRIT_FIX_BUTTON } from '../../shared/copy/culprit.ts'
 
 afterEach(() => {
   toast.dismiss()
@@ -166,6 +167,44 @@ describe('FindingActions', () => {
       </Harness>
     )
     expect(container.querySelector('button')).toBeNull()
+  })
+
+  it('labels a culprit card set-aside "Set aside just this one and test" and keeps "Set aside" elsewhere', () => {
+    const api = fakeApi()
+    const files = ['Mods/broken.package']
+    const { unmount } = render(
+      <Harness api={api}>
+        <FindingActions
+          finding={sampleFinding({
+            id: 'culprit-package',
+            rule: 'culprit-package',
+            severity: 'warn',
+            files,
+            fixes: [{ fix: 'set-aside-files', files }]
+          })}
+        />
+      </Harness>
+    )
+    expect(screen.getByRole('button', { name: CULPRIT_FIX_BUTTON })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Set aside' })).toBeNull()
+    unmount()
+
+    render(
+      <Harness api={api}>
+        <FindingActions
+          finding={sampleFinding({
+            id: 'duplicate-files',
+            rule: 'duplicate-files',
+            severity: 'warn',
+            files,
+            fixes: [{ fix: 'set-aside-files', files }]
+          })}
+        />
+      </Harness>
+    )
+    expect(screen.getByRole('button', { name: 'Set aside' })).toBeInTheDocument()
+    expect(fixButtonLabel('culprit-package', 'set-aside-files')).toBe('Set aside just this one and test')
+    expect(fixButtonLabel('duplicate-files', 'set-aside-files')).toBe('Set aside')
   })
 
   it('sends move-package-up for a package-too-deep card when she clicks Move it up a folder', async () => {

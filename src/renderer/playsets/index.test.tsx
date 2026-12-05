@@ -242,4 +242,61 @@ describe('PlaySets renderer components', () => {
     })
     expect(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton })).toBeInTheDocument()
   })
+
+  it('keeps newer state from an action when an older playsets:state reply lands later', async () => {
+    const user = userEvent.setup()
+    let answerState: (state: PlaySetsState) => void = () => {}
+    const modsOffState = makeState({ modsOff: { at: new Date('2026-12-05T00:00:00.000Z'), entryId: 'e-off' } })
+    const api = fakeApi({
+      'playsets:state': () => new Promise<PlaySetsState>((resolve) => (answerState = resolve)),
+      'playsets:mods-off': vi.fn().mockResolvedValue({
+        ok: true,
+        switchId: 'sw-off',
+        moves: [],
+        plan: { setId: '', toSetAside: [], toPutBack: [], leftAlone: [], missing: [], newSince: [], reinstalled: [] },
+        state: modsOffState
+      })
+    })
+    renderWithProviders(<PlaySetsScreen enabled />, api)
+
+    await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton }))
+    await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsConfirmAction }))
+    expect(await screen.findByRole('button', { name: PLAY_SETS_COPY.turnModsBackOnButton })).toBeInTheDocument()
+
+    // The first read, started before mods were switched off, answers late with the old state.
+    answerState(makeState({ modsOff: null }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByRole('button', { name: PLAY_SETS_COPY.turnModsBackOnButton })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton })).not.toBeInTheDocument()
+  })
+
+  it('re-reads playsets:state when Play sets opens, even with cached state', async () => {
+    let current = makeState({ modsOff: { at: new Date('2026-12-05T00:00:00.000Z'), entryId: 'e-off' } })
+    const api = fakeApi({ 'playsets:state': () => current })
+    const stateCalls = () => api.calls.filter((c) => c.channel === 'playsets:state').length
+
+    const { unmount } = renderWithProviders(<PlaySetsHomeCard enabled />, api)
+    await screen.findByText(/Mods are switched off/)
+    expect(stateCalls()).toBe(1)
+    unmount()
+
+    // A History undo of turn-mods-off happened elsewhere.
+    current = makeState({ modsOff: null })
+    renderWithProviders(<PlaySetsScreen enabled />, api)
+    expect(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton })).toBeInTheDocument()
+    expect(stateCalls()).toBe(2)
+  })
+
+  it('shows the shared plain words when a play sets call fails', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      'playsets:state': makeState(),
+      'playsets:mods-off': () => Promise.reject(new Error('boom'))
+    })
+    renderWithProviders(<PlaySetsScreen enabled />, api)
+
+    await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton }))
+    await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsConfirmAction }))
+    expect(await screen.findByText(PLAY_SETS_COPY.modsOffFailed)).toBeInTheDocument()
+  })
 })

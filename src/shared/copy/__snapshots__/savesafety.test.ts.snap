@@ -65,6 +65,37 @@ exports[`save-safety copy (§6) > matches the reviewed snapshot 1`] = `
     "title": "We do not have a special note for that code yet",
     "tone": "info",
   },
+  "play-button: saving": "Saving a copy of your saves first…",
+  "play-notice: disk-full": {
+    "detail": "Not enough free disk space for a before-play copy. Your existing saves were not changed.",
+    "title": "The game is starting, but a save copy could not be made",
+    "tone": "warn",
+  },
+  "play-notice: error": {
+    "detail": "Nothing of yours was changed. You can make a copy by hand on Save copies.",
+    "title": "The game is starting, but a save copy could not be made",
+    "tone": "info",
+  },
+  "play-notice: game-running": {
+    "detail": "We could not confirm the game was closed before copying, so your saves were left untouched.",
+    "title": "The game is starting without a fresh save copy",
+    "tone": "info",
+  },
+  "play-notice: game-state-unknown": {
+    "detail": "We could not confirm the game was closed before copying, so your saves were left untouched.",
+    "title": "The game is starting without a fresh save copy",
+    "tone": "info",
+  },
+  "play-notice: no-folder": {
+    "detail": "Nothing of yours was changed. You can make a copy by hand on Save copies.",
+    "title": "The game is starting, but a save copy could not be made",
+    "tone": "info",
+  },
+  "play-notice: too-big": {
+    "detail": "Your saves and households are larger than the automatic limit. You can still make a copy on Save copies.",
+    "title": "The game is starting without an automatic save copy",
+    "tone": "info",
+  },
   "ver-backups: 1 of 1": "The game also keeps up to 5 older versions of each save. 1 of your 1 save has them.",
   "ver-backups: 2 of 3": "The game also keeps up to 5 older versions of each save. 2 of your 3 saves have them.",
 }

@@ -1,5 +1,7 @@
+import { CULPRIT_FIX_BUTTON } from '../../shared/copy/culprit.ts'
 import type {
   BackupRefusal,
+  Finding,
   FixId,
   FixRefusal,
   GateRefusal,
@@ -17,6 +19,12 @@ export const FIX_BUTTON_LABEL: Record<FixId, string> = {
   'clear-caches': 'Clear temporary cache',
   'disable-group': 'Set aside',
   'enable-group': 'Put back'
+}
+
+/** A culprit card's set-aside button says it sets aside just that one file (§5.1.4). */
+export function fixButtonLabel(rule: Finding['rule'], fix: FixId): string {
+  if (rule === 'culprit-package' && fix === 'set-aside-files') return CULPRIT_FIX_BUTTON
+  return FIX_BUTTON_LABEL[fix]
 }
 
 export interface RefusalCopy {

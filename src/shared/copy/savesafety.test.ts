@@ -2,10 +2,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   beforePlayLastNotice,
+  beforePlayNotMadeNotice,
   cloudOnlyFilesWords,
   EA_LOOKUP_UNKNOWN,
   eaLaunchErrorWords,
   matchKnownEaError,
+  SAVING_BEFORE_PLAY_TEXT,
   verBackupsLine
 } from './savesafety.ts'
 
@@ -25,7 +27,14 @@ const ALL_WORDS = {
   'before-play: game-state-unknown': beforePlayLastNotice({ kind: 'not-made', why: 'game-state-unknown' }),
   'before-play: no-folder': beforePlayLastNotice({ kind: 'not-made', why: 'no-folder' }),
   'before-play: error': beforePlayLastNotice({ kind: 'not-made', why: 'error' }),
-  'ea-lookup: unknown': EA_LOOKUP_UNKNOWN
+  'ea-lookup: unknown': EA_LOOKUP_UNKNOWN,
+  'play-button: saving': SAVING_BEFORE_PLAY_TEXT,
+  'play-notice: disk-full': beforePlayNotMadeNotice('disk-full'),
+  'play-notice: too-big': beforePlayNotMadeNotice('too-big'),
+  'play-notice: game-running': beforePlayNotMadeNotice('game-running'),
+  'play-notice: game-state-unknown': beforePlayNotMadeNotice('game-state-unknown'),
+  'play-notice: no-folder': beforePlayNotMadeNotice('no-folder'),
+  'play-notice: error': beforePlayNotMadeNotice('error')
 }
 
 describe('save-safety copy (§6)', () => {
