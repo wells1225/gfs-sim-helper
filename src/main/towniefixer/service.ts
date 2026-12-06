@@ -21,7 +21,7 @@ import { copyBeforeChange } from '../savecopies/index.ts'
 import { SHIPPED_TOWNIE_FLAGS } from './casp-flags.ts'
 import { townieEngine } from './engine/index.ts'
 import type { EaCheck, StagedReport, TownieEngine, TownieFileFacts, TownieFlagRule, TownieFlagTable } from './engine-api.ts'
-import { checkModFile, freeBytesOn, readBoundedFile, sha256Bytes } from './files.ts'
+import { checkModFile, freeBytesOn, patchedDirExists, readBoundedFile, sha256Bytes } from './files.ts'
 import { acceptStaged, mayPatch, type TownieHeldPreview, type TownieRequests } from './guard.ts'
 import {
   clearOldStaging,
@@ -255,32 +255,35 @@ export class TownieFixerService {
   /** Read-only preview (§5.2.5): concurrency 2, cancellable, writes nothing and runs no cleanup. */
   async preview(req: TownieRequests['towniefix:preview']): Promise<TownieAnswer<TowniePreview>> {
     if (!this.isReady()) return NOT_READY
-
-    let recovered = false
-    try {
-      recovered = (await this.ctx.startupRecovery()).status === 'finished'
-    } catch {
-      recovered = false
-    }
-    if (!recovered) return { ok: false, refusal: { why: 'recovering' } }
     if (this.busy) return { ok: false, refusal: { why: 'busy' } }
 
-    const scan = this.ctx.session.scan
-    const savedFolder = await readSavedFolderPath(this.ctx.paths.stateDir)
-    if (!scan || !savedFolder || !sameFolder(scan.folder.path, savedFolder)) {
-      return { ok: false, refusal: { why: 'stale' } }
-    }
-    const ccPort = this.ctx.ccInspector
-    if (!ccPort) return { ok: false, refusal: { why: 'stale' } }
-
-    const pkgs = ccPort.casPackages(req.snapshotId, req.packageIds)
-    if (pkgs === null) return { ok: false, refusal: { why: 'stale' } }
-    const ea = ccPort.eaIndex(req.snapshotId)
-
+    // Claim the lock and the cancel handle before the first await, so a concurrent apply or preview sees busy.
     const controller = new AbortController()
     this.busy = true
     this.activeCancel = controller
     try {
+      let recovered = false
+      try {
+        recovered = (await this.ctx.startupRecovery()).status === 'finished'
+      } catch {
+        recovered = false
+      }
+      if (controller.signal.aborted) return { ok: false, refusal: { why: 'cancelled' } }
+      if (!recovered) return { ok: false, refusal: { why: 'recovering' } }
+
+      const scan = this.ctx.session.scan
+      const savedFolder = await readSavedFolderPath(this.ctx.paths.stateDir)
+      if (controller.signal.aborted) return { ok: false, refusal: { why: 'cancelled' } }
+      if (!scan || !savedFolder || !sameFolder(scan.folder.path, savedFolder)) {
+        return { ok: false, refusal: { why: 'stale' } }
+      }
+      const ccPort = this.ctx.ccInspector
+      if (!ccPort) return { ok: false, refusal: { why: 'stale' } }
+
+      const pkgs = ccPort.casPackages(req.snapshotId, req.packageIds)
+      if (pkgs === null) return { ok: false, refusal: { why: 'stale' } }
+      const ea = ccPort.eaIndex(req.snapshotId)
+
       const modsDir = join(scan.folder.path, 'Mods')
       type ItemOutcome =
         | { kind: 'change'; file: TownieFile; held: HeldPreviewFile }
@@ -377,8 +380,11 @@ export class TownieFixerService {
         }
       }
     } finally {
-      if (this.activeCancel === controller) this.activeCancel = null
-      this.busy = false
+      // Release only what this call still owns.
+      if (this.activeCancel === controller) {
+        this.activeCancel = null
+        this.busy = false
+      }
     }
   }
 
@@ -435,6 +441,17 @@ export class TownieFixerService {
   }
 
   /**
+   * Clears this run's staged copies, then the pending note. The note stays when cleanup failed, so the next run's
+   * clearOldStaging retries it instead of leaving an orphaned patched/ folder behind.
+   */
+  private async settleStaging(entryId: string): Promise<void> {
+    const cleared = await clearStagedIfAllowed(this.ctx, entryId)
+    if (cleared || !(await patchedDirExists(this.ctx.paths.holdingDir, entryId))) {
+      await writePendingEntryId(this.ctx, null)
+    }
+  }
+
+  /**
    * Apply (§5.2.6): called inside oneAtATime(ctx) ONLY after refusalBeforeChange(deps) returned null.
    */
   async apply(req: TownieRequests['towniefix:apply']): Promise<TownieOutcome> {
@@ -466,7 +483,7 @@ export class TownieFixerService {
 
     let gpuRunning = true
     try {
-      gpuRunning = this.ctx.gpuJobRunning() === true
+      gpuRunning = this.ctx.gpuJobRunning() !== false
     } catch {
       gpuRunning = true
     }
@@ -599,13 +616,11 @@ export class TownieFixerService {
 
       // Step 4: cancelled or nothing left to apply -> clean up staging & pending note.
       if (controller.signal.aborted) {
-        await clearStagedIfAllowed(this.ctx, entryId)
-        await writePendingEntryId(this.ctx, null)
+        await this.settleStaging(entryId)
         return { ok: false, refusal: { why: 'cancelled' } }
       }
       if (staged.length === 0) {
-        await clearStagedIfAllowed(this.ctx, entryId)
-        await writePendingEntryId(this.ctx, null)
+        await this.settleStaging(entryId)
         return { ok: false, refusal: { why: 'nothing-to-do' } }
       }
 
@@ -617,8 +632,7 @@ export class TownieFixerService {
       for (const f of staged) {
         const origDest = originalFilePath(this.ctx.paths.holdingDir, entryId, f.relPath)
         if (!origDest) {
-          await clearStagedIfAllowed(this.ctx, entryId)
-          await writePendingEntryId(this.ctx, null)
+          await this.settleStaging(entryId)
           return { ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } }
         }
         steps.push(
@@ -648,8 +662,7 @@ export class TownieFixerService {
 
       // Step 6: settle staging, pending note, and any partial stop.
       if (outcome.status === 'refused') {
-        await clearStagedIfAllowed(this.ctx, entryId)
-        await writePendingEntryId(this.ctx, null)
+        await this.settleStaging(entryId)
         return { ok: false, refusal: { why: 'fix', refusal: outcome.refusal } }
       }
 
@@ -680,8 +693,7 @@ export class TownieFixerService {
       }
 
       if (undoOutcome?.status === 'done' && undoOutcome.entry.status === 'undone') {
-        await clearStagedIfAllowed(this.ctx, entryId)
-        await writePendingEntryId(this.ctx, null)
+        await this.settleStaging(entryId)
         return { ok: false, refusal: { why: 'stopped-put-back' } }
       }
 

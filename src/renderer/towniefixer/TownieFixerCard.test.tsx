@@ -299,4 +299,37 @@ describe('TownieFixerCard', () => {
     expect(await screen.findByText(TOWNIE_COPY.needsAttentionMessage)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
   })
+  it('keeps Done + Undo and the Put back message when the screen reload (onChanged) throws', async () => {
+    const user = userEvent.setup()
+    const entry = sampleJournalEntry({ id: '20261206-120007-tf03', action: 'townie-fix' })
+    const api = fakeApi({
+      'towniefix:state': { ready: true, busy: false, lastEntryId: null },
+      'towniefix:preview': { ok: true, value: SAMPLE_PREVIEW },
+      'towniefix:apply': { ok: true, status: 'done', entry, files: 2, items: 3, leftAlone: [] },
+      'journal:undo': { status: 'done', entry: { ...entry, status: 'undone' } }
+    })
+    let changedCalls = 0
+    render(
+      <ApiProvider value={api}>
+        <TownieFixerCard
+          summary={sampleSummary()}
+          onChanged={async () => {
+            changedCalls += 1
+            throw new Error('reload failed')
+          }}
+        />
+      </ApiProvider>
+    )
+    await user.click(await screen.findByRole('button', { name: 'See what would change' }))
+    await user.click(await screen.findByRole('button', { name: 'Change 2 files' }))
+    await waitFor(() => expect(changedCalls).toBe(1))
+    expect(screen.getByText(doneResultText(3, 2))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    expect(screen.queryByText(townieRefusalText({ why: 'fix', refusal: { why: 'not-started' } }))).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(changedCalls).toBe(2))
+    expect(screen.getByText(TOWNIE_COPY.undoneMessage)).toBeInTheDocument()
+    expect(screen.queryByText(TOWNIE_COPY.undoFailedMessage)).toBeNull()
+  })
 })

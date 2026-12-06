@@ -59,6 +59,7 @@ async function townieGuardDeps(
 export function townieFixerHandlers(ctx: AppContext, options: TownieFixerHandlerOptions = {}): Handlers<TownieFixerChannel> {
   const enabled = options.enabled ?? TOWNIE_FIXER_READY
   const table = options.table ?? SHIPPED_TOWNIE_FLAGS
+  const ready = enabled && table.length > 0
   const service = new TownieFixerService(ctx, {
     enabled,
     table,
@@ -74,7 +75,9 @@ export function townieFixerHandlers(ctx: AppContext, options: TownieFixerHandler
 
     async 'towniefix:preview'(req): Promise<TownieAnswer<TowniePreview>> {
       if (!enabled) return NOT_READY
+      // The frozen contract (ccv2.contract.test.ts) answers bad-request before the empty-table not-ready.
       if (!isTownieRequest('towniefix:preview', req)) return { ok: false, refusal: { why: 'bad-request' } }
+      if (!ready) return NOT_READY
       return service.preview(req)
     },
 
@@ -87,6 +90,7 @@ export function townieFixerHandlers(ctx: AppContext, options: TownieFixerHandler
     },
 
     async 'towniefix:cancel'(): Promise<{ status: 'not-ready' | 'cancelled' | 'nothing-running' }> {
+      if (!ready) return { status: 'not-ready' }
       return service.cancel()
     }
   }

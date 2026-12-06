@@ -131,7 +131,11 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
       })
       if (res.ok) {
         setPhase({ kind: 'result', outcome: res, undoing: false, undoWarning: null })
-        await onChanged()
+        try {
+          await onChanged()
+        } catch {
+          // screen reload error does not undo the completed change
+        }
       } else {
         setRefusal(res.refusal)
         setPhase({ kind: 'idle' })
@@ -148,7 +152,11 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
       const res = await api.invoke('journal:undo', { entryId: outcome.entry.id })
       if (res.status === 'done') {
         setPhase({ kind: 'undone' })
-        await onChanged()
+        try {
+          await onChanged()
+        } catch {
+          // screen reload error does not undo the completed change
+        }
       } else {
         setPhase({
           kind: 'result',

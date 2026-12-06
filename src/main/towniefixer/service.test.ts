@@ -839,6 +839,105 @@ describe('towniefixer service & handlers (PR-3)', () => {
     expect(await exists(patchedRoot(env.paths.holdingDir, swapEntryId!))).toBe(true)
   })
 
+  it('claims busy and the cancel handle before its first await, so a second preview or apply cannot clobber them', async () => {
+    const env = await createTestEnv()
+    await env.setCasFile('p0', 'CAS/a.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+    const h = makeHandlers(env)
+
+    let release: (() => void) | null = null
+    const origRecovery = env.ctx.startupRecovery
+    let paused = false
+    env.ctx.startupRecovery = async () => {
+      if (!paused) {
+        paused = true
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return origRecovery()
+    }
+
+    const first = h['towniefix:preview']({ snapshotId: env.snapshotId })
+    await Promise.resolve()
+    expect(release).not.toBeNull()
+    // While the first preview is still awaiting, a second preview is refused as busy.
+    expect(await h['towniefix:preview']({ snapshotId: env.snapshotId })).toEqual({ ok: false, refusal: { why: 'busy' } })
+    // ...and cancel reaches the first preview's own controller.
+    expect(await h['towniefix:cancel'](undefined)).toEqual({ status: 'cancelled' })
+    release!()
+    expect(await first).toEqual({ ok: false, refusal: { why: 'cancelled' } })
+    expect(await h['towniefix:cancel'](undefined)).toEqual({ status: 'nothing-running' })
+
+    // The lock is released afterwards: a fresh preview works.
+    expect((await h['towniefix:preview']({ snapshotId: env.snapshotId })).ok).toBe(true)
+  })
+
+  it('fails closed when gpuJobRunning answers anything but false, or throws', async () => {
+    const env = await createTestEnv()
+    await env.setCasFile('p0', 'CAS/a.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+    const h = makeHandlers(env)
+    const prev = await h['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev.ok).toBe(true)
+    if (!prev.ok) return
+    const req = { snapshotId: env.snapshotId, previewId: prev.value.previewId }
+
+    env.ctx.gpuJobRunning = (() => undefined) as unknown as AppContext['gpuJobRunning']
+    expect(await h['towniefix:apply'](req)).toEqual({ ok: false, refusal: { why: 'busy' } })
+    env.ctx.gpuJobRunning = (() => 'unknown') as unknown as AppContext['gpuJobRunning']
+    expect(await h['towniefix:apply'](req)).toEqual({ ok: false, refusal: { why: 'busy' } })
+    env.ctx.gpuJobRunning = () => {
+      throw new Error('gpu port down')
+    }
+    expect(await h['towniefix:apply'](req)).toEqual({ ok: false, refusal: { why: 'busy' } })
+  })
+
+  it('keeps pendingEntryId when staging cleanup fails, so the next run retries it', async () => {
+    const env = await createTestEnv()
+    await env.setCasFile('p0', 'CAS/only.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+    const h = makeHandlers(env, { engine: makeFakeEngine({ wrongExpected: true }) })
+    const prev = await h['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev.ok).toBe(true)
+    if (!prev.ok) return
+
+    let failedEntryId: string | null = null
+    env.gateInterceptor.beforeRun = async (req) => {
+      const op = req.ops[0]
+      if (req.reason === 'state' && op?.op === 'remove' && /[\\/]patched$/.test(op.path)) {
+        failedEntryId = await readPendingEntryId(env.paths.stateDir)
+        return { status: 'failed', opsDone: 0, detail: 'disk said no' }
+      }
+      return null
+    }
+    const res = await h['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev.value.previewId })
+    expect(res).toEqual({ ok: false, refusal: { why: 'nothing-to-do' } })
+    expect(failedEntryId).not.toBeNull()
+    expect(await readPendingEntryId(env.paths.stateDir)).toBe(failedEntryId)
+
+    // Next run clears the leftover staging and only then clears the note.
+    env.gateInterceptor.beforeRun = undefined
+    const prev2 = await h['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev2.ok).toBe(true)
+    if (!prev2.ok) return
+    await h['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev2.value.previewId })
+    expect(await exists(patchedRoot(env.paths.holdingDir, failedEntryId!))).toBe(false)
+    expect(await readPendingEntryId(env.paths.stateDir)).toBeNull()
+  })
+
+  it('answers not-ready on preview and cancel when the flag table is empty, without asking recovery', async () => {
+    const env = await createTestEnv()
+    let recoveryAsked = false
+    env.ctx.startupRecovery = async () => {
+      recoveryAsked = true
+      return { status: 'finished', touched: [] }
+    }
+    const h = makeHandlers(env, { table: [] })
+    expect(await h['towniefix:preview']({ snapshotId: env.snapshotId })).toEqual({ ok: false, refusal: { why: 'not-ready' } })
+    // Request shape is still checked first, as the frozen contract pins.
+    expect(await h['towniefix:preview']({ snapshotId: 'BAD' })).toEqual({ ok: false, refusal: { why: 'bad-request' } })
+    expect(await h['towniefix:cancel'](undefined)).toEqual({ status: 'not-ready' })
+    expect(recoveryAsked).toBe(false)
+  })
+
   it('generates and operates cleanly on the v010-townie fixture spec', async () => {
     const env = await createTestEnv({ spec: 'v010-townie', withBackup: true })
     expect(await exists(join(env.modsDir, 'CAS', 'Hair', 'UncompressedHair.package'))).toBe(true)
