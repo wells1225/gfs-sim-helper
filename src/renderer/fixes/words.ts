@@ -328,6 +328,11 @@ export function formatStepSummary(entry: JournalEntry): string {
   if (entry.steps.every((s) => s.kind === 'remove-cache')) {
     return count === 1 ? '1 cache item' : `${count.toLocaleString()} cache items`
   }
+  if (entry.action === 'townie-fix') {
+    // Each file is two moves: her original out to holding, the checked copy in. She changed one file, not two.
+    const files = Math.ceil(count / 2)
+    return files === 1 ? '1 file' : `${files.toLocaleString()} files`
+  }
   return count === 1 ? '1 file' : `${count.toLocaleString()} files`
 }
 

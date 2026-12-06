@@ -28,7 +28,10 @@ const SUMMARY: CcSnapshotSummary = {
   health: { 'broken-package': 0, 'missing-mesh': 1, 'shared-key': 0 },
   meshCheck: { state: 'on' },
   notInTray: { state: 'on' },
-  notInTrayPackages: 1
+  notInTrayPackages: 1,
+  perf: { state: 'off', why: 'not-ready' },
+  heavyPackages: 0,
+  veryHeavyPackages: 0
 }
 
 const PKG: CcPackage = {
@@ -42,7 +45,8 @@ const PKG: CcPackage = {
   itemCount: 2,
   health: ['missing-mesh'],
   trayUse: 'used',
-  setAside: false
+  setAside: false,
+  perf: null
 }
 
 const ITEM: CcItem = {
@@ -53,7 +57,8 @@ const ITEM: CcItem = {
   packageId: 'p0',
   health: ['missing-mesh'],
   trayUse: 'used',
-  hasThumb: false
+  hasThumb: false,
+  perf: null
 }
 
 const TRAY: CcTrayItem = {

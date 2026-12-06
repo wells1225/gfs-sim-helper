@@ -44,6 +44,32 @@ const OUT_OF_DATE: FixOutcome = { status: 'refused', refusal: { why: 'out-of-dat
 /** The journal entry could not be written, so no change was started. */
 const NOT_STARTED: FixOutcome = { status: 'refused', refusal: { why: 'not-started' } }
 
+/**
+ * The only plan shape a townie-fix may have: pairs of moves and nothing else. In each pair the first move takes her
+ * .package file out of Mods into this entry's own holding/<entryId>/original/, and the second moves the checked copy
+ * from holding/<entryId>/patched/ to exactly the path her file just left. Both carry `expect`, so a file that
+ * changed since it was checked refuses the whole plan.
+ */
+function isSwapPlan(deps: SafetyDeps, plan: ActionPlan, entryId: string): boolean {
+  if (plan.steps.length === 0 || plan.steps.length % 2 !== 0) return false
+  const mods = join(plan.folderPath, 'Mods')
+  const original = join(deps.paths.holdingDir, entryId, 'original')
+  const patched = join(deps.paths.holdingDir, entryId, 'patched')
+  for (let k = 0; k < plan.steps.length; k += 2) {
+    const out = plan.steps[k]!
+    const into = plan.steps[k + 1]!
+    if (out.kind !== 'move' || into.kind !== 'move' || !out.expect || !into.expect) return false
+    // The same text, not only the same place: the journal check in prune.ts compares these two as they were
+    // written, without resolving them, and an entry it turns down stops old copies from ever being cleared.
+    if (into.to !== out.from || !samePath(into.to, out.from)) return false
+    if (!isInside(out.from, mods) || samePath(out.from, mods) || !/\.package$/i.test(out.from)) return false
+    if (isInside(out.from, deps.paths.holdingDir)) return false
+    if (!isInside(out.to, original) || samePath(out.to, original)) return false
+    if (!isInside(into.from, patched) || samePath(into.from, patched)) return false
+  }
+  return true
+}
+
 /** Each planned step as a pending journal step, or null when the disk no longer matches the plan. */
 async function journalSteps(
   deps: SafetyDeps,
@@ -51,21 +77,27 @@ async function journalSteps(
   entryId: string
 ): Promise<{ steps: JournalStep[]; editData: Map<number, Uint8Array> } | null> {
   if (!isSafeId(entryId)) return null
+  // A townie-fix puts a checked copy where her file was. Only a plan of exact pairs gets the two exceptions below.
+  const swap = plan.action === 'townie-fix'
+  if (swap && !isSwapPlan(deps, plan, entryId)) return null
   const steps: JournalStep[] = []
   const editData = new Map<number, Uint8Array>()
   const savedNames = new Set<string>()
   const seenFrom = new Set<string>()
   const seenTo = new Set<string>()
   const seenEdit = new Set<string>()
-  for (const planned of plan.steps) {
+  for (const [i, planned] of plan.steps.entries()) {
     if (planned.kind === 'move') {
       const fromKey = pathKey(planned.from)
       const toKey = pathKey(planned.to)
-      if (seenFrom.has(fromKey) || seenTo.has(toKey) || seenTo.has(fromKey) || seenFrom.has(toKey)) return null
+      // The checked copy of a swap: its `to` is the place step i - 1 is about to leave, so that place being a
+      // source, and holding her file right now, is what the plan means. Nothing else is let through.
+      const swapIn = swap && i % 2 === 1
+      if (seenFrom.has(fromKey) || seenTo.has(toKey) || seenTo.has(fromKey) || (!swapIn && seenFrom.has(toKey))) return null
       seenFrom.add(fromKey)
       seenTo.add(toKey)
       const info = await lstat(planned.from).catch(() => null)
-      if (!info?.isFile() || (await exists(planned.to))) return null
+      if (!info?.isFile() || (!swapIn && (await exists(planned.to)))) return null
       const sha256 = await sha256File(planned.from)
       if (planned.expect !== undefined && (info.size !== planned.expect.bytes || sha256 !== planned.expect.sha256)) return null
       steps.push({ kind: 'move', from: planned.from, to: planned.to, bytes: info.size, sha256, state: 'pending' })
@@ -95,6 +127,19 @@ async function journalSteps(
       steps.push({ kind: 'remove-cache', path: planned.path, state: 'pending' })
     }
   }
+  if (swap) {
+    // Each half of a pair records the other's hash. Her file and the checked copy take turns at one path, and that
+    // hash is how inspect tells "my partner's file is here" from "some other file is here". Two files with the same
+    // bytes could not be told apart, and there would be nothing to change: refused.
+    for (let k = 0; k < steps.length; k += 2) {
+      const out = steps[k]!
+      const into = steps[k + 1]
+      if (out.kind !== 'move' || into?.kind !== 'move' || out.sha256 === into.sha256) return null
+      if (!samePath(into.to, out.from)) return null
+      out.swap = { role: 'out', otherSha256: into.sha256 }
+      into.swap = { role: 'in', otherSha256: out.sha256 }
+    }
+  }
   return { steps, editData }
 }
 
@@ -116,8 +161,13 @@ async function inspect(step: JournalStep): Promise<StepOnDisk> {
       fileHash(step.from),
       exists(step.from)
     ])
-    if (atTo === step.sha256 && !fromTaken) return { where: 'done' }
-    if (atFrom === step.sha256 && !toTaken) return { where: 'not-done' }
+    // A swapped pair shares one path in Mods. For the half that took her file out, the checked copy sitting at
+    // `from` is the pair's other half, not a file in the way; for the half that moved the checked copy in, her
+    // file still sitting at `to` is. Only the partner's exact bytes count: any other file is still in the way.
+    const fromFree = !fromTaken || (step.swap?.role === 'out' && atFrom === step.swap.otherSha256)
+    const toFree = !toTaken || (step.swap?.role === 'in' && atTo === step.swap.otherSha256)
+    if (atTo === step.sha256 && fromFree) return { where: 'done' }
+    if (atFrom === step.sha256 && toFree) return { where: 'not-done' }
     // The original is in place, and a second, identical file sits at `to`: what a move to another drive leaves when
     // it is cut off after the copy and before the source is removed. Nothing to move, but the step is not finished
     // until that copy is gone: see removeCopiesLeft.
@@ -213,11 +263,13 @@ function isResourceCfg(folderPath: string, target: string): boolean {
 }
 
 /**
- * The two actions that move a file from the app's holding folder into Mods: an install from Tyler, to anywhere in
- * Mods, and a repair of a missing Resource.cfg, to Mods/Resource.cfg and nowhere else.
+ * The three actions that move a file from the app's holding folder into Mods: an install from Tyler, to anywhere in
+ * Mods; a townie-fix, for the half of each pair that moves the checked copy in and never the half that takes her
+ * file out; and a repair of a missing Resource.cfg, to Mods/Resource.cfg and nowhere else.
  */
 function movesInFromHolding(entry: JournalEntry, step: Extract<JournalStep, { kind: 'move' }>): boolean {
   if (entry.action === 'install-mod') return true
+  if (entry.action === 'townie-fix') return step.swap?.role === 'in'
   return entry.action === 'repair-resource-cfg' && isResourceCfg(entry.folderPath, step.to)
 }
 
@@ -402,7 +454,10 @@ export async function runActionNow(deps: SafetyDeps, plan: ActionPlan, onProgres
  * changed and an edit whose saved copy in holding was missing or changed (her file is as the change left it) each
  * get their own sentence, and each sentence ends with a full stop so two never run together after a file name.
  */
-function skippedDetail(changed: string[], copyGone: string[]): string | null {
+function skippedDetail(changedNames: string[], copyGoneNames: string[]): string | null {
+  // Each name once: both halves of a townie-fix pair share one file name, and she should read it once.
+  const changed = [...new Set(changedNames)]
+  const copyGone = [...new Set(copyGoneNames)]
   const sentences: string[] = []
   if (changed.length === 1) sentences.push(`This file is not as the change left it: ${changed[0]}.`)
   if (changed.length > 1) sentences.push(`These files are not as the change left them: ${changed.join(', ')}.`)
@@ -447,7 +502,8 @@ export async function revert(deps: SafetyDeps, entry: JournalEntry, onProgress?:
   // file in Mods can never be removed, so the identical copy in this entry's own holding folder is, hashed again just
   // before, and the ordinary move back below then runs. A refused or failed remove leaves the step copy-left.
   // A repair that moved a fresh Resource.cfg in is the same case, for that one file (isInstallSourceLeft says which).
-  if (entry.action === 'install-mod' || entry.action === 'repair-resource-cfg') {
+  // So is the checked copy of a townie-fix: the copy in holding goes, never the file in Mods, never her original.
+  if (entry.action === 'install-mod' || entry.action === 'repair-resource-cfg' || entry.action === 'townie-fix') {
     for (const [i, step] of entry.steps.entries()) {
       if (step.kind !== 'move' || step.state !== 'applied') continue
       const now = await inspect(step)
@@ -482,6 +538,26 @@ export async function revert(deps: SafetyDeps, entry: JournalEntry, onProgress?:
     if (onDisk.where === 'unclear') {
       skipped.push({ index: i, name: basename(onDisk.file), copyGone: false }) // left alone: the rest goes on
       continue
+    }
+    // A swapped pair goes back together or not at all. Her original returns to its place only when the checked
+    // copy that took it is leaving in this same request (queued just before, since the loop runs last step first),
+    // has already left ('reverted') or never went in ('pending'). While that copy is somewhere else (set aside, in
+    // a Play Set, replaced by a newer download) her original waits in holding, the step stays applied, and the
+    // entry needs attention.
+    if (step.kind === 'move' && step.swap?.role === 'out') {
+      const partner = entry.steps[i + 1]
+      if (partner?.state === 'applied' && !toRevert.some((r) => r.index === i + 1)) continue
+    }
+    // The other half of the same rule. The checked copy leaves Mods only when her original can come back in this
+    // same request: its step is applied and the disk shows her exact file waiting in holding. If that original is
+    // missing, changed or cannot be read right now, the checked copy stays where it is, so the file she has in her
+    // game is never taken away with nothing to put in its place. The entry then needs attention.
+    if (step.kind === 'move' && step.swap?.role === 'in') {
+      const partner = entry.steps[i - 1]
+      const partnerOnDisk =
+        partner?.kind === 'move' && partner.state === 'applied' ? (inspected.get(i - 1) ?? (await inspect(partner))) : null
+      if (partnerOnDisk !== null) inspected.set(i - 1, partnerOnDisk)
+      if (partnerOnDisk?.where !== 'done') continue
     }
     if (step.kind === 'move') {
       for (const dir of await missingDirs(dirname(step.from), planned)) ops.push({ op: 'mkdir', path: dir })

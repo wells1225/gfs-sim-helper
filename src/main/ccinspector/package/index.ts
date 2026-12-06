@@ -1,5 +1,6 @@
 // Package inspection entry point for v0.8.0 CC Inspector (docs/plan/v0.8.0-cc-inspector.md §4.1-§4.4).
 import { CC_CAPS, CC_TYPES, type CcItemKind, type CcPackageRead } from '../../../shared/ccinspector.ts'
+import type { MeasurePackage, PackagePerf } from '../perf/index.ts'
 import { decodeCaspMeta, type CcResourceRef } from './casp.ts'
 import { decodeCobjMeta, decodeObjdMeta } from './objects.ts'
 import {
@@ -64,6 +65,8 @@ export interface InspectedPackage {
   suppliedMeshes: Array<{ type: number; instance: bigint }>
   /** Decoded CAS and Build/Buy items (at most CC_CAPS.maxItemsPerPackage). */
   items: DecodedPackageItem[]
+  /** v0.10.0: what the performance check measured, or null (check off, nothing measured, or it threw). */
+  perf: PackagePerf | null
 }
 
 const DEFINED_KEY_TYPES = new Set<number>([CC_TYPES.CASP, CC_TYPES.COBJ, CC_TYPES.OBJD])
@@ -77,7 +80,12 @@ const SUPPLIED_MESH_TYPES = new Set<number>([CC_TYPES.GEOM, CC_TYPES.MODL, CC_TY
  */
 export async function inspectPackageFile(
   filePath: string,
-  options: { maxItems?: number; maxResourceBytes?: number } = {}
+  options: {
+    maxItems?: number
+    maxResourceBytes?: number
+    /** v0.10.0: called once after the items are decoded, while the handle is open. A throw becomes `perf: null`. */
+    measure?: MeasurePackage
+  } = {}
 ): Promise<InspectedPackage> {
   const maxItems = options.maxItems ?? CC_CAPS.maxItemsPerPackage
   const maxResourceBytes = options.maxResourceBytes ?? CC_CAPS.maxResourceBytes
@@ -90,7 +98,8 @@ export async function inspectPackageFile(
     resourceTypes: [],
     definedItemKeys: [],
     suppliedMeshes: [],
-    items: []
+    items: [],
+    perf: null
   })
 
   const opened = await withPackageFile(filePath, async (fh): Promise<InspectedPackage> => {
@@ -257,6 +266,15 @@ export async function inspectPackageFile(
       })
     }
 
+    let perf: PackagePerf | null = null
+    if (options.measure) {
+      try {
+        perf = await options.measure(fh, entries, items)
+      } catch {
+        perf = null // a measuring error never fails the inspection
+      }
+    }
+
     return {
       read: damaged ? 'broken' : 'ok',
       damaged,
@@ -265,7 +283,8 @@ export async function inspectPackageFile(
       resourceTypes: [...typeSet].sort((a, b) => a - b),
       definedItemKeys,
       suppliedMeshes,
-      items
+      items,
+      perf
     }
   })
 

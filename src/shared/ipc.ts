@@ -14,6 +14,7 @@ import type {
   PlaySetsState,
   SaveSafetySettings
 } from './corebundle.ts'
+import type { CcItemSort, TownieAnswer, TownieOutcome, TowniePreview, TownieState } from './ccv2.ts'
 import type {
   AssistAnswer,
   AssistPreview,
@@ -203,7 +204,10 @@ export interface IpcInvoke {
   'ccinspector:status': { req: void; res: CcStatus }
   'ccinspector:build': { req: { refresh?: boolean }; res: CcBuildResult } // progress on the 'progress' event
   'ccinspector:cancel': { req: void; res: { status: 'not-ready' | 'cancelled' | 'nothing-running' } }
-  'ccinspector:items': { req: { snapshotId: string; page: number; pageSize: number; filter?: CcItemFilter }; res: CcItemsPage }
+  'ccinspector:items': {
+    req: { snapshotId: string; page: number; pageSize: number; filter?: CcItemFilter; sort?: CcItemSort } // v0.10.0 adds sort
+    res: CcItemsPage
+  }
   'ccinspector:tray': { req: { snapshotId: string; trayId?: string }; res: CcTrayResult }
   'ccinspector:thumbnail': { req: { snapshotId: string } & CcThumbOf; res: CcThumbResult }
   // v0.9.0 Core Bundle (docs/plan/v0.9.0-core-bundle.md). Every channel answers not-ready while its pillar flag is false.
@@ -218,6 +222,11 @@ export interface IpcInvoke {
   'playsets:restore-all': { req: { scanId: string }; res: PlaySetOutcome }
   'playsets:mods-off': { req: { scanId: string }; res: PlaySetOutcome }
   'playsets:mods-on': { req: { scanId: string }; res: PlaySetOutcome }
+  // ── v0.10.0 townie fixer (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §3.3). Undo stays journal:undo.
+  'towniefix:state': { req: void; res: TownieState }
+  'towniefix:preview': { req: { snapshotId: string; packageIds?: string[] }; res: TownieAnswer<TowniePreview> }
+  'towniefix:apply': { req: { snapshotId: string; previewId: string }; res: TownieOutcome }
+  'towniefix:cancel': { req: void; res: { status: 'not-ready' | 'cancelled' | 'nothing-running' } }
 }
 
 export interface IpcEvents {
@@ -335,7 +344,11 @@ export const INVOKE_CHANNELS = [
   'playsets:switch',
   'playsets:restore-all',
   'playsets:mods-off',
-  'playsets:mods-on'
+  'playsets:mods-on',
+  'towniefix:state',
+  'towniefix:preview',
+  'towniefix:apply',
+  'towniefix:cancel'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

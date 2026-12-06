@@ -14,10 +14,13 @@ import {
   type CcThumbResult,
   type CcTrayResult
 } from '../../shared/ccinspector.ts'
+import { CC_PERF_READY, type CcItemSort } from '../../shared/ccv2.ts'
 import type { RelPath } from '../../shared/model.ts'
 import type { AppContext } from '../ports.ts'
+import type { EaCheck } from '../towniefixer/engine-api.ts'
 import { analyzeCcCollection, type PackageAnalysisInput } from './analyze.ts'
-import { EaKeyIndexCache } from './ea-index.ts'
+import { EaKeyIndexCache, hasEaKey } from './ea-index.ts'
+import { startPerfRun } from './perf/index.ts'
 import {
   inspectPackageFile,
   loadItemThumbnail,
@@ -28,6 +31,8 @@ import {
 } from './package/index.ts'
 import {
   assembleSnapshot,
+  heavyCounts,
+  PERF_OFF,
   querySnapshotItems,
   querySnapshotTrayDetail,
   querySnapshotTrayList,
@@ -39,6 +44,8 @@ const ITEM_ID_PATTERN = /^i[0-9]{1,7}$/
 const TRAY_ID_PATTERN = /^t[0-9]{1,7}$/
 const VALID_KINDS = new Set(['cas', 'object'])
 const VALID_HEALTH = new Set(['broken-package', 'missing-mesh', 'shared-key'])
+const VALID_WEIGHTS = new Set(['heavy', 'very-heavy'])
+const VALID_SORTS = new Set(['default', 'heaviest'])
 
 export interface CcInspectorServiceOptions {
   /** Override for fast unit tests (defaults to CC_CAPS.minEaGeomKeys). */
@@ -47,6 +54,8 @@ export interface CcInspectorServiceOptions {
   scanTray?: typeof scanTrayFolder
   /** Optional EA key index cache override for deterministic unit tests. */
   eaCache?: EaKeyIndexCache
+  /** v0.10.0: defaults to CC_PERF_READY; unit tests switch the performance check on without flipping the flag. */
+  perfEnabled?: boolean
 }
 
 export class CcInspectorService {
@@ -104,7 +113,8 @@ export class CcInspectorService {
       packages: activePackages,
       items: activeItems,
       health,
-      notInTrayPackages
+      notInTrayPackages,
+      ...heavyCounts(snap.packages)
     }
   }
 
@@ -152,6 +162,9 @@ export class CcInspectorService {
         total: limitedPackages.length
       })
 
+      // v0.10.0: the performance check measures each file while it is open; with the check off nothing is measured.
+      const perfRun = (this.options.perfEnabled ?? CC_PERF_READY) ? startPerfRun(signal) : null
+      const fileStage = perfRun ? 'measuring' : 'mods'
       let doneMods = 0
       const packageFullPaths: string[] = []
       const packageInputs: PackageAnalysisInput[] = []
@@ -166,7 +179,7 @@ export class CcInspectorService {
             info = await lstat(fullPath)
           } catch {
             doneMods += 1
-            this.ctx.emit({ task: 'cc-inspector', stage: 'mods', done: doneMods, total: limitedPackages.length })
+            this.ctx.emit({ task: 'cc-inspector', stage: fileStage, done: doneMods, total: limitedPackages.length })
             return {
               skippedLink: false as const,
               fullPath,
@@ -176,13 +189,13 @@ export class CcInspectorService {
           }
           if (info.isSymbolicLink() || !info.isFile()) {
             doneMods += 1
-            this.ctx.emit({ task: 'cc-inspector', stage: 'mods', done: doneMods, total: limitedPackages.length })
+            this.ctx.emit({ task: 'cc-inspector', stage: fileStage, done: doneMods, total: limitedPackages.length })
             return { skippedLink: true as const }
           }
 
-          const inspected = await inspectPackageFile(fullPath)
+          const inspected = await inspectPackageFile(fullPath, perfRun ? { measure: perfRun.measure } : {})
           doneMods += 1
-          this.ctx.emit({ task: 'cc-inspector', stage: 'mods', done: doneMods, total: limitedPackages.length })
+          this.ctx.emit({ task: 'cc-inspector', stage: fileStage, done: doneMods, total: limitedPackages.length })
           return { skippedLink: false as const, fullPath, file, inspected }
         },
         { signal }
@@ -238,7 +251,9 @@ export class CcInspectorService {
         tray,
         analysis,
         skippedCount: skipped + tray.skipped,
-        truncated
+        truncated,
+        perf: perfRun ? perfRun.state() : PERF_OFF,
+        eaIndex
       })
 
       // Ensure the session scan did not change while building.
@@ -279,13 +294,18 @@ export class CcInspectorService {
 
     const filter = parseFilter(r.filter)
     if (filter === 'bad') return { status: 'bad-request' }
+    if (r.sort !== undefined && (typeof r.sort !== 'string' || !VALID_SORTS.has(r.sort))) {
+      return { status: 'bad-request' }
+    }
+    const sort = (r.sort ?? 'default') as CcItemSort
 
     const snap = this.currentSnapshot()
     if (!snap || snap.summary.snapshotId !== r.snapshotId) {
       return { status: 'stale' }
     }
 
-    const pageRes = querySnapshotItems(snap, r.page, r.pageSize, filter ?? undefined)
+    // Null also answers a weight filter or the heaviest sort while summary.perf.state is not 'on'.
+    const pageRes = querySnapshotItems(snap, r.page, r.pageSize, filter ?? undefined, sort)
     if (!pageRes) return { status: 'bad-request' }
     return { status: 'ok', ...pageRes }
   }
@@ -389,6 +409,40 @@ export class CcInspectorService {
     }
   }
 
+  /**
+   * v0.10.0 (plan §3.5), read-only: the files of the current snapshot that hold a CAS item, in snapshot order, with
+   * set-aside files left out. With `packageIds`, only those files (an id the snapshot does not have answers null).
+   * Null when `snapshotId` is not the current snapshot.
+   */
+  casPackages(snapshotId: string, packageIds?: string[]): { packageId: string; relPath: RelPath; bytes: number }[] | null {
+    const snap = this.currentSnapshot()
+    if (!snap || snap.summary.snapshotId !== snapshotId) return null
+    let wanted: Set<string> | null = null
+    if (packageIds !== undefined) {
+      wanted = new Set(packageIds)
+      for (const id of wanted) if (!snap.packageById.has(id)) return null
+    }
+    const withCas = new Set<string>()
+    for (const item of snap.items) if (item.kind === 'cas') withCas.add(item.packageId)
+    const out: { packageId: string; relPath: RelPath; bytes: number }[] = []
+    for (const pkg of snap.packages) {
+      if (pkg.setAside || !withCas.has(pkg.id) || (wanted && !wanted.has(pkg.id))) continue
+      const relPath = snap.packageRelPathById.get(pkg.id)
+      if (relPath !== undefined) out.push({ packageId: pkg.id, relPath, bytes: pkg.bytes })
+    }
+    return out
+  }
+
+  /** v0.10.0, read-only: the EA index the current snapshot was checked against, or unavailable. */
+  eaIndex(snapshotId: string): EaCheck {
+    const snap = this.currentSnapshot()
+    if (!snap || snap.summary.snapshotId !== snapshotId) return { state: 'unavailable' }
+    const ea = snap.eaIndex
+    if (ea?.status !== 'complete') return { state: 'unavailable' }
+    const tables = ea.tables
+    return { state: 'complete', has: (type, instance) => hasEaKey(tables, type, instance) }
+  }
+
   /** Returns whether `snapshotId` matches the current snapshot for the current scan. */
   isCurrentSnapshot(snapshotId: string): boolean {
     const snap = this.currentSnapshot()
@@ -405,7 +459,8 @@ function unreadablePackage(): InspectedPackage {
     resourceTypes: [],
     definedItemKeys: [],
     suppliedMeshes: [],
-    items: []
+    items: [],
+    perf: null
   }
 }
 
@@ -429,6 +484,10 @@ function parseFilter(raw: unknown): CcItemFilter | null | 'bad' {
   if (f.tray !== undefined) {
     if (f.tray !== 'not-in-tray') return 'bad'
     out.tray = 'not-in-tray'
+  }
+  if (f.weight !== undefined) {
+    if (typeof f.weight !== 'string' || !VALID_WEIGHTS.has(f.weight)) return 'bad'
+    out.weight = f.weight as CcItemFilter['weight']
   }
   return out
 }
@@ -467,7 +526,9 @@ export function attachCcInspector(
   const service = new CcInspectorService(ctx, options)
   const port: NonNullable<AppContext['ccInspector']> = {
     resolveSetAside: (snapshotId, packageIds) => service.resolveSetAside(snapshotId, packageIds),
-    markSetAside: (snapshotId, packageIds) => service.markSetAside(snapshotId, packageIds)
+    markSetAside: (snapshotId, packageIds) => service.markSetAside(snapshotId, packageIds),
+    casPackages: (snapshotId, packageIds) => service.casPackages(snapshotId, packageIds),
+    eaIndex: (snapshotId) => service.eaIndex(snapshotId)
   }
   SERVICE_BY_PORT.set(port, service)
   ctx.ccInspector = port

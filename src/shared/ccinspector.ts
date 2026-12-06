@@ -1,6 +1,9 @@
 // v0.8.0 Custom Content Browser and Library Inspector contract.
 // Frozen with docs/plan/v0.8.0-cc-inspector.md; change only by a new contract PR.
 // Instances are '0x' + 16 uppercase hex digits, matching ResourceKey in src/shared/model.ts.
+// v0.10.0 (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §3.2) adds the performance fields, types only.
+
+import type { CcPerfFacts, CcPerfState } from './ccv2.ts'
 
 export const CC_TYPES = {
   CASP: 0x034aeecb,
@@ -100,6 +103,7 @@ export interface CcPackage {
   health: CcHealthKind[]
   trayUse: CcTrayUse // 'used' when any item is used; 'unknown' per plan §6.4
   setAside: boolean // true once a fix:apply from this snapshot moved it
+  perf: CcPerfFacts | null // v0.10.0: null while the performance check is off
 }
 
 export interface CcItem {
@@ -111,6 +115,7 @@ export interface CcItem {
   health: CcHealthKind[]
   trayUse: CcTrayUse
   hasThumb: boolean // an embedded thumbnail was seen in the index; the cache fallback is tried on demand
+  perf: CcPerfFacts | null // v0.10.0: null while the performance check is off
 }
 
 export type CcTrayKind = 'household' | 'lot' | 'room'
@@ -139,6 +144,9 @@ export interface CcSnapshotSummary {
   meshCheck: CcCheckState
   notInTray: CcCheckState // 'on' is the only state in which the "not in Library" filter is offered
   notInTrayPackages: number // 0 unless notInTray is 'on'
+  perf: CcPerfState // v0.10.0
+  heavyPackages: number // v0.10.0: heavy or very heavy files, set-aside ones left out; 0 unless perf is 'on'
+  veryHeavyPackages: number // v0.10.0: very heavy files only, set-aside ones left out
 }
 
 export interface CcItemFilter {
@@ -146,6 +154,7 @@ export interface CcItemFilter {
   kind?: CcItemKind
   health?: CcHealthKind
   tray?: 'not-in-tray' // refused as 'bad-request' unless summary.notInTray.state === 'on'
+  weight?: 'heavy' | 'very-heavy' // v0.10.0: judged on the item's file ('heavy' matches both bands); 'bad-request' unless summary.perf.state === 'on'
 }
 
 export type CcThumbOf = { of: 'item'; itemId: string } | { of: 'tray'; trayId: string; index: number }

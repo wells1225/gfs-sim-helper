@@ -179,6 +179,19 @@ function isValidStepState(state: unknown): state is JournalStep['state'] {
   return state === 'pending' || state === 'applied' || state === 'reverted'
 }
 
+/**
+ * A move's `swap`, which only a townie-fix writes: absent, or exactly { role: 'out' | 'in', otherSha256 } with
+ * otherSha256 a non-empty string that is not the step's own hash (two files with the same bytes are not a swap).
+ */
+function isValidSwap(raw: unknown, ownSha256: unknown): boolean {
+  if (raw === undefined) return true
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const swap = raw as Record<string, unknown>
+  if (Object.keys(swap).length !== 2) return false
+  if (swap.role !== 'out' && swap.role !== 'in') return false
+  return typeof swap.otherSha256 === 'string' && swap.otherSha256.length > 0 && swap.otherSha256 !== ownSha256
+}
+
 function isValidJournalStep(raw: unknown): raw is JournalStep {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const step = raw as Record<string, unknown>
@@ -191,7 +204,8 @@ function isValidJournalStep(raw: unknown): raw is JournalStep {
       Number.isFinite(step.bytes) &&
       step.bytes >= 0 &&
       typeof step.sha256 === 'string' &&
-      step.sha256.length > 0
+      step.sha256.length > 0 &&
+      isValidSwap(step.swap, step.sha256)
     )
   }
   if (step.kind === 'edit') {
@@ -252,8 +266,29 @@ function isValidJournalEntry(entry: JournalEntry, holdingDir: string, realHoldin
     return false
   }
 
-  for (const step of entry.steps) {
+  for (const [index, step] of entry.steps.entries()) {
+    // A townie-fix is pairs of moves and nothing else. The even step takes her file out of the Sims folder into
+    // this entry's own holding folder; the odd step moves the checked copy from that same holding folder to
+    // exactly the place the even step left. Each half names the other: its own role, and the other's hash.
+    if (entry.action === 'townie-fix') {
+      if (step.kind !== 'move') return false
+      const takesOut = index % 2 === 0
+      const partner = entry.steps[takesOut ? index + 1 : index - 1]
+      if (partner?.kind !== 'move') return false
+      const swap = step.swap
+      if (swap === undefined || swap.role !== (takesOut ? 'out' : 'in') || swap.otherSha256 !== partner.sha256) {
+        return false
+      }
+      if (takesOut) {
+        if (!inFolder(step.from) || inHolding(step.from) || !inEntryHolding(step.to)) return false
+      } else if (!inEntryHolding(step.from) || lexicalNormCase(step.to) !== lexicalNormCase(partner.from)) {
+        return false
+      }
+      continue
+    }
     if (step.kind === 'move') {
+      // Only a townie-fix swaps: a `swap` on any other action's move is not something the app wrote.
+      if (step.swap !== undefined) return false
       // An Ask Tyler install moves the checked copies from this entry's own holding folder into the Sims folder.
       if (entry.action === 'install-mod' && inEntryHolding(step.from)) {
         if (!inFolder(step.to) || inHolding(step.to)) return false

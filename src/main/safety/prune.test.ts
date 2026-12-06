@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
+import type { JournalEntry } from '../../shared/model.ts'
 import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { openForRead, sha256File } from '../fs-read.ts'
 import type { ReadOnlyFile } from '../fs-read.ts'
@@ -1813,5 +1814,130 @@ describe('a journal entry that repaired Resource.cfg', () => {
     expect((await backupSummary(ws.deps, ws.simsFolder)).canPrune).toBe(true)
     expect((await pruneBackups(ws.deps, ws.simsFolder)).status).toBe('done')
     expect(await readFile(savedCopy, 'utf8'), 'the old file is still there for Undo').toBe('old\n')
+  })
+})
+
+// v0.10.0: a townie-fix entry swaps a checked copy in for her file (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §2.3 c, §2.4).
+describe('a journal entry that swapped a checked copy in (townie-fix)', () => {
+  const ID = '20261206-120000-tf01'
+  const REL = ['BuildBuy', 'lamp_a.package'] as const
+  const HERS = 'her lamp_a bytes\n'
+  const COPY = 'her lamp_a bytes\nchecked copy\n'
+
+  async function prunable(): Promise<{ ws: Workspace; backupId: string }> {
+    const ws = await makeWorkspace(TOOLS)
+    await makeVerifiedBackup(ws, 'item.package', 'one')
+    await makeVerifiedBackup(ws, 'item.package', 'two')
+    const newest = await makeVerifiedBackup(ws, 'item.package', 'three')
+    await mkdir(ws.paths.journalDir, { recursive: true })
+    return { ws, backupId: newest.id }
+  }
+
+  const own = (ws: Workspace, ...rel: string[]): string => join(ws.paths.holdingDir, ID, ...rel)
+
+  type MoveStep = Extract<JournalEntry['steps'][number], { kind: 'move' }>
+
+  /** A done townie-fix of one file, as runAction writes it, with the files where it left them. */
+  async function swapSteps(ws: Workspace): Promise<[MoveStep, MoveStep]> {
+    const path = join(ws.mods, ...REL)
+    await mkdir(dirname(own(ws, 'original', ...REL)), { recursive: true })
+    await writeFile(own(ws, 'original', ...REL), HERS)
+    await writeFile(path, COPY)
+    const hers = await sha256File(own(ws, 'original', ...REL))
+    const copy = await sha256File(path)
+    return [
+      { kind: 'move', from: path, to: own(ws, 'original', ...REL), bytes: HERS.length, sha256: hers, state: 'applied', swap: { role: 'out', otherSha256: copy } },
+      { kind: 'move', from: own(ws, 'patched', ...REL), to: path, bytes: COPY.length, sha256: copy, state: 'applied', swap: { role: 'in', otherSha256: hers } }
+    ]
+  }
+
+  async function trusts(ws: Workspace, backupId: string, steps: unknown[], action: JournalEntry['action'] = 'townie-fix'): Promise<boolean> {
+    const entry = sampleJournalEntry({
+      id: ID,
+      action,
+      folderPath: ws.simsFolder,
+      backupId,
+      status: 'done',
+      undo: 'can-undo',
+      steps: steps as JournalEntry['steps']
+    })
+    await writeFile(join(ws.paths.journalDir, `${ID}.json`), JSON.stringify(entry))
+    return (await backupSummary(ws.deps, ws.simsFolder)).canPrune
+  }
+
+  it('is trusted as runAction writes it, and clearing old backups keeps her original in holding', async () => {
+    const { ws, backupId } = await prunable()
+    expect(await trusts(ws, backupId, await swapSteps(ws))).toBe(true)
+    expect((await pruneBackups(ws.deps, ws.simsFolder)).status).toBe('done')
+    expect(await readFile(own(ws, 'original', ...REL), 'utf8'), 'her original stays for Undo').toBe(HERS)
+  })
+
+  type Break = (steps: [MoveStep, MoveStep], ws: Workspace) => unknown[]
+  const swapOf = (step: MoveStep, swap: unknown): unknown => ({ ...step, swap })
+  it.each<[string, Break]>([
+    // isValidSwap (C1a)
+    ['a swap that is not an object', ([out, into]) => [swapOf(out, 'out'), into]],
+    ['a swap that is a list', ([out, into]) => [swapOf(out, ['out', into.sha256]), into]],
+    ['a swap with a third key', ([out, into]) => [swapOf(out, { ...out.swap, note: 'x' }), into]],
+    ['a swap with another role', ([out, into]) => [swapOf(out, { role: 'both', otherSha256: into.sha256 }), into]],
+    ['a swap whose other hash is empty', ([out, into]) => [swapOf(out, { role: 'out', otherSha256: '' }), into]],
+    ['a swap whose other hash is not text', ([out, into]) => [swapOf(out, { role: 'out', otherSha256: 7 }), into]],
+    ['a swap whose other hash is its own', ([out, into]) => [swapOf(out, { role: 'out', otherSha256: out.sha256 }), into]],
+    // isValidJournalEntry (C2)
+    ['a step that is not a move', ([out], ws) => [out, { kind: 'remove-cache', path: join(ws.simsFolder, 'localthumbcache.package'), state: 'applied' }]],
+    ['a pair with its second half missing', ([out]) => [out]],
+    ['a move with no swap', ([out, into]) => [{ ...out, swap: undefined }, into]],
+    ['halves in the wrong order', ([out, into]) => [into, out]],
+    ['a role that does not match its place', ([out, into]) => [swapOf(out, { role: 'in', otherSha256: into.sha256 }), into]],
+    ['an other hash that is not its partner\'s', ([out, into]) => [swapOf(out, { role: 'out', otherSha256: 'f'.repeat(64) }), into]],
+    ['her file taken from outside the Sims folder', ([out, into], ws) => [{ ...out, from: join(ws.root, 'elsewhere', 'lamp_a.package') }, into]],
+    ['her file taken from holding', ([out, into], ws) => [{ ...out, from: join(ws.paths.holdingDir, 'lamp_a.package') }, into]],
+    ['her file put in another entry\'s holding folder', ([out, into], ws) => [{ ...out, to: join(ws.paths.holdingDir, 'other-entry', 'original', 'lamp_a.package') }, into]],
+    ['a checked copy from outside its own holding folder', ([out, into], ws) => [out, { ...into, from: join(ws.mods, 'lamp_a_fixed.package') }]],
+    ['a checked copy put somewhere other than where her file was', ([out, into], ws) => [out, { ...into, to: join(ws.mods, 'BuildBuy', 'lamp_b.package') }]],
+    [
+      'a checked copy put at that place spelled another way',
+      ([out, into], ws) => [out, { ...into, to: `${ws.mods}/BuildBuy/../BuildBuy/lamp_a.package` }]
+    ]
+  ])('is not trusted with %s', async (_name, broken) => {
+    const { ws, backupId } = await prunable()
+    const mark = ws.gate.requests.length
+    expect(await trusts(ws, backupId, broken(await swapSteps(ws), ws))).toBe(false)
+    expect(await pruneBackups(ws.deps, ws.simsFolder)).toEqual({ status: 'refused', why: 'unsafe-state' })
+    expect(ws.gate.requests.length).toBe(mark)
+  })
+
+  it('is not trusted when any other action carries a swap', async () => {
+    const { ws, backupId } = await prunable()
+    const [out] = await swapSteps(ws)
+    expect(await trusts(ws, backupId, [out], 'set-aside-files')).toBe(false)
+  })
+
+  it('round trip: an entry a real swap wrote is trusted, before and after its Undo', async () => {
+    const { ws } = await prunable()
+    const path = join(ws.mods, ...REL)
+    const hers = await readFile(path)
+    const copy = Buffer.concat([hers, Buffer.from('\nchecked copy\n')])
+    await mkdir(dirname(own(ws, 'patched', ...REL)), { recursive: true })
+    await writeFile(own(ws, 'patched', ...REL), copy)
+    const done = await runAction(ws.deps, {
+      entryId: ID,
+      action: 'townie-fix',
+      summary: 'Kept 1 item in 1 file off townies',
+      origin: { by: 'fix' },
+      folderPath: ws.simsFolder,
+      groupId: null,
+      groupLabel: null,
+      hasScript: false,
+      steps: [
+        { kind: 'move', from: path, to: own(ws, 'original', ...REL), expect: { bytes: hers.length, sha256: await sha256File(path) } },
+        { kind: 'move', from: own(ws, 'patched', ...REL), to: path, expect: { bytes: copy.length, sha256: await sha256File(own(ws, 'patched', ...REL)) } }
+      ]
+    })
+    expect(done.status).toBe('done')
+    expect((await backupSummary(ws.deps, ws.simsFolder)).canPrune).toBe(true)
+    const undone = await undo(ws.deps, ID)
+    expect(undone.status).toBe('done')
+    expect((await backupSummary(ws.deps, ws.simsFolder)).canPrune).toBe(true)
   })
 })

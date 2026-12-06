@@ -25,7 +25,68 @@ export interface PackageFileSpec {
   mtime?: string
   /** Optional explicit payload seed so two packages can be made byte-identical or distinct. */
   payloadSeed?: number
+  /**
+   * v0.10.0: typed resources (resources.ts). When present, the package is written entry by entry (writeRawDbpf):
+   * `keys` become default payloads first, then `caspSpecs`, then these. Without it nothing changes.
+   */
+  resources?: ResourceSpec[]
 }
+
+/** A key as hex strings; the type comes from the kind ('raw' must give it). */
+export interface ResourceKeyHex {
+  instance: string
+  group?: string
+  type?: string
+}
+
+export interface ResourceEntrySpec {
+  key: ResourceKeyHex
+  /** 'zlib' stores it deflated; a number stores it as given under that code. Default 'none'. */
+  compression?: 'none' | 'zlib' | number
+  deleted?: boolean
+  /** Index in this package's full entry list (keys, caspSpecs, then resources) of an earlier entry to overlap. */
+  sameBytesAs?: number
+}
+
+export type ResourceSpec = ResourceEntrySpec &
+  (
+    | {
+        kind: 'geom'
+        vertexCount: number
+        version?: number
+        embeddedId?: number
+        embeddedBytes?: number
+        faceCount?: number
+        omitVertexData?: boolean
+      }
+    | {
+        kind: 'mlod'
+        version?: number
+        meshes: Array<{ vertexCount: number; primitiveCount: number; extended?: boolean }>
+        fillerChunks?: number
+      }
+    | {
+        kind: 'modl'
+        version?: number
+        /** Each LOD names an MLOD by key; it becomes a delayed ref to an external key. */
+        lods: Array<{ lodId: number; mlod: ResourceKeyHex; flags?: number; minZ?: number; maxZ?: number }>
+      }
+    | { kind: 'dst'; width: number; height: number; mipCount?: number; fourCC?: 'DST1' | 'DST5' | 'DXT1' | 'DXT5'; body?: 'full' | 'header-only' }
+    | { kind: 'rle2' | 'rles' | 'lrle'; width: number; height: number; mipCount?: number; bodyBytes?: number }
+    | {
+        kind: 'casp'
+        name: string
+        version?: number
+        presetCount?: number
+        presetBytes?: number
+        flagOffsetAfterName?: number
+        flagByte?: number
+        bytesAfterFlag?: number
+        /** Key table entries; default one RLE2 key. */
+        keys?: ResourceKeyHex[]
+      }
+    | { kind: 'raw'; hex?: string; base64?: string }
+  )
 
 export interface TrayItemSpec {
   /** 16-digit hex instance string, e.g. '0x0001020304050607'. */

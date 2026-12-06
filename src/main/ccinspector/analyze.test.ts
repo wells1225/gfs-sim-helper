@@ -90,6 +90,7 @@ function makePkgInput(
     definedItemKeys,
     suppliedMeshes: [],
     items,
+    perf: null,
     ...overrides.inspectedOverrides
   }
   return {
