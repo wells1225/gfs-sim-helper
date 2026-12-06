@@ -115,9 +115,16 @@ describe('towniefixer/files.ts', () => {
     await writeFile(join(holding, '20261206-120000-0004', 'original'), 'x')
     expect(await originalExists(holding, '20261206-120000-0004')).toBe(true)
 
-    // Entry path itself is a regular file -> lstat(file/original) throws ENOTDIR (NOT ENOENT!) -> fails closed to true!
+    // Entry path itself is a regular file -> fails closed to true. POSIX throws ENOTDIR for lstat(file/original),
+    // but Windows throws ENOENT, which is why originalExists checks lstat(entryDir).isDirectory() first.
     await writeFile(join(holding, '20261206-120000-0005'), 'not-a-dir')
     expect(await originalExists(holding, '20261206-120000-0005')).toBe(true)
+
+    // Entry path is a symlink (junction on Windows) to a folder with no original/ inside -> fails closed to true
+    const elsewhere = join(root, 'elsewhere')
+    await mkdir(elsewhere, { recursive: true })
+    await symlink(elsewhere, join(holding, '20261206-120000-0006'), 'junction')
+    expect(await originalExists(holding, '20261206-120000-0006')).toBe(true)
 
     // Unsafe id -> fails closed to true
     expect(await originalExists(holding, '../escape')).toBe(true)

@@ -120,8 +120,17 @@ export function sha256Bytes(data: Uint8Array): Sha256 {
  */
 export async function originalExists(holdingDir: string, entryId: string): Promise<boolean> {
   if (!isSafeId(entryId)) return true
+  // Check the entry folder itself first: on Windows, lstat(<file>/original) throws ENOENT (not ENOTDIR)
+  // when holding/<entryId> is a regular file, so only a real directory may answer "no original".
+  const entryDir = join(holdingDir, entryId)
   try {
-    await lstat(join(holdingDir, entryId, 'original'))
+    const entryInfo = await lstat(entryDir)
+    if (!entryInfo.isDirectory()) return true
+  } catch (err) {
+    return errnoCode(err) !== 'ENOENT'
+  }
+  try {
+    await lstat(join(entryDir, 'original'))
     return true
   } catch (err) {
     return errnoCode(err) !== 'ENOENT'
