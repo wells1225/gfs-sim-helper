@@ -484,10 +484,13 @@ describe('v0.10.0 contract (§2.4)', () => {
     expect(await handlers['towniefix:preview']({ snapshotId: 'BAD' })).toEqual({ ok: false, refusal: { why: 'bad-request' } })
   })
 
-  it('the engine stub skips every file as unknown-layout and never patches', () => {
+  // Contract amendment (PR-2): the stub answered every file as one unread CAS part; the real engine reads the file and
+  // answers a 64-byte file that holds no DBPF header as header 'bad', which mayPatch skips as 'damaged'.
+  it('the engine skips a file it cannot read and, with the shipped table, never patches', () => {
     const table = [{ version: 0x2f, flagOffsetAfterName: 14, clearMask: 0x44 }]
     const facts = townieEngine.facts(new Uint8Array(64), { state: 'unavailable' }, table)
-    expect(mayPatch({ relPath: 'CC/lamp.package', link: false, bytes: 64, file: facts, table })).toBe('unknown-layout')
+    expect(facts.header).toBe('bad')
+    expect(mayPatch({ relPath: 'CC/lamp.package', link: false, bytes: 64, file: facts, table })).toBe('damaged')
     expect(townieEngine.patch(new Uint8Array(0), SHIPPED_TOWNIE_FLAGS)).toEqual({ ok: false })
     const report = townieEngine.verify(new Uint8Array(0), new Uint8Array(0), SHIPPED_TOWNIE_FLAGS)
     expect(Object.values(report).filter((v) => v === true)).toEqual([])
