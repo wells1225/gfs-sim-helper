@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import type { JournalEntry, Progress } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
-import type { ActionPlan } from '../ports.ts'
+import type { ActionPlan, GateDeps, GateResult, PlannedStep, WriteOp, WriteRequest } from '../ports.ts'
+import { runGate } from './gate.ts'
 import { backupStatus, createBackup, listJournal, recover, runAction, undo } from './index.ts'
 import { makeWorkspace, pathExists, snapshotTree } from './testing/harness.ts'
 import type { Workspace, WorkspaceTools } from './testing/harness.ts'
@@ -2661,5 +2662,407 @@ describe('repair-resource-cfg', () => {
     expect(await pathExists(from)).toBe(true)
     expect(await pathExists(cfg)).toBe(true)
     expect(removes(ws)).toEqual([])
+  })
+})
+
+// ── v0.10.0: a townie-fix swaps a checked copy in for her file, pair by pair (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §2.3 b, §2.4).
+// Every test here runs through the real runGate: "zero gate edits" rests on the gate's per-op "target must be missing" check.
+describe('a townie-fix through the real gate', () => {
+  const ID = '20261206-120000-tf01'
+  const A = ['BuildBuy', 'lamp_a.package'] as const
+  const B = ['BuildBuy', 'lamp_b.package'] as const
+  type Rel = readonly string[]
+
+  interface RealGate {
+    gateDeps: GateDeps
+    requests: WriteRequest[]
+    /** Runs before the real gate; an answer here is returned instead. */
+    before?: (request: WriteRequest) => Promise<GateResult | undefined>
+  }
+
+  function useRealGate(ws: Workspace): RealGate {
+    const real: RealGate = {
+      gateDeps: {
+        paths: ws.paths,
+        gameState: ws.deps.gameState,
+        backupStatus: (folderPath) => backupStatus(ws.deps, folderPath),
+        shareRoot: async () => null,
+        modFolderRoot: () => null
+      },
+      requests: []
+    }
+    ws.deps.gate = {
+      run: async (request) => {
+        real.requests.push(request)
+        const early = await real.before?.(request)
+        return early ?? (await runGate(real.gateDeps, request))
+      }
+    }
+    return real
+  }
+
+  async function swapReady(): Promise<{ ws: Workspace; real: RealGate; before: Record<string, string> }> {
+    const ws = await backedUp()
+    const real = useRealGate(ws)
+    return { ws, real, before: await snapshotTree(ws.simsFolder) }
+  }
+
+  const sha = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex')
+  const inMods = (ws: Workspace, rel: Rel): string => join(ws.mods, ...rel)
+  const original = (ws: Workspace, rel: Rel, id = ID): string => join(ws.paths.holdingDir, id, 'original', ...rel)
+  const patched = (ws: Workspace, rel: Rel, id = ID): string => join(ws.paths.holdingDir, id, 'patched', ...rel)
+
+  /** Stages a checked copy of each file (her bytes plus a line) in holding/<id>/patched/, and plans the pairs. */
+  async function townieSwap(ws: Workspace, files: Rel[] = [A, B], id = ID): Promise<ActionPlan> {
+    const steps: PlannedStep[] = []
+    for (const rel of files) {
+      const hers = await readFile(inMods(ws, rel))
+      const copy = Buffer.concat([hers, Buffer.from(`\nchecked copy of ${rel.join('/')}\n`)])
+      await mkdir(dirname(patched(ws, rel, id)), { recursive: true })
+      await writeFile(patched(ws, rel, id), copy)
+      const path = inMods(ws, rel) // one variable for both ends, as isSwapPlan asks
+      steps.push({ kind: 'move', from: path, to: original(ws, rel, id), expect: { bytes: hers.length, sha256: sha(hers) } })
+      steps.push({ kind: 'move', from: patched(ws, rel, id), to: path, expect: { bytes: copy.length, sha256: sha(copy) } })
+    }
+    return {
+      entryId: id,
+      action: 'townie-fix',
+      summary: `Kept ${files.length} items in ${files.length} files off townies`,
+      origin: { by: 'fix' },
+      folderPath: ws.simsFolder,
+      groupId: null,
+      groupLabel: null,
+      hasScript: false,
+      steps
+    }
+  }
+
+  function copySha(plan: ActionPlan, pair: number): string {
+    const step = plan.steps[pair * 2 + 1]
+    if (step?.kind !== 'move' || !step.expect) throw new Error('expected the checked copy move')
+    return step.expect.sha256
+  }
+
+  function hersSha(plan: ActionPlan, pair: number): string {
+    const step = plan.steps[pair * 2]
+    if (step?.kind !== 'move' || !step.expect) throw new Error('expected her file move')
+    return step.expect.sha256
+  }
+
+  async function swapped(ws: Workspace, plan: ActionPlan): Promise<JournalEntry> {
+    const done = await runAction(ws.deps, plan)
+    expect(done.status).toBe('done')
+    if (done.status !== 'done') throw new Error(done.status)
+    return done.entry
+  }
+
+  /** Her folder byte for byte as it was, each checked copy back in patched/, and no original left in holding. */
+  async function expectAllBack(ws: Workspace, before: Record<string, string>, plan: ActionPlan, files: Rel[]): Promise<void> {
+    expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+    for (const [pair, rel] of files.entries()) {
+      expect(await sha256File(patched(ws, rel))).toBe(copySha(plan, pair))
+      expect(await pathExists(original(ws, rel))).toBe(false)
+    }
+  }
+
+  /** What a gate does when a move to another drive is cut off after the copy: the same bytes at both ends. */
+  function cutOffMove(real: RealGate, reason: 'fix' | 'undo', nth: number): void {
+    real.before = async (request) => {
+      if (request.reason !== reason) return undefined
+      const k = request.ops.flatMap((op, i) => (op.op === 'move' ? [i] : []))[nth]
+      if (k === undefined) return undefined
+      real.before = undefined
+      if (k > 0) {
+        const first = await runGate(real.gateDeps, { ...request, ops: request.ops.slice(0, k) })
+        if (first.status !== 'done') return first
+      }
+      const op = request.ops[k] as Extract<WriteOp, { op: 'move' }>
+      await mkdir(dirname(op.to), { recursive: true })
+      await copyFile(op.from, op.to)
+      return { status: 'failed', opsDone: k, detail: 'cut off after the copy' }
+    }
+  }
+
+  /** What a crash after `movesThatRan` moves leaves: the in-progress entry as written, and those moves done by hand. */
+  async function crashed(ws: Workspace, real: RealGate, plan: ActionPlan, movesThatRan: number): Promise<JournalEntry> {
+    let entry: JournalEntry | null = null
+    real.before = async (request) => {
+      if (request.reason !== 'fix') return undefined
+      const files = await journalFiles(ws)
+      entry = JSON.parse(await readFile(join(ws.paths.journalDir, files[0]!), 'utf8')) as JournalEntry
+      return { status: 'refused', refusal: { reason: 'game-running' } }
+    }
+    await runAction(ws.deps, plan)
+    real.before = undefined
+    expect(entry, 'runAction wrote the in-progress entry before the gate').not.toBeNull()
+    if (!entry) throw new Error('no entry was written')
+    const saved: JournalEntry = entry
+    await writeFile(join(ws.paths.journalDir, `${saved.id}.json`), JSON.stringify(saved))
+    for (const step of plan.steps.slice(0, movesThatRan)) {
+      if (step.kind !== 'move') continue
+      await mkdir(dirname(step.to), { recursive: true })
+      await rename(step.from, step.to)
+    }
+    return saved
+  }
+
+  async function undoAtMostTwice(ws: Workspace, id = ID): Promise<string[]> {
+    const statuses: string[] = []
+    for (let n = 0; n < 2; n += 1) {
+      const result = await undo(ws.deps, id)
+      statuses.push(result.status === 'refused' ? `refused:${result.refusal.why}` : result.status)
+      if (result.status === 'done') break
+    }
+    return statuses
+  }
+
+  describe('plans', () => {
+    it('swaps each file for its checked copy in one entry, with each half naming the other', async () => {
+      const { ws, real } = await swapReady()
+      const plan = await townieSwap(ws)
+      const entry = await swapped(ws, plan)
+
+      expect(entry.action).toBe('townie-fix')
+      expect(entry.status).toBe('done')
+      expect(entry.steps.map((s) => (s.kind === 'move' ? s.swap : null))).toEqual([
+        { role: 'out', otherSha256: copySha(plan, 0) },
+        { role: 'in', otherSha256: hersSha(plan, 0) },
+        { role: 'out', otherSha256: copySha(plan, 1) },
+        { role: 'in', otherSha256: hersSha(plan, 1) }
+      ])
+      for (const [pair, rel] of [A, B].entries()) {
+        expect(await sha256File(inMods(ws, rel))).toBe(copySha(plan, pair))
+        expect(await sha256File(original(ws, rel))).toBe(hersSha(plan, pair))
+        expect(await pathExists(patched(ws, rel))).toBe(false)
+      }
+      expect(real.requests.filter((r) => r.reason === 'fix')).toHaveLength(1)
+      expect((await backupStatus(ws.deps, ws.simsFolder)).state).toBe('verified')
+    })
+
+    it('an entry saved and listed again from disk keeps swap on every move, and its undo puts back her exact files', async () => {
+      const { ws, before } = await swapReady()
+      const plan = await townieSwap(ws)
+      const entry = await swapped(ws, plan)
+
+      const listed = (await listJournal(ws.deps)).find((e) => e.id === entry.id)
+      expect(listed?.steps).toEqual(entry.steps)
+      expect(listed?.steps.every((s) => s.kind === 'move' && s.swap !== undefined)).toBe(true)
+
+      const undone = await undo(ws.deps, entry.id)
+      expect(undone.status).toBe('done')
+      if (undone.status === 'done') expect(undone.entry.status).toBe('undone')
+      await expectAllBack(ws, before, plan, [A, B])
+    })
+
+    it.each([
+      ['an odd number of steps', (plan: ActionPlan) => ({ ...plan, steps: plan.steps.slice(0, 3) })],
+      [
+        'a step that is not a move',
+        (plan: ActionPlan) => ({ ...plan, steps: [plan.steps[0]!, { kind: 'remove-cache' as const, path: (plan.steps[0] as { from: string }).from }] })
+      ],
+      [
+        'a move with no expect',
+        (plan: ActionPlan) => ({
+          ...plan,
+          steps: plan.steps.map((s, i): PlannedStep => (i === 1 && s.kind === 'move' ? { kind: 'move', from: s.from, to: s.to } : s))
+        })
+      ]
+    ])('refuses %s with nothing changed', async (_name, broken) => {
+      const { ws, real, before } = await swapReady()
+      const plan = broken(await townieSwap(ws))
+      expect(await runAction(ws.deps, plan)).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+      expect(real.requests.filter((r) => r.reason === 'fix')).toEqual([])
+      expect(await journalFiles(ws)).toEqual([])
+      expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+    })
+
+    it('refuses a checked copy that goes anywhere but the very path her file left, spelled the same way', async () => {
+      for (const elsewhere of [
+        (ws: Workspace) => join(ws.mods, 'BuildBuy', 'lamp_a_fixed.package'),
+        (ws: Workspace) => `${ws.mods}${sep}BuildBuy${sep}..${sep}BuildBuy${sep}lamp_a.package`
+      ]) {
+        const { ws, real, before } = await swapReady()
+        const plan = await townieSwap(ws, [A])
+        const into = plan.steps[1]!
+        if (into.kind !== 'move') throw new Error('expected a move')
+        const result = await runAction(ws.deps, { ...plan, steps: [plan.steps[0]!, { ...into, to: elsewhere(ws) }] })
+        expect(result).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+        expect(real.requests.filter((r) => r.reason === 'fix')).toEqual([])
+        expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+      }
+    })
+
+    it("refuses her file going anywhere but this entry's own original folder", async () => {
+      for (const elsewhere of [
+        (ws: Workspace) => join(ws.paths.holdingDir, ID, 'kept', ...A),
+        (ws: Workspace) => original(ws, A, '20261206-120000-tf99'),
+        (ws: Workspace) => join(ws.paths.holdingDir, ID, 'original')
+      ]) {
+        const { ws, real } = await swapReady()
+        const plan = await townieSwap(ws, [A])
+        const out = plan.steps[0]!
+        if (out.kind !== 'move') throw new Error('expected a move')
+        const result = await runAction(ws.deps, { ...plan, steps: [{ ...out, to: elsewhere(ws) }, plan.steps[1]!] })
+        expect(result).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+        expect(real.requests.filter((r) => r.reason === 'fix')).toEqual([])
+      }
+    })
+
+    it('refuses a checked copy with the same bytes as her file: there would be nothing to change', async () => {
+      const { ws, real } = await swapReady()
+      const plan = await townieSwap(ws, [A])
+      await copyFile(inMods(ws, A), patched(ws, A))
+      const same = await readFile(inMods(ws, A))
+      const into = plan.steps[1]!
+      if (into.kind !== 'move') throw new Error('expected a move')
+      const result = await runAction(ws.deps, {
+        ...plan,
+        steps: [plan.steps[0]!, { ...into, expect: { bytes: same.length, sha256: sha(same) } }]
+      })
+      expect(result).toEqual({ status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } })
+      expect(real.requests.filter((r) => r.reason === 'fix')).toEqual([])
+    })
+
+    it('still refuses any other action whose move lands where another starts, even shaped exactly like a swap', async () => {
+      const { ws, real, before } = await swapReady()
+      const swap = await townieSwap(ws, [A])
+      expect(await runAction(ws.deps, { ...swap, action: 'set-aside-files' })).toEqual({
+        status: 'refused',
+        refusal: { why: 'out-of-date', detail: 'file-changed' }
+      })
+      const chain = disablePlan(ws)
+      const [first, second] = chain.steps
+      if (first?.kind !== 'move' || second?.kind !== 'move') throw new Error('expected moves')
+      expect(await runAction(ws.deps, { ...chain, steps: [first, { ...second, to: first.from }] })).toEqual({
+        status: 'refused',
+        refusal: { why: 'out-of-date', detail: 'file-changed' }
+      })
+      expect(real.requests.filter((r) => r.reason === 'fix')).toEqual([])
+      expect(await snapshotTree(ws.simsFolder)).toEqual(before)
+    })
+  })
+
+  describe('crashes and cut-offs', () => {
+    it('the next start puts back a swap cut off by a crash before any move, after the first move, or after both', async () => {
+      for (const movesThatRan of [0, 1, 2]) {
+        const { ws, real, before } = await swapReady()
+        const plan = await townieSwap(ws, [A])
+        const entry = await crashed(ws, real, plan, movesThatRan)
+
+        const touched = await recover(ws.deps)
+
+        if (movesThatRan === 0) {
+          // Nothing had moved: a change that never ran is taken back, and the start tells her nothing.
+          expect(touched, 'after 0 moves').toEqual([])
+          expect(await listJournal(ws.deps)).toEqual([])
+        } else {
+          expect(touched.map((e) => [e.id, e.status]), `after ${movesThatRan} moves`).toEqual([[entry.id, 'undone']])
+        }
+        await expectAllBack(ws, before, plan, [A])
+        expect(await recover(ws.deps)).toEqual([])
+      }
+    })
+
+    it('a cut-off after the copy on either move of the swap ends, after Undo, with her exact file in Mods and nothing overwritten', async () => {
+      for (const nth of [0, 1]) {
+        const { ws, real, before } = await swapReady()
+        const plan = await townieSwap(ws, [A])
+        cutOffMove(real, 'fix', nth)
+        const stopped = await runAction(ws.deps, plan)
+        expect(stopped.status, `move ${nth}`).toBe('stopped-part-way')
+
+        expect(await undoAtMostTwice(ws), `move ${nth}`).toContain('done')
+        await expectAllBack(ws, before, plan, [A])
+        expect((await listJournal(ws.deps))[0]!.status).toBe('undone')
+      }
+    })
+
+    it('a cut-off after the copy on either move of the Undo is settled by a second Undo, with nothing overwritten', async () => {
+      for (const nth of [0, 1]) {
+        const { ws, real, before } = await swapReady()
+        const plan = await townieSwap(ws, [A])
+        await swapped(ws, plan)
+        cutOffMove(real, 'undo', nth)
+        const first = await undo(ws.deps, ID)
+        expect(first.status, `undo move ${nth}`).toBe('stopped-part-way')
+        expect(await pathExists(inMods(ws, A)), 'a file is always at the path in Mods').toBe(true)
+
+        const second = await undo(ws.deps, ID)
+        expect(second.status, `undo move ${nth}`).toBe('done')
+        await expectAllBack(ws, before, plan, [A])
+      }
+    })
+  })
+
+  describe('a pair goes back together or not at all', () => {
+    it('a newer file at the Mods path leaves both files alone and the entry needing attention', async () => {
+      const { ws } = await swapReady()
+      const plan = await townieSwap(ws, [A])
+      await swapped(ws, plan)
+      await writeFile(inMods(ws, A), 'a newer download of lamp_a')
+
+      const result = await undo(ws.deps, ID)
+
+      expect(result.status).toBe('stopped-part-way')
+      if (result.status === 'stopped-part-way') {
+        expect(result.entry.status).toBe('needs-attention')
+        expect(result.detail).toContain('lamp_a.package')
+      }
+      expect(await readFile(inMods(ws, A), 'utf8')).toBe('a newer download of lamp_a')
+      expect(await sha256File(original(ws, A))).toBe(hersSha(plan, 0))
+    })
+
+    it('names a file whose two halves were both left alone only once', async () => {
+      const { ws } = await swapReady()
+      const plan = await townieSwap(ws, [A])
+      await swapped(ws, plan)
+      await writeFile(inMods(ws, A), 'a newer download of lamp_a')
+
+      const result = await undo(ws.deps, ID)
+
+      if (result.status !== 'stopped-part-way') throw new Error(result.status)
+      expect(result.detail).toBe('This file is not as the change left it: lamp_a.package.')
+    })
+
+    it('while the checked copy is away from Mods, her original waits in holding; a second Undo finishes once it is back', async () => {
+      const { ws, before } = await swapReady()
+      const plan = await townieSwap(ws, [A])
+      await swapped(ws, plan)
+      const away = join(ws.root, 'away', 'lamp_a.package')
+      await mkdir(dirname(away), { recursive: true })
+      await rename(inMods(ws, A), away)
+
+      const first = await undo(ws.deps, ID)
+
+      expect(first.status).toBe('stopped-part-way')
+      if (first.status === 'stopped-part-way') expect(first.entry.status).toBe('needs-attention')
+      expect(await pathExists(inMods(ws, A)), 'her original is not put into Mods while its copy is away').toBe(false)
+      expect(await sha256File(original(ws, A))).toBe(hersSha(plan, 0))
+      const listed = (await listJournal(ws.deps))[0]!
+      expect(listed.steps.map((s) => s.state)).toEqual(['applied', 'applied'])
+
+      await rename(away, inMods(ws, A))
+      const second = await undo(ws.deps, ID)
+      expect(second.status).toBe('done')
+      await expectAllBack(ws, before, plan, [A])
+    })
+
+    it('keeps the checked copy in Mods when her original in holding is gone, so the game never loses the file', async () => {
+      const { ws } = await swapReady()
+      const plan = await townieSwap(ws, [A])
+      await swapped(ws, plan)
+      await rm(original(ws, A))
+
+      const result = await undo(ws.deps, ID)
+
+      expect(result.status).toBe('stopped-part-way')
+      if (result.status === 'stopped-part-way') {
+        expect(result.entry.status).toBe('needs-attention')
+        expect(result.detail).toContain('lamp_a.package')
+      }
+      expect(await pathExists(inMods(ws, A)), 'the checked copy is still in Mods').toBe(true)
+      expect(await sha256File(inMods(ws, A))).toBe(copySha(plan, 0))
+      expect(await pathExists(patched(ws, A))).toBe(false)
+    })
   })
 })

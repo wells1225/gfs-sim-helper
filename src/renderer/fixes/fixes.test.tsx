@@ -15,7 +15,7 @@ import { FindingActions } from './FindingActions.tsx'
 import { HistoryScreen } from './HistoryScreen.tsx'
 import { ModsScreen } from './ModsScreen.tsx'
 import { RecoveryNotice } from './RecoveryNotice.tsx'
-import { FIX_BUTTON_LABEL, fixButtonLabel, refusalMessage } from './words.ts'
+import { FIX_BUTTON_LABEL, fixButtonLabel, formatStepSummary, refusalMessage } from './words.ts'
 import { CULPRIT_FIX_BUTTON } from '../../shared/copy/culprit.ts'
 
 afterEach(() => {
@@ -69,6 +69,19 @@ describe('FIXES_READY and words', () => {
       expect(label.toLowerCase()).not.toContain('delete')
       expect(label.toLowerCase()).not.toContain('quarantine')
     }
+  })
+
+  it('counts a townie-fix change by its files: each file is two moves, her original out and the checked copy in', () => {
+    const swapPair = (name: string): JournalEntry['steps'] => [
+      { kind: 'move', from: `C:\\Mods\\${name}`, to: `C:\\holding\\e\\original\\${name}`, bytes: 10, sha256: 'a'.repeat(64), state: 'applied' },
+      { kind: 'move', from: `C:\\holding\\e\\patched\\${name}`, to: `C:\\Mods\\${name}`, bytes: 10, sha256: 'b'.repeat(64), state: 'applied' }
+    ]
+    expect(formatStepSummary(sampleJournalEntry({ action: 'townie-fix', steps: swapPair('lamp.package') }))).toBe('1 file')
+    expect(
+      formatStepSummary(sampleJournalEntry({ action: 'townie-fix', steps: [...swapPair('a.package'), ...swapPair('b.package'), ...swapPair('c.package')] }))
+    ).toBe('3 files')
+    // Any other action still counts each move as one file.
+    expect(formatStepSummary(sampleJournalEntry({ steps: swapPair('lamp.package') }))).toBe('2 files')
   })
 
   it('provides plain-language copy for every FixRefusal variant', () => {

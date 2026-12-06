@@ -30,6 +30,7 @@ import type {
   UpdateState
 } from '../shared/model.ts'
 import type { Host } from './locate/host.ts' // PR 3's Host is used as it is, never widened
+import type { EaCheck } from './towniefixer/engine-api.ts' // v0.10.0: the read-only EA answer the townie fixer asks for
 
 export interface Clock {
   now(): Date
@@ -401,5 +402,8 @@ export interface AppContext {
   ccInspector?: {
     resolveSetAside(snapshotId: string, packageIds: string[]): RelPath[] | null
     markSetAside(snapshotId: string, packageIds: string[]): void
+    // v0.10.0 townie fixer (plan §3.5), read-only: the files holding a CAS item, and the EA index, of that snapshot.
+    casPackages(snapshotId: string, packageIds?: string[]): { packageId: string; relPath: RelPath; bytes: number }[] | null
+    eaIndex(snapshotId: string): EaCheck
   }
 }

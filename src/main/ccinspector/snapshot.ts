@@ -9,8 +9,11 @@ import {
   type CcSnapshotSummary,
   type CcTrayItem
 } from '../../shared/ccinspector.ts'
+import type { CcItemSort, CcPerfState, CcWeight } from '../../shared/ccv2.ts'
 import type { RelPath } from '../../shared/model.ts'
 import type { AnalysisOutput, PackageAnalysisInput } from './analyze.ts'
+import type { EaIndexResult } from './ea-index.ts'
+import { itemPerf, packagePerf } from './perf/index.ts'
 import type { DbpfRangeEntry } from './package/reader.ts'
 import type { TrayScanResult } from './tray/index.ts'
 
@@ -33,6 +36,24 @@ export interface CcSnapshot {
   readonly itemThumbById: ReadonlyMap<string, ItemThumbLocator>
   readonly trayThumbPathsById: ReadonlyMap<string, readonly string[]>
   readonly trayItemIdsById: ReadonlyMap<string, { itemIds: readonly string[]; truncated: boolean }>
+  /** v0.10.0: the EA index this snapshot was checked against, for the townie fixer's ctx.ccInspector.eaIndex. */
+  readonly eaIndex: EaIndexResult | null
+}
+
+/** v0.10.0: the summary's perf while the check did not run. */
+export const PERF_OFF: CcPerfState = { state: 'off', why: 'not-ready' }
+
+/** Files in each band, set-aside ones left out: `heavy` counts both bands, as the filter does. */
+export function heavyCounts(packages: readonly CcPackage[]): { heavyPackages: number; veryHeavyPackages: number } {
+  let heavyPackages = 0
+  let veryHeavyPackages = 0
+  for (const pkg of packages) {
+    if (pkg.setAside) continue
+    const weight = pkg.perf?.weight ?? null
+    if (weight === 'heavy' || weight === 'very-heavy') heavyPackages += 1
+    if (weight === 'very-heavy') veryHeavyPackages += 1
+  }
+  return { heavyPackages, veryHeavyPackages }
 }
 
 function fileNameOf(relPath: string): string {
@@ -59,6 +80,10 @@ export function assembleSnapshot(input: {
   analysis: AnalysisOutput
   skippedCount: number
   truncated: boolean
+  /** v0.10.0: how the measuring pass ended; left out, the check is off. */
+  perf?: CcPerfState
+  /** v0.10.0: the EA index the analysis used, kept for the townie fixer's read-only port. */
+  eaIndex?: EaIndexResult
   maxItems?: number
   maxItemsPerTrayItem?: number
 }): CcSnapshot {
@@ -91,7 +116,8 @@ export function assembleSnapshot(input: {
       itemCount: pkgIn.inspected.items.length,
       health: pkgAn.health,
       trayUse: pkgAn.trayUse,
-      setAside: false
+      setAside: false,
+      perf: packagePerf(pkgIn.inspected.perf)
     }
     packages.push(ccPkg)
     packageById.set(id, ccPkg)
@@ -137,7 +163,8 @@ export function assembleSnapshot(input: {
         packageId: pkgId,
         health: an.health,
         trayUse: an.trayUse,
-        hasThumb: decoded.embeddedThumb !== null
+        hasThumb: decoded.embeddedThumb !== null,
+        perf: itemPerf(pkgIn.inspected.perf, an.itemIndexInPackage)
       },
       thumbLocator: {
         packageId: pkgId,
@@ -218,7 +245,9 @@ export function assembleSnapshot(input: {
     health: healthCounts,
     meshCheck: input.analysis.meshCheck,
     notInTray: input.analysis.notInTray,
-    notInTrayPackages
+    notInTrayPackages,
+    perf: input.perf ?? PERF_OFF,
+    ...heavyCounts(packages)
   }
 
   return {
@@ -231,21 +260,31 @@ export function assembleSnapshot(input: {
     packageRelPathById,
     itemThumbById,
     trayThumbPathsById,
-    trayItemIdsById
+    trayItemIdsById,
+    eaIndex: input.eaIndex ?? null
   }
 }
 
+const BAND_RANK: Record<CcWeight, number> = { 'very-heavy': 0, heavy: 1, normal: 2 }
+const NOT_MEASURED_RANK = 3
+
 /**
  * Queries one page of items from a snapshot, excluding set-aside packages and applying optional filters (§5).
- * Returns null if the filter requests `not-in-tray` while summary.notInTray.state !== 'on'.
+ * Returns null if the filter requests `not-in-tray` while summary.notInTray.state !== 'on', or (v0.10.0) a weight
+ * filter or the heaviest sort while summary.perf.state !== 'on'. Weight and sort act on the item's file.
  */
 export function querySnapshotItems(
   snapshot: CcSnapshot,
   page: number,
   pageSize: number,
-  filter?: CcItemFilter
+  filter?: CcItemFilter,
+  sort: CcItemSort = 'default'
 ): { total: number; page: number; items: CcItem[]; packages: CcPackage[] } | null {
   if (filter?.tray === 'not-in-tray' && snapshot.summary.notInTray.state !== 'on') {
+    return null
+  }
+  const perfOn = snapshot.summary.perf.state === 'on'
+  if ((filter?.weight !== undefined || sort === 'heaviest') && !perfOn) {
     return null
   }
   const needle = filter?.text ? filter.text.trim().toLowerCase() : ''
@@ -257,6 +296,8 @@ export function querySnapshotItems(
     if (filter?.kind && item.kind !== filter.kind) continue
     if (filter?.health && !item.health.includes(filter.health)) continue
     if (filter?.tray === 'not-in-tray' && item.trayUse !== 'not-used') continue
+    if (filter?.weight === 'heavy' && pkg.perf?.weight !== 'heavy' && pkg.perf?.weight !== 'very-heavy') continue
+    if (filter?.weight === 'very-heavy' && pkg.perf?.weight !== 'very-heavy') continue
     if (needle.length > 0) {
       const nameHit = item.name !== null && item.name.toLowerCase().includes(needle)
       const fileHit = fileNameOf(pkg.relPath).toLowerCase().includes(needle)
@@ -264,6 +305,17 @@ export function querySnapshotItems(
       if (!nameHit && !fileHit && !groupHit) continue
     }
     matched.push(item)
+  }
+
+  if (sort === 'heaviest') {
+    // File band first (very heavy, heavy, normal, not measured), then the file's size, largest first, then the
+    // existing order: Array.prototype.sort is stable.
+    const rank = (item: CcItem): number => {
+      const weight = snapshot.packageById.get(item.packageId)?.perf?.weight ?? null
+      return weight === null ? NOT_MEASURED_RANK : BAND_RANK[weight]
+    }
+    const bytes = (item: CcItem): number => snapshot.packageById.get(item.packageId)?.bytes ?? 0
+    matched.sort((a, b) => rank(a) - rank(b) || bytes(b) - bytes(a))
   }
 
   const start = page * pageSize

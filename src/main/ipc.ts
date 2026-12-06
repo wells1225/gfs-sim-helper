@@ -19,6 +19,7 @@ import { studio3dAddonHandlers } from './studio3d/addon/handlers.ts'
 import { studio3dCreatorHandlers } from './studio3d/creator-handlers.ts'
 import { studio3dHandlers } from './studio3d/handlers.ts'
 import { themePackHandlers } from './themepack/handlers.ts'
+import { townieFixerHandlers } from './towniefixer/handlers.ts'
 import { updateHandlers } from './update/handlers.ts'
 
 export type IpcMainLike = Pick<IpcMain, 'handle'>
@@ -44,7 +45,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     themePackHandlers(ctx),
     ccInspectorHandlers(ctx),
     saveSafetyHandlers(ctx),
-    playSetsHandlers(ctx)
+    playSetsHandlers(ctx),
+    townieFixerHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -193,7 +195,11 @@ export const CHANGING_CHANNELS = {
   'playsets:switch': true,
   'playsets:restore-all': true,
   'playsets:mods-off': true,
-  'playsets:mods-on': true
+  'playsets:mods-on': true,
+  'towniefix:state': false,
+  'towniefix:preview': false,
+  'towniefix:apply': true,
+  'towniefix:cancel': false
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

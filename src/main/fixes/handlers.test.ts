@@ -1107,7 +1107,9 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
           : null,
       markSetAside: (snapshotId, packageIds) => {
         marked.push({ snapshotId, packageIds })
-      }
+      },
+      casPackages: () => null,
+      eaIndex: () => ({ state: 'unavailable' })
     }
     const handlers = fixHandlers(ctx, { ccInspectorReady: true })
 
@@ -1150,7 +1152,9 @@ describe('v0.8.0 PR 1: cc-inspector FixCall shape guard (§7 step 1) and no-scan
       resolveSetAside: () => ['Hair/A.package', 'Hair/B.package'],
       markSetAside: (_snapId, ids) => {
         marked.push(ids)
-      }
+      },
+      casPackages: () => null,
+      eaIndex: () => ({ state: 'unavailable' })
     }
     const handlers = fixHandlers(ctx, { ccInspectorReady: true })
 

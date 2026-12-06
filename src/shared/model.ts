@@ -6,6 +6,7 @@ import type {
   ScriptSafetyReport
 } from './corebundle.ts'
 export { CULPRIT_READY, PLAY_SETS_READY, SAVE_SAFETY_READY, SCRIPT_SAFETY_READY } from './corebundle.ts'
+export { CC_PERF_READY, TOWNIE_FIXER_READY } from './ccv2.ts'
 
 // ── PR 3, unchanged
 export type PackCode = `${'EP' | 'GP' | 'SP' | 'FP'}${string}`
@@ -269,15 +270,15 @@ export type ScanResult =
   | { status: 'failed'; why: 'folder-not-found' | 'folder-unreadable' | 'unexpected'; detail: string }
 
 export interface Progress {
-  task: 'scan' | 'backup' | 'fix' | 'share' | 'studio3d-addon' | 'studio3d-job' | 'cc-inspector' // v0.6.0 adds studio3d; v0.8.0 adds cc-inspector
+  task: 'scan' | 'backup' | 'fix' | 'share' | 'studio3d-addon' | 'studio3d-job' | 'cc-inspector' | 'townie-fix' // v0.6.0 adds studio3d; v0.8.0 adds cc-inspector; v0.10.0 adds townie-fix
   stage:
     | 'counting'
     | 'mods'
     | 'logs'
     | 'safety-checks'
     | 'rules'
-    | 'copying'
-    | 'checking'
+    | 'copying' // also townie-fix: staging the checked copies
+    | 'checking' // also townie-fix: reading each file again
     | 'moving'
     | 'sending'
     | 'getting'
@@ -285,6 +286,8 @@ export interface Progress {
     | 'unpacking' // studio3d-addon: done/total in files
     | 'building' // studio3d-job: done/total in steps
     | 'packing' // studio3d-job
+    | 'measuring' // cc-inspector (v0.10.0): the performance check
+    | 'verifying' // townie-fix (v0.10.0): checking each staged copy
   done: number
   total: number | null // null while still counting
 }
@@ -361,7 +364,16 @@ export type BackupPruneResult =
 export type StepState = 'pending' | 'applied' | 'reverted'
 
 export type JournalStep =
-  | { kind: 'move'; from: string; to: string; bytes: number; sha256: Sha256; state: StepState }
+  | {
+      kind: 'move'
+      from: string
+      to: string
+      bytes: number
+      sha256: Sha256
+      state: StepState
+      /** v0.10.0, townie-fix only: which half of a same-path pair this is, and the other half's hash. */
+      swap?: { role: 'out' | 'in'; otherSha256: Sha256 }
+    }
   | { kind: 'edit'; path: string; savedCopy: string; beforeSha256: Sha256; afterSha256: Sha256; state: StepState }
   | { kind: 'remove-cache'; path: string; state: StepState } // never undone: the game rebuilds caches
 
@@ -375,6 +387,7 @@ export type ActionKind =
   | 'share-receive'
   | 'share-restore'
   | 'install-mod'
+  | 'townie-fix' // v0.10.0: a checked copy swapped in for each file, pair by pair
 
 export type JournalOrigin =
   | { by: 'fix' }

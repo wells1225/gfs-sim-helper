@@ -27,6 +27,7 @@ import {
   validateThumbImage,
   withPackageFile
 } from './index.ts'
+import type { PackagePerf } from '../perf/index.ts'
 
 const tempDirs: string[] = []
 
@@ -773,5 +774,60 @@ describe('Thumbnail validation, embedded extraction, localthumbcache, and LRU (ย
 
     const eaVariantUrl = await cache.lookup(dir, 0x3dd5n, [CC_TYPES.THUM_BB])
     expect(eaVariantUrl).toBe(`data:image/jpeg;base64,${Buffer.from(jpg116).toString('base64')}`)
+  })
+})
+
+describe('inspectPackageFile measure option (v0.10.0 ยง3.5)', () => {
+  it('calls measure once after the items are decoded, with the open handle, and returns its answer as perf', async () => {
+    const dir = await makeTempDir('cc-measure-')
+    const file = join(dir, 'sign.package')
+    await writeFile(
+      file,
+      buildDbpf([
+        { type: CC_TYPES.STBL, group: 0x80000000, instance: 0x0000000000000002n, rawBytes: new Uint8Array(16) },
+        { type: CC_TYPES.GEOM, group: 0, instance: 0x10n, rawBytes: new Uint8Array(32) }
+      ])
+    )
+
+    // Without measure, perf is null.
+    expect((await inspectPackageFile(file)).perf).toBeNull()
+
+    const seen: { entries: number; items: number; bytesRead: number }[] = []
+    const answer: PackagePerf = {
+      file: { weight: 'heavy', why: ['mesh'], meshPoints: 90_000, triangles: null, pictureSide: null, pictureBytes: null },
+      items: []
+    }
+    const inspected = await inspectPackageFile(file, {
+      measure: async (fh, entries, items) => {
+        const bytesRead = await fh.read(new Uint8Array(4), 0, 4)
+        seen.push({ entries: entries.length, items: items.length, bytesRead })
+        return answer
+      }
+    })
+    expect(seen).toEqual([{ entries: 2, items: inspected.items.length, bytesRead: 4 }])
+    expect(inspected.perf).toBe(answer)
+    expect(inspected.read).toBe('ok')
+
+    // A throw in measuring never fails the inspection.
+    const thrown = await inspectPackageFile(file, {
+      measure: async () => {
+        throw new Error('bad prefix')
+      }
+    })
+    expect(thrown.perf).toBeNull()
+    expect(thrown.read).toBe('ok')
+
+    // A file that is not a package is never measured.
+    const junk = join(dir, 'junk.package')
+    await writeFile(junk, new Uint8Array([1, 2, 3, 4]))
+    let calls = 0
+    const junkInspected = await inspectPackageFile(junk, {
+      measure: async () => {
+        calls += 1
+        return null
+      }
+    })
+    expect(calls).toBe(0)
+    expect(junkInspected.perf).toBeNull()
   })
 })

@@ -66,7 +66,8 @@ const ACTIONS: Readonly<Record<ActionKind, true>> = {
   'share-receive': true,
   'share-restore': true,
   'install-mod': true,
-  'repair-resource-cfg': true
+  'repair-resource-cfg': true,
+  'townie-fix': true
 }
 const AUTO_FIX_ISSUES: Readonly<Record<AutoFixIssue, true>> = {
   crashing: true,

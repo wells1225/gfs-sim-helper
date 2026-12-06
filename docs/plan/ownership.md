@@ -246,3 +246,31 @@ the Release PR (or an approved contract amendment), and each feature PR owns onl
 | PR-3 Save safety | `feat/v090-save-safety` | Neon | Opus | `src/main/savesafety/**`, `src/main/savecopies/keep.ts` and its test, `src/main/rules/v09/savesafety.ts`, `src/shared/copy/savesafety.ts`, `src/renderer/savesafety/**`, `scripts/fixtures/specs/v09-save-safety.json`, `test/e2e/screens/v09-save-safety.spec.ts` |
 | PR-4 Play Sets | `feat/v090-play-sets` | Opus | Neon | `src/main/playsets/**` except `guard.ts`, `src/shared/copy/playsets.ts`, `src/renderer/playsets/**`, `scripts/fixtures/specs/v09-play-sets.json`, `test/e2e/screens/v09-play-sets.spec.ts` |
 | Release | `chore/release-0.9.0` | Opus | Neon | the four readiness flags, version, changelog, `AGENTS.md` line for new commands if any, `test/e2e/live/v09-*.spec.ts` |
+
+## v0.10.0 CC performance check and townie fixer (Contract, PR-1 to PR-3, Live checks, Release)
+
+Plan: [`v0.10.0-cc-perf-and-townie-fixer.md`](v0.10.0-cc-perf-and-townie-fixer.md), including its `Contract amendments`
+section. After the Contract PR merges, shared files stay frozen until the Release PR (or an approved contract
+amendment), and each feature PR owns only its row.
+
+| PR | Branch | Builds | Reviews | Owns |
+|---|---|---|---|---|
+| Contract | `feat/v0100-contract` | Opus (Fable: §2.3 a, b, c only, plus B7) | Neon | `src/shared/ccv2.ts`; edits to `src/shared/{ccinspector,model,ipc}.ts`; every site in §3.4; the seams in §3.5 (`src/main/ccinspector/{service,snapshot}.ts`, `package/index.ts`, `src/renderer/ccinspector/CcInspectorScreen.tsx` and its test); `src/main/safety/{actions,prune}.ts` edits and tests; `src/main/safety/gate-lint.test.ts` self-test; `src/main/{ipc,ports,contract.test}.ts`; `src/main/ccv2.contract.test.ts`; `src/main/towniefixer/{guard,engine-api}.ts`; all stubs; `scripts/fixtures/` builder additions; the plan and this section |
+| PR-1 CC performance | `feat/v0100-cc-perf` | Neon | Opus | `src/main/ccinspector/perf/**`, `src/renderer/ccinspector/perf/**`, `src/shared/copy/ccperf.ts`, `scripts/fixtures/specs/v010-cc-perf.json` |
+| PR-2 Townie engine | `feat/v0100-townie-engine` | Opus | Neon | `src/main/towniefixer/engine/**` |
+| PR-3 Townie fixer | `feat/v0100-townie-fixer` | Neon | Opus | `src/main/towniefixer/{service,handlers,store,files}.ts` and tests, `src/renderer/towniefixer/**`, `src/shared/copy/towniefixer.ts`, `scripts/fixtures/specs/v010-townie.json`, `test/e2e/screens/v010-ccv2.spec.ts` |
+| Live checks | `fix/v0100-measured`, opened only after PR-1, PR-2 and PR-3 have merged | Opus (Fable: §2.3 d only) | Neon | `src/main/towniefixer/casp-flags.ts`; from then on `src/main/ccinspector/perf/{bands,headers}.ts` (PR-1 hands them over when it merges); `docs/research/v0100-live.md`; `test/e2e/live/v010-*.spec.ts` |
+| Release | `chore/release-0.10.0` | Opus | Neon | the two readiness flags, version, changelog, `AGENTS.md` lines if a command was added |
+
+Fable's lines, which no other PR edits (fixes inside them go to Fable):
+
+- `src/main/towniefixer/guard.ts`: all of it (§2.3 a).
+- `src/main/safety/actions.ts`: hunks B1 to B6 (§2.3 b) and B7 (amendment 1).
+- `src/main/safety/prune.ts`: C1a, C1b and C2 (§2.3 c).
+- `src/main/towniefixer/casp-flags.ts`: the measured table, written in the Live checks PR (§2.3 d).
+
+`src/main/safety/gate.ts` and `src/main/safety/journal.ts` are not edited in v0.10.0.
+
+Stubs the Contract PR creates: `src/main/ccinspector/perf/index.ts`; `src/main/towniefixer/{handlers,service}.ts`,
+`engine/index.ts`, `casp-flags.ts`; `src/renderer/ccinspector/perf/index.tsx`; `src/renderer/towniefixer/index.tsx`;
+`src/shared/copy/{ccperf,towniefixer}.ts`.

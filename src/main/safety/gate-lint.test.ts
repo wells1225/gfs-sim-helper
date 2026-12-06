@@ -926,6 +926,38 @@ describe('read and write gate lint', () => {
     ])
   })
 
+  it('v0.10.0: names the townie fixer files before they exist; files.ts reads, the engine inflates, and none of them writes', () => {
+    // docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §3.4. files.ts is the one townie file that touches the disk (lstat,
+    // read handles, free space); the engine files that inflate or deflate load node:zlib. Every write goes through
+    // ctx.safety.runAction in service.ts, so a write named in any of them is refused here. (No gate import under
+    // towniefixer/ is checked in ccv2.contract.test.ts.)
+    const FILES = 'main/towniefixer/files.ts'
+    const ENGINE = ['main/towniefixer/engine/raw.ts', 'main/towniefixer/engine/patch.ts', 'main/towniefixer/engine/verify.ts']
+    const files: ReadonlySet<string> = new Set([...SAMPLE_FILES, FILES, ...ENGINE, 'main/safety/disk.ts', 'main/towniefixer/service.ts'])
+    const allowed: [string, string][] = [
+      [FILES, "import { lstat } from 'node:fs/promises'"],
+      [FILES, "import { openForRead } from '../fs-read.ts'"],
+      [FILES, "import { freeBytes } from '../safety/disk.ts'"],
+      ...ENGINE.map((file): [string, string] => [file, "import { inflateSync, deflateSync, constants } from 'node:zlib'"]),
+      ...ENGINE.map((file): [string, string] => [file, "import { inflateSync } from 'zlib'"])
+    ]
+    for (const [file, line] of allowed) {
+      expect(sourceProblems(file, line, files), `${file}: ${line}`).toEqual([])
+    }
+    const refused: [string, string][] = [
+      [FILES, "import { writeFile } from 'node:fs/promises'"],
+      [FILES, "import { rename } from 'node:fs/promises'"],
+      [FILES, "import { open } from 'node:fs/promises'\nconst h = await open(file, 'w')"],
+      [FILES, "import { copyFile } from 'node:fs/promises'"],
+      ...ENGINE.map((file): [string, string] => [file, "import { writeFile } from 'node:fs/promises'"]),
+      ...ENGINE.map((file): [string, string] => [file, "import { rm } from 'node:fs'"]),
+      ['main/towniefixer/service.ts', "import { unlink } from 'node:fs/promises'"]
+    ]
+    for (const [file, line] of refused) {
+      expect(sourceProblems(file, line, files), `${file}: ${line}`).not.toEqual([])
+    }
+  })
+
   it('gate.ts exports runGate, the pure path check and types, and nothing else', async () => {
     expect(gateExportProblems(await readFile(join(SRC_ROOT, 'main/safety/gate.ts'), 'utf8'))).toEqual([])
     for (const line of [

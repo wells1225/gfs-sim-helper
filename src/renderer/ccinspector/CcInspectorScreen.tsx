@@ -12,6 +12,8 @@ import {
   type CcSnapshotSummary,
   type CcTrayItem
 } from '../../shared/ccinspector.ts'
+import type { CcItemSort } from '../../shared/ccv2.ts'
+import { measuringLabel } from '../../shared/copy/ccperf.ts'
 import type { FixOutcome, Progress } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -29,6 +31,7 @@ import { Input } from '../components/ui/input.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { useNav } from '../nav.tsx'
+import { TownieFixerCard } from '../towniefixer/index.tsx'
 import {
   checkStateNotice,
   fileNameOf,
@@ -40,6 +43,7 @@ import {
   trayFallbackTitle,
   trayKindLabel
 } from './copy.ts'
+import { PerfBadge, PerfControls, PerfDetail, type CcWeightFilter } from './perf/index.tsx'
 import { useVisibleThumbnails, type ThumbRequest } from './thumb-queue.ts'
 
 const PAGE_SIZE = 24
@@ -73,6 +77,10 @@ function progressLabel(p: Progress | null): { label: string; pct: number | null 
       pct
     }
   }
+  if (p.stage === 'measuring') {
+    const pct = p.total && p.total > 0 ? Math.min(100, Math.round((p.done / p.total) * 100)) : null
+    return { label: measuringLabel(p.done, p.total), pct }
+  }
   return { label: 'Checking your saved Library...', pct: 95 }
 }
 
@@ -93,6 +101,9 @@ export function CcInspectorScreen() {
   const [kindFilter, setKindFilter] = useState<CcItemKind | undefined>(undefined)
   const [healthFilter, setHealthFilter] = useState<CcHealthKind | undefined>(undefined)
   const [notInTrayOnly, setNotInTrayOnly] = useState(false)
+  // v0.10.0: sent only while summary.perf is on; main refuses both otherwise.
+  const [weightFilter, setWeightFilter] = useState<CcWeightFilter | undefined>(undefined)
+  const [sort, setSort] = useState<CcItemSort>('default')
 
   const [itemsTotal, setItemsTotal] = useState(0)
   const [items, setItems] = useState<CcItem[]>([])
@@ -204,13 +215,14 @@ export function CcInspectorScreen() {
   }, [api, building])
 
   const loadItemsPage = useCallback(
-    async (snap: CcSnapshotSummary, pageNum: number, filter: CcItemFilter) => {
+    async (snap: CcSnapshotSummary, pageNum: number, filter: CcItemFilter, itemSort: CcItemSort) => {
       if (!api) return
       const res = await api.invoke('ccinspector:items', {
         snapshotId: snap.snapshotId,
         page: pageNum,
         pageSize: PAGE_SIZE,
-        filter
+        filter,
+        ...(itemSort !== 'default' && snap.perf.state === 'on' ? { sort: itemSort } : {})
       })
       if (res.status === 'ok') {
         setItemsTotal(res.total)
@@ -269,21 +281,22 @@ export function CcInspectorScreen() {
     if (kindFilter) f.kind = kindFilter
     if (healthFilter) f.health = healthFilter
     if (notInTrayOnly && summary?.notInTray.state === 'on') f.tray = 'not-in-tray'
+    if (weightFilter && summary?.perf.state === 'on') f.weight = weightFilter
     return f
-  }, [searchText, kindFilter, healthFilter, notInTrayOnly, summary])
+  }, [searchText, kindFilter, healthFilter, notInTrayOnly, weightFilter, summary])
 
   // Fetch current tab data whenever snapshot, tab, page, or filter changes.
   useEffect(() => {
     if (!summary) return
     if (tab === 'items') {
-      void loadItemsPage(summary, page, activeFilter)
+      void loadItemsPage(summary, page, activeFilter, sort)
     } else {
       void loadTrayList(summary)
       if (selectedTrayId) {
         void loadTrayDetail(summary, selectedTrayId)
       }
     }
-  }, [summary, tab, page, activeFilter, selectedTrayId, loadItemsPage, loadTrayList, loadTrayDetail])
+  }, [summary, tab, page, activeFilter, sort, selectedTrayId, loadItemsPage, loadTrayList, loadTrayDetail])
 
   // Build visible-only thumbnail requests for concurrency-2 queue (plan §8: only tiles on screen).
   const thumbRequests: ThumbRequest[] = useMemo(() => {
@@ -381,7 +394,7 @@ export function CcInspectorScreen() {
         const nextTotalPages = Math.max(1, Math.ceil(Math.max(0, itemsTotal - confirmPkg.itemCount) / PAGE_SIZE))
         const clampedPage = Math.min(page, nextTotalPages - 1)
         if (clampedPage !== page) setPage(clampedPage)
-        await loadItemsPage(nextSnap, clampedPage, activeFilter)
+        await loadItemsPage(nextSnap, clampedPage, activeFilter, sort)
         if (selectedTrayId) {
           await loadTrayList(nextSnap)
           await loadTrayDetail(nextSnap, selectedTrayId)
@@ -398,6 +411,26 @@ export function CcInspectorScreen() {
       }
     } finally {
       setActionBusy(false)
+    }
+  }
+
+  // After a change made from a mounted card (v0.10.0 townie fixer): take the newest snapshot; a new summary reloads
+  // the list through the effect above. A change to Mods drops the session scan (§5.2.6 item 7), so the snapshot can
+  // come back null: then clear the stale list and ask for a check-up.
+  const reloadAfterChange = async () => {
+    if (!api) return
+    const statusRes = await api.invoke('ccinspector:status')
+    if (statusRes.status !== 'ok') return
+    setSummary(statusRes.snapshot)
+    setSelectedItem(null)
+    if (!statusRes.snapshot) {
+      setItems([])
+      setItemsTotal(0)
+      setPackagesById({})
+      setTrayItems([])
+      setSelectedTrayId(null)
+      setTrayDetail(null)
+      setNeedsScan(true)
     }
   }
 
@@ -455,6 +488,9 @@ export function CcInspectorScreen() {
           </CardContent>
         </Card>
       )}
+
+      {/* Mounted outside the summary block so its "Done ... Undo" card survives the snapshot clearing after a change. */}
+      {!building && <TownieFixerCard summary={summary} onChanged={reloadAfterChange} />}
 
       {!summary && !building && (
         <Card>
@@ -633,6 +669,20 @@ export function CcInspectorScreen() {
                     <AlertDescription>{NOT_IN_TRAY_NOTICE}</AlertDescription>
                   </Alert>
                 )}
+
+                <PerfControls
+                  summary={summary}
+                  weight={weightFilter}
+                  sort={sort}
+                  onWeight={(next) => {
+                    setWeightFilter(next)
+                    setPage(0)
+                  }}
+                  onSort={(next) => {
+                    setSort(next)
+                    setPage(0)
+                  }}
+                />
               </div>
 
               {items.length === 0 ? (
@@ -680,6 +730,7 @@ export function CcInspectorScreen() {
                                 In Library
                               </Badge>
                             )}
+                            <PerfBadge item={item} pkg={pkg} />
                           </div>
                         </div>
                       </button>
@@ -810,6 +861,7 @@ export function CcInspectorScreen() {
                                     {pkg && (
                                       <p className="truncate text-xs text-muted-foreground">Mods/{pkg.relPath}</p>
                                     )}
+                                    <PerfBadge item={it} pkg={pkg} />
                                   </div>
                                 </div>
                                 {pkg && (
@@ -970,6 +1022,8 @@ function ItemDetailCard({
             Folder: {pkg.groupLabel} ({pkg.groupFileCount.toLocaleString()} file{pkg.groupFileCount === 1 ? '' : 's'})
           </p>
         </div>
+
+        <PerfDetail item={item} pkg={pkg} />
 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => onSetAside(pkg)}>

@@ -1,10 +1,11 @@
 import { mkdir, open, readdir, readFile, rm, utimes } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { parseHexUint32, parseHexUint64, writeDbpf } from './dbpf.ts'
+import { makeDefaultPayload, parseHexUint32, parseHexUint64, writeDbpf, writeRawDbpf } from './dbpf.ts'
 import type { ResourceKey } from './dbpf.ts'
 import { writeMinimalVersionPe } from './pe.ts'
 import { createRng } from './prng.ts'
+import { resourceEntryFromSpec } from './resources.ts'
 import type { FixtureSpec, GameInstallSpec, UserFolderSpec } from './spec-types.ts'
 import {
   renderBetterExceptionsHtml,
@@ -425,13 +426,22 @@ function planUserFolder(
         payloads.push(makeMinimalFixtureJpeg(64, 64))
       }
     }
-    const data = writeDbpf({
-      keys,
-      payloads,
-      variant: pkg.variant ?? 'valid',
-      constantFlags: pkg.constantFlags ?? 0,
-      seed: pkg.payloadSeed ?? specSeed + 1000 + i
-    })
+    const seed = pkg.payloadSeed ?? specSeed + 1000 + i
+    if (pkg.resources && ((pkg.variant !== undefined && pkg.variant !== 'valid') || (pkg.constantFlags ?? 0) !== 0)) {
+      throw new Error(`${pkg.relPath}: resources are written without variant or constantFlags; drop one of them`)
+    }
+    const data = pkg.resources
+      ? writeRawDbpf([
+          ...keys.map((key, k) => ({ key, payload: payloads[k] ?? makeDefaultPayload(key, k, seed) })),
+          ...pkg.resources.map((resource) => resourceEntryFromSpec(resource))
+        ]).bytes
+      : writeDbpf({
+          keys,
+          payloads,
+          variant: pkg.variant ?? 'valid',
+          constantFlags: pkg.constantFlags ?? 0,
+          seed
+        })
     files.push({
       relPath: joinPosix(root, 'Mods', pkg.relPath),
       data,

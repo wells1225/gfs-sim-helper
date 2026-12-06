@@ -329,7 +329,11 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'playsets:switch': { ok: false, refusal: { why: 'not-ready' } },
   'playsets:restore-all': { ok: false, refusal: { why: 'not-ready' } },
   'playsets:mods-off': { ok: false, refusal: { why: 'not-ready' } },
-  'playsets:mods-on': { ok: false, refusal: { why: 'not-ready' } }
+  'playsets:mods-on': { ok: false, refusal: { why: 'not-ready' } },
+  'towniefix:state': { ready: false, busy: false, lastEntryId: null },
+  'towniefix:preview': { ok: false, refusal: { why: 'not-ready' } },
+  'towniefix:apply': { ok: false, refusal: { why: 'not-ready' } },
+  'towniefix:cancel': { status: 'not-ready' }
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {
