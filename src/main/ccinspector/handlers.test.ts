@@ -467,11 +467,11 @@ describe('ccInspectorHandlers v0.10.0 seams (docs/plan/v0.10.0-cc-perf-and-towni
     }
   })
 
-  it('with the check switched on it reports the measuring stage, and the stub measures nothing', async () => {
+  it('with the check switched on it reports the measuring stage and turns perf on', async () => {
     const { progressEvents, summary } = await builtFixture({ perfEnabled: true })
     expect(progressEvents.some((p) => p.task === 'cc-inspector' && p.stage === 'measuring')).toBe(true)
     expect(progressEvents.some((p) => p.task === 'cc-inspector' && p.stage === 'mods')).toBe(false)
-    expect(summary.perf).toEqual({ state: 'off', why: 'not-ready' })
+    expect(summary.perf).toEqual({ state: 'on', partial: false })
     expect(summary.heavyPackages).toBe(0)
   })
 

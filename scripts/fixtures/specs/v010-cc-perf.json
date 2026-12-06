@@ -1,0 +1,276 @@
+{
+  "name": "v010-cc-perf",
+  "description": "v0.10.0 PR-1 CC performance check fixture: normal, heavy, and very-heavy CAS meshes, objects (MODL->MLOD), DST/RLE2/RLES/LRLE pictures, RefPack-only unmeasured file, corrupt GEOM header self-check drop, and tuning-only file.",
+  "seed": 100101,
+  "baseTime": "2026-12-06T12:00:00Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"],
+    "eaClientKeys": {
+      "geomCount": 1005,
+      "caspInstances": ["0x0000000500000001"],
+      "objdInstances": ["0x0000000600000001"],
+      "modlInstances": ["0x0000000700000001"]
+    }
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "options": { "modsdisabled": 0, "scriptmodsenabled": 1 },
+      "packages": [
+        {
+          "relPath": "CAS/NormalTop.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000100000001",
+              "name": "Everyday Cotton Tee",
+              "geomRefs": ["0x2000000100000001"],
+              "withThumb": true
+            }
+          ],
+          "resources": [
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000100000001" },
+              "vertexCount": 3200,
+              "compression": "zlib"
+            },
+            {
+              "kind": "rle2",
+              "key": { "instance": "0x3000000100000001" },
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 4,
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/HeavyHair.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000200000001",
+              "name": "Alpha Layered Hair",
+              "geomRefs": ["0x2000000200000001", "0x2000000200000002"],
+              "withThumb": true
+            }
+          ],
+          "resources": [
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000200000001" },
+              "vertexCount": 28000,
+              "compression": "zlib"
+            },
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000200000002" },
+              "vertexCount": 8000,
+              "compression": "zlib"
+            },
+            {
+              "kind": "rle2",
+              "key": { "instance": "0x3000000200000001" },
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 5,
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/VeryHeavyDress.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000300000001",
+              "name": "Detailed Ruffle Gown",
+              "geomRefs": ["0x2000000300000001"],
+              "withThumb": true
+            }
+          ],
+          "resources": [
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000300000001" },
+              "vertexCount": 62000,
+              "compression": "zlib"
+            },
+            {
+              "kind": "lrle",
+              "key": { "instance": "0x3000000300000001" },
+              "width": 4096,
+              "height": 4096,
+              "mipCount": 6,
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/HeavyTextureMakeup.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000400000001",
+              "name": "4K Glossy Blush",
+              "geomRefs": ["0x0000000400000001"]
+            }
+          ],
+          "resources": [
+            {
+              "kind": "dst",
+              "key": { "instance": "0x3000000400000001" },
+              "width": 4096,
+              "height": 4096,
+              "mipCount": 6,
+              "fourCC": "DST5",
+              "body": "header-only",
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/VeryHeavyTextureSkin.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000500000001",
+              "name": "8K Skin Overlay",
+              "geomRefs": ["0x0000000400000002"]
+            }
+          ],
+          "resources": [
+            {
+              "kind": "rles",
+              "key": { "instance": "0x3000000500000001" },
+              "width": 8192,
+              "height": 4096,
+              "mipCount": 6,
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "Objects/HeavySofa.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "raw",
+              "key": { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x5000000100000001" },
+              "hex": "180000000b0000001111111100000000fa000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+            },
+            {
+              "kind": "raw",
+              "key": { "type": "0xC0DB5AE7", "group": "0x00000000", "instance": "0x5000000100000001" },
+              "hex": "10002e00000010000000506c75736820486561767920536f6661040000000100004001000000331266010000000002008677f0e706000000c6ac208d1a000000"
+            },
+            {
+              "kind": "modl",
+              "key": { "instance": "0x4000000100000001" },
+              "lods": [
+                { "lodId": 1, "mlod": { "instance": "0x4100000100000002" } },
+                { "lodId": 0, "mlod": { "instance": "0x4100000100000001" } }
+              ],
+              "compression": "zlib"
+            },
+            {
+              "kind": "mlod",
+              "key": { "instance": "0x4100000100000001" },
+              "meshes": [
+                { "vertexCount": 18000, "primitiveCount": 32000 }
+              ],
+              "compression": "zlib"
+            },
+            {
+              "kind": "mlod",
+              "key": { "instance": "0x4100000100000002" },
+              "meshes": [
+                { "vertexCount": 2500, "primitiveCount": 4000 }
+              ],
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "Objects/VeryHeavyChandelier.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "raw",
+              "key": { "type": "0x319E4F1D", "group": "0x00000000", "instance": "0x5000000200000001" },
+              "hex": "180000000b0000002222222200000000fa000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+            },
+            {
+              "kind": "raw",
+              "key": { "type": "0xC0DB5AE7", "group": "0x00000000", "instance": "0x5000000200000001" },
+              "hex": "100036000000180000004772616e64204372797374616c204368616e64656c696572040000000200004001000000331266010000000002008677f0e706000000c6ac208d22000000"
+            },
+            {
+              "kind": "modl",
+              "key": { "instance": "0x4000000200000001" },
+              "lods": [
+                { "lodId": 0, "mlod": { "instance": "0x4100000200000001" } }
+              ]
+            },
+            {
+              "kind": "mlod",
+              "key": { "instance": "0x4100000200000001" },
+              "meshes": [
+                { "vertexCount": 28000, "primitiveCount": 50000 },
+                { "vertexCount": 19000, "primitiveCount": 32000 }
+              ]
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/RefPackOnly.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000600000001",
+              "name": "RefPack Skipped Shoes",
+              "geomRefs": ["0x2000000600000001"]
+            }
+          ],
+          "resources": [
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000600000001" },
+              "vertexCount": 40000,
+              "compression": 65535
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/CorruptGeomHeader.package",
+          "keys": [],
+          "caspSpecs": [
+            {
+              "instance": "0x1000000700000001",
+              "name": "Bad Header Jacket",
+              "geomRefs": ["0x2000000700000001"]
+            }
+          ],
+          "resources": [
+            {
+              "kind": "geom",
+              "key": { "instance": "0x2000000700000001" },
+              "vertexCount": 55000,
+              "omitVertexData": true
+            }
+          ]
+        },
+        {
+          "relPath": "Gameplay/TuningOnly.package",
+          "keys": [
+            { "type": "0x03B33DDF", "group": "0x00000000", "instance": "0x9000000100000001" }
+          ]
+        }
+      ]
+    }
+  ]
+}
