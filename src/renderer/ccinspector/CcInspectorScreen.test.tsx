@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { useEffect } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CcCheckState, CcItem, CcPackage, CcSnapshotSummary, CcTrayItem } from '../../shared/ccinspector.ts'
 import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
@@ -8,6 +9,21 @@ import { NavProvider } from '../nav.tsx'
 import { fakeApi } from '../testing/fake-api.ts'
 import { CcInspectorScreen } from './CcInspectorScreen.tsx'
 import { checkStateNotice, NOT_IN_TRAY_LABEL, NOT_IN_TRAY_NOTICE } from './copy.ts'
+
+// Records what the screen hands the townie fixer card, and how many times it mounts, without rendering any text.
+const townie = vi.hoisted(() => ({
+  mounts: 0,
+  last: null as null | { summary: unknown; onChanged(): Promise<void> }
+}))
+vi.mock('../towniefixer/index.tsx', () => ({
+  TownieFixerCard: (props: { summary: unknown; onChanged(): Promise<void> }) => {
+    townie.last = props
+    useEffect(() => {
+      townie.mounts += 1
+    }, [])
+    return <span data-testid="townie-fixer-card" hidden />
+  }
+}))
 
 const SNAP_ID = '20261203-100000-aa01'
 
@@ -246,5 +262,38 @@ describe('CcInspectorScreen v0.10.0 seams (flags off)', () => {
       api.emitProgress({ task: 'cc-inspector', stage: 'measuring', done: 3, total: 12 })
     })
     expect(await screen.findByText(/Checking how heavy your custom content is \(3 of 12 files\)/)).toBeInTheDocument()
+  })
+})
+
+describe('CcInspectorScreen townie fixer seam', () => {
+  it('keeps TownieFixerCard mounted and clears the stale list when a change clears the snapshot', async () => {
+    let cleared = false
+    const api = fakeApi({
+      'ccinspector:status': () =>
+        cleared
+          ? { status: 'ok', building: false, snapshot: null }
+          : { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': { status: 'ok', total: 1, page: 0, items: [ITEM_1], packages: [PKG_1] },
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+    Object.assign(townie, { mounts: 0, last: null })
+
+    renderScreen(api)
+    await screen.findByText('Wavy Heart Hair')
+    expect(screen.getByTestId('townie-fixer-card')).toBeInTheDocument()
+    expect(townie.mounts).toBe(1)
+    expect(townie.last?.summary).toEqual(sampleSummary())
+
+    // towniefix:apply / journal:undo changed Mods, so main dropped the session scan and the snapshot with it.
+    cleared = true
+    await act(async () => {
+      await townie.last!.onChanged()
+    })
+
+    await waitFor(() => expect(screen.queryByText('Wavy Heart Hair')).toBeNull())
+    expect(screen.getByText('Run a check-up first')).toBeInTheDocument()
+    expect(screen.getByTestId('townie-fixer-card')).toBeInTheDocument()
+    expect(townie.mounts).toBe(1)
+    expect(townie.last?.summary).toBeNull()
   })
 })

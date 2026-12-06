@@ -4,7 +4,8 @@
 import type { CcSnapshotSummary } from '../../shared/ccinspector.ts'
 
 export interface TownieFixerCardProps {
-  summary: CcSnapshotSummary
+  /** The current snapshot, or null once a change to Mods has cleared it (the card stays mounted to show Done/Undo). */
+  summary: CcSnapshotSummary | null
   /** After a change or an undo: the screen reloads its snapshot and the list. */
   onChanged(): Promise<void>
 }

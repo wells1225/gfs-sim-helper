@@ -415,13 +415,22 @@ export function CcInspectorScreen() {
   }
 
   // After a change made from a mounted card (v0.10.0 townie fixer): take the newest snapshot; a new summary reloads
-  // the list through the effect above.
+  // the list through the effect above. A change to Mods drops the session scan (§5.2.6 item 7), so the snapshot can
+  // come back null: then clear the stale list and ask for a check-up.
   const reloadAfterChange = async () => {
     if (!api) return
     const statusRes = await api.invoke('ccinspector:status')
-    if (statusRes.status === 'ok' && statusRes.snapshot) {
-      setSummary(statusRes.snapshot)
-      setSelectedItem(null)
+    if (statusRes.status !== 'ok') return
+    setSummary(statusRes.snapshot)
+    setSelectedItem(null)
+    if (!statusRes.snapshot) {
+      setItems([])
+      setItemsTotal(0)
+      setPackagesById({})
+      setTrayItems([])
+      setSelectedTrayId(null)
+      setTrayDetail(null)
+      setNeedsScan(true)
     }
   }
 
@@ -479,6 +488,9 @@ export function CcInspectorScreen() {
           </CardContent>
         </Card>
       )}
+
+      {/* Mounted outside the summary block so its "Done ... Undo" card survives the snapshot clearing after a change. */}
+      {!building && <TownieFixerCard summary={summary} onChanged={reloadAfterChange} />}
 
       {!summary && !building && (
         <Card>
@@ -551,8 +563,6 @@ export function CcInspectorScreen() {
               </AlertDescription>
             </Alert>
           )}
-
-          <TownieFixerCard summary={summary} onChanged={reloadAfterChange} />
 
           {tab === 'items' && (
             <div className="flex flex-col gap-4">
