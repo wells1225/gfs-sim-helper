@@ -1,0 +1,208 @@
+{
+  "name": "v010-townie",
+  "description": "v0.10.0 townie fixer fixture: uncompressed CASP, zlib CASP, already-off CASP, presetCount>0 CASP, deleted entry, overlapping entry, RefPack-coded CASP, EA default replacement, helper-folder packages, and non-CAS tuning package.",
+  "seed": 10103,
+  "baseTime": "2026-12-06T12:00:00Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.130.60.1030",
+    "packs": ["EP01", "GP02"],
+    "eaClientKeys": {
+      "geomCount": 1005,
+      "caspInstances": ["0x0000000500000001", "0x0000000500000002"],
+      "objdInstances": ["0x0000000600000001"],
+      "modlInstances": ["0x0000000700000001"]
+    }
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.130.60.1030",
+      "options": { "modsdisabled": 0, "scriptmodsenabled": 1 },
+      "packages": [
+        {
+          "relPath": "CAS/Hair/UncompressedHair.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000100000001" },
+              "name": "Uncompressed Wavy Hair",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/Tops/ZlibSweater.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000200000001" },
+              "name": "Zlib Cozy Sweater",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "zlib"
+            },
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000200000002" },
+              "name": "Zlib Sweater Swatch Off",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 0,
+              "compression": "zlib"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/AlreadyOffHat.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000300000001" },
+              "name": "Already Off Hat",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 0,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/WithPresets.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000400000001" },
+              "name": "Preset Skirt",
+              "version": 47,
+              "presetCount": 1,
+              "presetBytes": 8,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/DeletedEntry.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000500000001" },
+              "name": "Boots With Deleted Entry",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            },
+            {
+              "kind": "raw",
+              "key": { "type": "0x03B33DDF", "instance": "0x2000000500000002" },
+              "hex": "0011223344556677",
+              "deleted": true
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/OverlappingEntry.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000600000001" },
+              "name": "Overlap Scarf A",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            },
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000600000002" },
+              "name": "Overlap Scarf B",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "sameBytesAs": 0
+            }
+          ]
+        },
+        {
+          "relPath": "CAS/RefPackStored.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000700000001" },
+              "name": "RefPack Jacket",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": 65535
+            }
+          ]
+        },
+        {
+          "relPath": "Overrides/DefaultEyes.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x0000000500000001" },
+              "name": "Default Replacement Eyes",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "Sims Helper - Gift/HelperDress.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000800000001" },
+              "name": "Helper Dress",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "From Tyler - Gift/TylerHat.package",
+          "keys": [],
+          "resources": [
+            {
+              "kind": "casp",
+              "key": { "instance": "0x2000000900000001" },
+              "name": "Tyler Gift Hat",
+              "version": 47,
+              "flagOffsetAfterName": 14,
+              "flagByte": 68,
+              "compression": "none"
+            }
+          ]
+        },
+        {
+          "relPath": "Gameplay/TuningOnly.package",
+          "keys": [
+            { "type": "0x03B33DDF", "group": "0x00000000", "instance": "0x3000000100000001" }
+          ]
+        }
+      ]
+    }
+  ]
+}
