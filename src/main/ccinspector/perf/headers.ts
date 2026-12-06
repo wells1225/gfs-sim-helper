@@ -230,19 +230,22 @@ function resolveModlLodTarget(
   if (nibble === 0x0 || nibble === 0x1) {
     const s4piIndex = nibble === 0x0 ? n - 1 : n - 1 + rcol.publicChunks
     const relativeIndex = nibble === 0x1 ? holderIndex + n : null
-    const readChunk = (idx: number | null): { index: number; mlod: MlodHeaderFacts } | null => {
+    // A candidate is any in-range chunk whose tag reads 'MLOD', parsed or not, so a truncated or broken
+    // second candidate still makes the link ambiguous instead of silently picking the other one.
+    const mlodTagged = (idx: number | null): PrefixRcolChunkEntry | null => {
       if (idx === null || idx < 0 || idx >= rcol.chunks.length) return null
       const entry = rcol.chunks[idx]!
-      if (entry.length < 12 || entry.position + 4 > prefix.byteLength) return null
-      const slice = prefix.subarray(entry.position, Math.min(prefix.byteLength, entry.position + entry.length))
-      const mlod = parseMlodChunkBody(slice)
-      return mlod ? { index: idx, mlod } : null
+      if (entry.length < 4 || entry.position + 4 > prefix.byteLength) return null
+      return ascii4(prefix, entry.position) === 'MLOD' ? entry : null
     }
-    const a = readChunk(s4piIndex)
-    const b = relativeIndex !== null && relativeIndex !== s4piIndex ? readChunk(relativeIndex) : null
+    const a = mlodTagged(s4piIndex)
+    const b = relativeIndex !== null && relativeIndex !== s4piIndex ? mlodTagged(relativeIndex) : null
     if (a && b) return null // ambiguous internal ref
     const picked = a ?? b
-    return picked ? { kind: 'internal', mlod: picked.mlod } : null
+    if (!picked || picked.length < 12) return null
+    const slice = prefix.subarray(picked.position, Math.min(prefix.byteLength, picked.position + picked.length))
+    const mlod = parseMlodChunkBody(slice)
+    return mlod ? { kind: 'internal', mlod } : null
   }
 
   return null

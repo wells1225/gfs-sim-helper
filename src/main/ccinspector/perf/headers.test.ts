@@ -148,6 +148,32 @@ describe('perf/headers', () => {
       })
     })
 
+    it('returns null when two chunks carry the MLOD tag for one internal ref, even if one of them does not parse', () => {
+      // publicChunks 2, holder at 0: privateRef(1) reads as chunk 2 (s4pi) or chunk 1 (holder-relative).
+      const modlChunk = writeModlChunk({ version: 0x300, lods: [{ lodId: 0, mlodRef: privateRef(1) }] })
+      const goodMlod = writeMlodChunk({ meshes: [{ vertexCount: 500, primitiveCount: 950 }] })
+      const brokenMlod = Buffer.from(writeMlodChunk({ meshes: [{ vertexCount: 10, primitiveCount: 20 }] }))
+      brokenMlod.writeInt32LE(-1, 8) // meshCount fails the self-check, but the tag still says MLOD
+      for (const chunks of [
+        [modlChunk, brokenMlod, goodMlod],
+        [modlChunk, goodMlod, brokenMlod]
+      ]) {
+        const rcol = writeRcol(
+          chunks.map((data) => ({ data })),
+          { publicChunks: 2 }
+        )
+        expect(parseModlHeader(rcol)).toBeNull()
+      }
+      // Only one MLOD-tagged candidate: the link is unambiguous.
+      const notMlod = Buffer.from(brokenMlod)
+      notMlod.write('VRTF', 0, 'latin1')
+      const single = writeRcol([{ data: modlChunk }, { data: notMlod }, { data: goodMlod }], { publicChunks: 2 })
+      expect(parseModlHeader(single)?.mostDetailed).toEqual({
+        kind: 'internal',
+        mlod: { version: 0x204, meshCount: 1, triangles: 950, vertexCount: 500 }
+      })
+    })
+
     it('returns null for Sims 3 MODL versions, zero LODs, ambiguous lowest lodId ties, or broken refs', () => {
       // Sims 3 version (0x200)
       const v300 = writeModlResource({
