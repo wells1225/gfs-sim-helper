@@ -27,7 +27,8 @@ export interface PackageFileSpec {
   payloadSeed?: number
   /**
    * v0.10.0: typed resources (resources.ts). When present, the package is written entry by entry (writeRawDbpf):
-   * `keys` become default payloads first, then `caspSpecs`, then these. Without it nothing changes.
+   * `keys` become default payloads first, then `caspSpecs`, then these. Without it nothing changes. It cannot be
+   * combined with a broken `variant` or with `constantFlags` (make-fixture refuses that).
    */
   resources?: ResourceSpec[]
 }
@@ -44,7 +45,10 @@ export interface ResourceEntrySpec {
   /** 'zlib' stores it deflated; a number stores it as given under that code. Default 'none'. */
   compression?: 'none' | 'zlib' | number
   deleted?: boolean
-  /** Index in this package's full entry list (keys, caspSpecs, then resources) of an earlier entry to overlap. */
+  /**
+   * Index of an earlier entry to overlap, counted over this package's full entry list: `keys`, then each
+   * `caspSpecs` CASP followed by its thumbnail when `withThumb` is set, then `resources`.
+   */
   sameBytesAs?: number
 }
 

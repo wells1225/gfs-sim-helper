@@ -427,6 +427,9 @@ function planUserFolder(
       }
     }
     const seed = pkg.payloadSeed ?? specSeed + 1000 + i
+    if (pkg.resources && ((pkg.variant !== undefined && pkg.variant !== 'valid') || (pkg.constantFlags ?? 0) !== 0)) {
+      throw new Error(`${pkg.relPath}: resources are written without variant or constantFlags; drop one of them`)
+    }
     const data = pkg.resources
       ? writeRawDbpf([
           ...keys.map((key, k) => ({ key, payload: payloads[k] ?? makeDefaultPayload(key, k, seed) })),

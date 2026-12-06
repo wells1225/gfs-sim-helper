@@ -295,6 +295,25 @@ describe('make-fixture with resources', () => {
   })
 })
 
+describe('make-fixture refuses options that resources would drop', () => {
+  it('a package with resources and a broken variant or constant flags is refused, not written as a valid package', async () => {
+    for (const extra of [{ variant: 'truncated-index' as const }, { constantFlags: 1 }]) {
+      const spec = await loadSpec(resolve(__dirname, 'specs/clean.json'))
+      spec.userFolders[0]!.packages = [
+        {
+          relPath: 'Resources/Refused.package',
+          keys: [],
+          ...extra,
+          resources: [{ kind: 'rle2', key: { instance: '0x0000000000000401' }, width: 4, height: 4 }]
+        }
+      ]
+      const dir = await mkdtemp(join(tmpdir(), 'resources-refused-'))
+      tempDirs.push(dir)
+      await expect(generateFixture(spec, dir)).rejects.toThrow(/resources/)
+    }
+  })
+})
+
 describe('plain node', () => {
   it('imports resources.ts without a TypeScript loader (erasable syntax only)', () => {
     const file = resolve(__dirname, 'resources.ts')

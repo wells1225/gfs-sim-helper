@@ -390,7 +390,10 @@ export interface CaspInput {
   name: string
   /** Written at 8. The engine skips any CASP whose count is not 0. Default 0. */
   presetCount?: number
-  /** Bytes written between the preset count and the name (where presets would sit). Default none. */
+  /**
+   * Bytes written between the preset count and the name (where presets would sit). Default none. decodeCaspMeta
+   * reads the name at offset 12, so any value above 0 moves the name where that decoder does not look.
+   */
   presetBytes?: number
   /** Bytes between the end of the name and the flag byte. Default 14 (the plan's recalled layout). */
   flagOffsetAfterName?: number
