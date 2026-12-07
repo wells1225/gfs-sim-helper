@@ -1,6 +1,9 @@
 import type { FixRefusal, JournalEntry, RelPath } from './model.ts'
 
-export const CC_PERF_READY: boolean = false
+// Readiness flags. CC_PERF_READY is live since v0.10.0 (bands set from the L-P4 measurements in
+// docs/research/v0100-live.md). TOWNIE_FIXER_READY stays false, with SHIPPED_TOWNIE_FLAGS empty, until L-T2 and L-T9
+// in docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §9 are done.
+export const CC_PERF_READY: boolean = true
 export const TOWNIE_FIXER_READY: boolean = false
 
 // ── Pillar 1
