@@ -181,7 +181,7 @@
               "kind": "mlod",
               "key": { "instance": "0x4100000100000001" },
               "meshes": [
-                { "vertexCount": 18000, "primitiveCount": 32000 }
+                { "vertexCount": 18000, "primitiveCount": 72000 }
               ],
               "compression": "zlib"
             },
@@ -220,8 +220,8 @@
               "kind": "mlod",
               "key": { "instance": "0x4100000200000001" },
               "meshes": [
-                { "vertexCount": 28000, "primitiveCount": 50000 },
-                { "vertexCount": 19000, "primitiveCount": 32000 }
+                { "vertexCount": 28000, "primitiveCount": 95000 },
+                { "vertexCount": 19000, "primitiveCount": 65000 }
               ]
             }
           ]

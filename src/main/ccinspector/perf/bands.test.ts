@@ -20,12 +20,18 @@ describe('perf/bands', () => {
     expect(bandForCasPoints(PERF_LIMITS.casPointsVeryHeavy)).toBe('very-heavy')
   })
 
-  it('bands object triangles at exact thresholds (25,000 heavy; 75,000 very-heavy)', () => {
+  it('bands object triangles at exact thresholds (60,000 heavy; 150,000 very-heavy)', () => {
     expect(bandForObjectTriangles(0)).toBe('normal')
     expect(bandForObjectTriangles(PERF_LIMITS.objectTrianglesHeavy - 1)).toBe('normal')
     expect(bandForObjectTriangles(PERF_LIMITS.objectTrianglesHeavy)).toBe('heavy')
     expect(bandForObjectTriangles(PERF_LIMITS.objectTrianglesVeryHeavy - 1)).toBe('heavy')
     expect(bandForObjectTriangles(PERF_LIMITS.objectTrianglesVeryHeavy)).toBe('very-heavy')
+    // Literal L-P4 limits, so a silent change to PERF_LIMITS fails here.
+    expect(bandForObjectTriangles(54_475)).toBe('normal') // EA's largest Build/Buy object (pack deltas)
+    expect(bandForObjectTriangles(59_999)).toBe('normal')
+    expect(bandForObjectTriangles(60_000)).toBe('heavy')
+    expect(bandForObjectTriangles(149_999)).toBe('heavy')
+    expect(bandForObjectTriangles(150_000)).toBe('very-heavy')
   })
 
   it('bands picture pixels strictly above 2048x2048 (heavy) and strictly above 4096x4096 (very-heavy)', () => {
@@ -64,8 +70,13 @@ describe('perf/bands', () => {
       weight: 'very-heavy',
       why: ['mesh']
     })
-    // Both very-heavy
+    // Object triangles heavy (not very-heavy) lose to a very-heavy picture
     expect(computeBand({ meshPoints: null, triangles: 80_000, picturePixels: 8192 * 4096 })).toEqual({
+      weight: 'very-heavy',
+      why: ['picture']
+    })
+    // Both very-heavy
+    expect(computeBand({ meshPoints: null, triangles: 160_000, picturePixels: 8192 * 4096 })).toEqual({
       weight: 'very-heavy',
       why: ['mesh', 'picture']
     })
