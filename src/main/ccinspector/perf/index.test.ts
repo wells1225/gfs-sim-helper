@@ -225,17 +225,17 @@ describe('CcInspectorService integration with v010-cc-perf fixture (perfEnabled:
       pictureSide: 8192
     })
 
-    // Object heavy: MODL -> lowest lodId (0) -> 32,000 triangles (ignores LOD1 4,000)
+    // Object heavy: MODL -> lowest lodId (0) -> 72,000 triangles (ignores LOD1 4,000)
     const sofa = itemByName.get('Plush Heavy Sofa')!
     expect(sofa.kind).toBe('object')
-    expect(sofa.perf).toMatchObject({ weight: 'heavy', why: ['mesh'], triangles: 32_000 })
-    expect(pkgById.get(sofa.packageId)?.perf).toMatchObject({ weight: 'heavy', why: ['mesh'], triangles: 32_000 })
+    expect(sofa.perf).toMatchObject({ weight: 'heavy', why: ['mesh'], triangles: 72_000 })
+    expect(pkgById.get(sofa.packageId)?.perf).toMatchObject({ weight: 'heavy', why: ['mesh'], triangles: 72_000 })
 
-    // Object very-heavy: multi-mesh MLOD sums 50,000 + 32,000 = 82,000 triangles
+    // Object very-heavy: multi-mesh MLOD sums 95,000 + 65,000 = 160,000 triangles
     const chandelier = itemByName.get('Grand Crystal Chandelier')!
     expect(chandelier.kind).toBe('object')
-    expect(chandelier.perf).toMatchObject({ weight: 'very-heavy', why: ['mesh'], triangles: 82_000 })
-    expect(pkgById.get(chandelier.packageId)?.perf).toMatchObject({ weight: 'very-heavy', why: ['mesh'], triangles: 82_000 })
+    expect(chandelier.perf).toMatchObject({ weight: 'very-heavy', why: ['mesh'], triangles: 160_000 })
+    expect(pkgById.get(chandelier.packageId)?.perf).toMatchObject({ weight: 'very-heavy', why: ['mesh'], triangles: 160_000 })
 
     // RefPack-only and corrupt GEOM header are unmeasured (weight: null, non-null perf object)
     for (const name of ['RefPack Skipped Shoes', 'Bad Header Jacket']) {

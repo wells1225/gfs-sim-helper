@@ -1,16 +1,27 @@
-// Provisional weight bands for v0.10.0 CC performance check (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §5.1.4).
-// Pure helpers; Live checks (L-P4) may tune these limits without a contract change.
-// File size alone never sets a band.
+// Weight bands for the v0.10.0 CC performance check (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §5.1.4).
+// Limits set from the L-P4 live measurements of EA's own files on Tylers_PC (Sims 4 1.130.60.1030), recorded in
+// docs/research/v0100-live.md, with Tyler's T3/A2 band decision. Pure helpers. File size alone never sets a band.
 import type { CcPerfFacts, CcWeight, CcWeightReason } from '../../../shared/ccv2.ts'
 
 export const PERF_LIMITS = {
-  /** CAS mesh point count: >= heavy -> 'heavy', >= veryHeavy -> 'very-heavy'. */
+  /**
+   * CAS mesh point count: >= heavy -> 'heavy', >= veryHeavy -> 'very-heavy'.
+   * L-P4: EA's max across all 107,592 EA GEOMs is 13,578 (pack deltas), so zero EA CAS meshes band as heavy.
+   */
   casPointsHeavy: 20_000,
   casPointsVeryHeavy: 50_000,
-  /** Object triangle count: >= heavy -> 'heavy', >= veryHeavy -> 'very-heavy'. */
-  objectTrianglesHeavy: 25_000,
-  objectTrianglesVeryHeavy: 75_000,
-  /** Picture pixels (width * height): > heavy (above 2048x2048) -> 'heavy', > veryHeavy (above 4096x4096) -> 'very-heavy'. */
+  /**
+   * Object triangle count: >= heavy -> 'heavy', >= veryHeavy -> 'very-heavy'.
+   * L-P4: EA base max 17,515, base-delta max 45,057, pack-delta max 54,475, so zero EA Build/Buy objects band as
+   * heavy. (One unlinked world MLOD at 373,890 triangles is not a Build/Buy object and is outside this claim.)
+   */
+  objectTrianglesHeavy: 60_000,
+  objectTrianglesVeryHeavy: 150_000,
+  /**
+   * Picture pixels (width * height): > heavy (above 2048x2048) -> 'heavy', > veryHeavy (above 4096x4096) -> 'very-heavy'.
+   * Not "zero EA heavy": L-P4 found EA pictures up to 16,777,216 pixels (base deltas) and 8,388,608 (pack deltas),
+   * which band as heavy. Tyler chose these limits on purpose so 4K CC textures are flagged (decision A2).
+   */
   picturePixelsHeavy: 4_194_304,
   picturePixelsVeryHeavy: 16_777_216
 } as const
