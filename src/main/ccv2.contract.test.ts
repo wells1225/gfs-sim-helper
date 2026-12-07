@@ -445,9 +445,9 @@ describe('v0.10.0 contract (§2.4)', () => {
     expect(journal).not.toMatch(/\bexport\s*(?:\*|\{)/)
   })
 
-  it('ships both readiness flags off, and the flag table empty', () => {
-    expect([CC_PERF_READY, TOWNIE_FIXER_READY]).toEqual([false, false])
-    expect([model.CC_PERF_READY, model.TOWNIE_FIXER_READY]).toEqual([false, false])
+  it('ships the performance check on, the townie fixer off, and the flag table empty (v0.10.0 Release)', () => {
+    expect([CC_PERF_READY, TOWNIE_FIXER_READY]).toEqual([true, false])
+    expect([model.CC_PERF_READY, model.TOWNIE_FIXER_READY]).toEqual([true, false])
     expect(SHIPPED_TOWNIE_FLAGS).toEqual([])
   })
 

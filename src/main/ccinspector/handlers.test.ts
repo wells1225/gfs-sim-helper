@@ -16,7 +16,6 @@ import type { AppContext } from '../ports.ts'
 import { createContext } from '../services.ts'
 import { EaKeyIndexCache } from './ea-index.ts'
 import { ccInspectorHandlers } from './handlers.ts'
-import { CcInspectorService } from './service.ts'
 import { scanTrayFolder } from './tray/index.ts'
 
 const tempDirs: string[] = []
@@ -411,7 +410,10 @@ describe('ccInspectorHandlers v0.10.0 seams (docs/plan/v0.10.0-cc-perf-and-towni
       emit: (p) => progressEvents.push(p),
       reveal: () => {}
     })
-    const handlers = ccInspectorHandlers(ctx, { enabled: true })
+    // createContext attaches the app's own service with the shipped flags. A test that sets the check explicitly drops
+    // it, so the handlers attach a service of their own with that setting and every channel answers from it.
+    if (options.perfEnabled !== undefined) ctx.ccInspector = undefined
+    const handlers = ccInspectorHandlers(ctx, { enabled: true, perfEnabled: options.perfEnabled })
     const baseScan = sampleScan()
     ctx.session.scan = {
       ...baseScan,
@@ -420,18 +422,13 @@ describe('ccInspectorHandlers v0.10.0 seams (docs/plan/v0.10.0-cc-perf-and-towni
       game: { path: gameInstall, version: '1.130.60.1030', packs: ['EP01', 'GP02'] },
       inventory: inv
     }
-    // createContext attaches the app's own service with the shipped flags; a test that switches the check on builds
-    // through a service of its own.
-    const built =
-      options.perfEnabled === undefined
-        ? await handlers['ccinspector:build']({})
-        : await new CcInspectorService(ctx, { perfEnabled: options.perfEnabled }).build(false)
+    const built = await handlers['ccinspector:build']({})
     if (built.status !== 'done') throw new Error(`build answered ${built.status}`)
     return { ctx, handlers, progressEvents, summary: built.snapshot }
   }
 
   it('with the check off: summary.perf is off, nothing is heavy, and a weight filter or the heaviest sort is bad-request', async () => {
-    const { handlers, progressEvents, summary } = await builtFixture()
+    const { handlers, progressEvents, summary } = await builtFixture({ perfEnabled: false })
     const snapshotId = summary.snapshotId
     expect(summary.perf).toEqual({ state: 'off', why: 'not-ready' })
     expect(summary.heavyPackages).toBe(0)
@@ -467,8 +464,8 @@ describe('ccInspectorHandlers v0.10.0 seams (docs/plan/v0.10.0-cc-perf-and-towni
     }
   })
 
-  it('with the check switched on it reports the measuring stage and turns perf on', async () => {
-    const { progressEvents, summary } = await builtFixture({ perfEnabled: true })
+  it('with the shipped default (CC_PERF_READY, on since v0.10.0) it reports the measuring stage and turns perf on', async () => {
+    const { progressEvents, summary } = await builtFixture()
     expect(progressEvents.some((p) => p.task === 'cc-inspector' && p.stage === 'measuring')).toBe(true)
     expect(progressEvents.some((p) => p.task === 'cc-inspector' && p.stage === 'mods')).toBe(false)
     expect(summary.perf).toEqual({ state: 'on', partial: false })

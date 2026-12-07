@@ -1,5 +1,6 @@
 // L-P7 (docs/plan/v0.10.0-cc-perf-and-townie-fixer.md §9): filter, sort and Set aside -> Undo for the CC performance
-// check in the app, on a scratch copy of the v010-cc-perf fixture. Skipped until CC_PERF_READY flips in the Release PR.
+// check in the app, on a scratch copy of the v010-cc-perf fixture. Runs on Windows CI since the v0.10.0 Release PR
+// set CC_PERF_READY to true.
 import { createHash } from 'node:crypto'
 import { access, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
