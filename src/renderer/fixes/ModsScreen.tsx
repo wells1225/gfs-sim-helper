@@ -558,7 +558,7 @@ export function ModsScreen() {
                 aria-label="Sort your mods"
                 value={sort}
                 onChange={(e) => setSort(e.target.value as ModsSort)}
-                className="h-8 rounded-md border border-border bg-card px-2 text-sm text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                className="h-8 rounded-md border border-control-border bg-card px-2 text-sm text-foreground shadow-xs outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
               >
                 {(Object.keys(SORT_LABELS) as ModsSort[]).map((choice) => (
                   <option key={choice} value={choice}>

@@ -38,6 +38,7 @@ export function OutboundPreview({ rows, note, text, testId, exactLabel }: Outbou
           <AccordionContent>
             <pre
               data-testid={testId}
+              role="region"
               aria-label={exactLabel}
               tabIndex={0}
               className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground/90"

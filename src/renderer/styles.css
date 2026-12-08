@@ -26,6 +26,7 @@
   --destructive-foreground: oklch(0.99 0.005 26);
   --border: oklch(0.915 0.008 90);
   --input: oklch(0.885 0.01 90);
+  --control-border: oklch(0.60 0.012 90);
   --ring: oklch(0.535 0.105 166);
 
   /* Severity & status tokens */
@@ -41,7 +42,7 @@
   --severity-info-bg: oklch(0.968 0.018 220);
   --severity-info-border: oklch(0.87 0.045 220);
 
-  --severity-ok: oklch(0.535 0.105 166);
+  --severity-ok: oklch(0.51 0.105 166);
   --severity-ok-bg: oklch(0.968 0.022 166);
   --severity-ok-border: oklch(0.86 0.055 166);
 }
@@ -66,6 +67,7 @@
     --destructive-foreground: oklch(0.17 0.02 26);
     --border: oklch(0.345 0.014 170);
     --input: oklch(0.37 0.015 170);
+    --control-border: oklch(0.60 0.015 170);
     --ring: oklch(0.715 0.115 166);
 
     --severity-stop: oklch(0.74 0.15 26);
@@ -105,6 +107,7 @@
   --destructive-foreground: oklch(0.17 0.02 26);
   --border: oklch(0.345 0.014 170);
   --input: oklch(0.37 0.015 170);
+  --control-border: oklch(0.60 0.015 170);
   --ring: oklch(0.715 0.115 166);
 
   --severity-stop: oklch(0.74 0.15 26);
@@ -151,6 +154,7 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-control-border: var(--control-border);
   --color-ring: var(--ring);
 
   --color-severity-stop: var(--severity-stop);
@@ -197,5 +201,18 @@
        old colour after a light/dark switch. A 0s duration starts no transition at all. */
     transition-duration: 0s !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-slot='switch'],
+  [data-slot='progress'],
+  [data-slot='badge'] {
+    border: 1px solid CanvasText;
+  }
+
+  [aria-current] {
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 }

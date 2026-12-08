@@ -95,6 +95,7 @@ export function AskScreen() {
           <CardContent>
             <pre
               data-testid="assist-preview"
+              role="region"
               aria-label="What will be sent"
               tabIndex={0}
               className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/60 p-3 font-mono text-sm text-foreground/90"
