@@ -1,5 +1,6 @@
 import { AlertTriangle, Info, Sparkles } from 'lucide-react'
 import { useEffect } from 'react'
+import { HUBS_READY } from '../../shared/patchday.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
@@ -30,7 +31,7 @@ export function PlayNoticeAlert({ notice, onDismiss }: { notice: PlayNotice; onD
  * PR 16, shell, under UpdateBanner: calm notice when The Sims 4 updated since last seen,
  * plus status notices from the Play button.
  */
-export function PatchGuardBanner() {
+export function PatchGuardBanner({ hubsReady = HUBS_READY }: { hubsReady?: boolean } = {}) {
   const api = useOptionalApi()
   const { go } = useNav()
   const { store, state } = usePatchGuardStore(api)
@@ -63,7 +64,7 @@ export function PatchGuardBanner() {
               <AlertTitle>{updateBannerText(state.watch)}</AlertTitle>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={() => go({ screen: 'patch-day' })}>
-                  Get ready
+                  {hubsReady ? 'Open Patch Day' : 'Get ready'}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => store.dismissBanner()}>
                   Not now
