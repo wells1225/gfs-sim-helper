@@ -1,0 +1,633 @@
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import { PATCH_DAY_COPY } from '../../../shared/copy/patchday.ts'
+import type { AutoFixPlanPreview, FixCall, SaveCopy, Scan, WaitingOnMod } from '../../../shared/model.ts'
+import {
+  PATCH_DAY_STEPS,
+  type PatchDaySetAsidePreview,
+  type PatchDaySetAsideRow,
+  type PatchDayState,
+  type PatchDayStep,
+  type PatchDayStepId
+} from '../../../shared/patchday.ts'
+import { sampleJournalEntry, sampleScan } from '../../../shared/testing/sample.ts'
+import { ApiProvider } from '../../api.tsx'
+import { NavProvider, useNav } from '../../nav.tsx'
+import { SessionProvider } from '../../session.tsx'
+import { fakeApi, type FakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
+import { PatchDayChecklist } from './index.tsx'
+
+afterEach(() => {
+  cleanup()
+})
+
+function RouteProbe() {
+  const { route } = useNav()
+  return <output data-testid="route">{route.screen}</output>
+}
+
+function makeSteps(overrides: Partial<Record<PatchDayStepId, Partial<PatchDayStep>>> = {}): PatchDayStep[] {
+  return PATCH_DAY_STEPS.map((id) => ({
+    id,
+    state: 'not-yet',
+    at: null,
+    runId: null,
+    blockedBy: null,
+    ...overrides[id]
+  }))
+}
+
+function pdState(overrides: Partial<PatchDayState> = {}): PatchDayState {
+  return {
+    ready: true,
+    gameVersion: '1.131.15.1020',
+    catalogCheckedFor: '1.131.15.1020',
+    episode: {
+      fromVersion: '1.130.60.1030',
+      toVersion: '1.131.15.1020',
+      noticedAt: '2026-12-08T10:00:00.000Z',
+      closedAt: null
+    },
+    steps: makeSteps({
+      'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' }
+    }),
+    note: null,
+    ...overrides
+  }
+}
+
+function makeRow(overrides: Partial<PatchDaySetAsideRow> = {}): PatchDaySetAsideRow {
+  return {
+    stepId: 'step-ui',
+    groupId: 'cf:1001',
+    label: 'UI Cheats Extension',
+    reason: 'broken-for-this-version',
+    preTicked: true,
+    removalRisk: null,
+    canOpen: ['catalog', 'curseforge'],
+    ...overrides
+  }
+}
+
+function makePreview(rows: PatchDaySetAsideRow[], scanId = sampleScan().id): PatchDaySetAsidePreview {
+  const plan: AutoFixPlanPreview = {
+    planId: 'plan-patch-1',
+    issue: 'after-update',
+    headline: 'Set aside mods after game update',
+    summary: '',
+    steps: rows.map((r) => ({
+      id: r.stepId,
+      fix: 'disable-group',
+      label: `Set aside ${r.label}`,
+      detail: '',
+      undoable: true,
+      source: 'deterministic',
+      findingId: null,
+      groupId: r.groupId
+    })),
+    advisories: [],
+    canOfferAi: false,
+    aiPreviewText: null,
+    aiUsed: false,
+    aiVerdict: null,
+    aiExplanation: null,
+    recommendSmartFiftyFifty: false,
+    prioritizedFiftyGroupIds: []
+  }
+  return { planId: plan.planId, scanId, plan, rows }
+}
+
+function renderChecklist(scan: Scan | null, answers: FakeApiAnswers = {}): FakeApi {
+  const api = fakeApi({
+    'patchday:state': pdState(),
+    'patchday:set-aside-preview': { ok: true, value: makePreview([], scan?.id ?? 'no-scan') },
+    'patchguard:waiting': [],
+    ...answers
+  })
+  render(
+    <ApiProvider value={api}>
+      <SessionProvider initialScan={scan}>
+        <NavProvider initial={{ screen: 'patch-day' }}>
+          <PatchDayChecklist ready />
+          <RouteProbe />
+        </NavProvider>
+      </SessionProvider>
+    </ApiProvider>
+  )
+  return api
+}
+
+describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
+  it('loads state and waiting on mount, sends no mutating IPC calls, and has no em/en dashes', async () => {
+    const scan = sampleScan()
+    const api = renderChecklist(scan, {
+      'patchday:set-aside-preview': { ok: true, value: makePreview([makeRow()], scan.id) }
+    })
+
+    expect(await screen.findByRole('heading', { name: 'Patch Day' })).toBeInTheDocument()
+    expect(await screen.findByText('UI Cheats Extension')).toBeInTheDocument()
+    expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent(
+      'The Sims 4 updated (1.130.60.1030 → 1.131.15.1020). Follow these steps before you play.'
+    )
+
+    expect(api.calls.filter((c) => c.channel === 'patchday:state')).toHaveLength(1)
+    expect(api.calls.filter((c) => c.channel === 'patchguard:waiting')).toHaveLength(1)
+    expect(api.calls.filter((c) => c.channel === 'patchday:set-aside')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'patchguard:seen')).toHaveLength(0)
+    expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
+  })
+
+  it('shows load failure with Try again when patchday:state rejects', async () => {
+    const user = userEvent.setup()
+    let fail = true
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => {
+        if (fail) return Promise.reject(new Error('boom'))
+        return pdState()
+      }
+    })
+
+    expect(await screen.findByText(PATCH_DAY_COPY.loadFailedTitle)).toBeInTheDocument()
+    fail = false
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.tryAgainButton }))
+    expect(await screen.findByTestId('patch-day-rail')).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'patchday:state')).toHaveLength(2)
+  })
+
+  it('renders no-game phase with check-up CTA and finished phase with collapsible steps', async () => {
+    const user = userEvent.setup()
+    renderChecklist(null, {
+      'patchday:state': pdState({ gameVersion: null, episode: null })
+    })
+    expect(await screen.findByTestId('patch-day-phase-line')).toHaveTextContent(
+      "We couldn't find The Sims 4 on this PC."
+    )
+    await user.click(screen.getByRole('button', { name: 'Run a check-up' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('check-up')
+
+    cleanup()
+
+    renderChecklist(sampleScan(), {
+      'patchday:state': pdState({
+        episode: {
+          fromVersion: '1.130.60.1030',
+          toVersion: '1.131.15.1020',
+          noticedAt: '2026-12-08T10:00:00.000Z',
+          closedAt: '2026-12-08T12:00:00.000Z'
+        },
+        steps: makeSteps({
+          'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+          'set-aside': { state: 'done', at: '2026-12-08T10:06:00.000Z' },
+          'caches-cleared': { state: 'done', at: '2026-12-08T10:07:00.000Z' },
+          played: { state: 'done', at: '2026-12-08T10:10:00.000Z' },
+          'put-back': { state: 'not-needed', at: null }
+        })
+      })
+    })
+    expect(await screen.findByTestId('patch-day-phase-line')).toHaveTextContent(
+      'Patch Day is done for game version 1.131.15.1020.'
+    )
+    expect(screen.queryByTestId('patch-day-step-saves-copied')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.showStepsButton }))
+    expect(screen.getByTestId('patch-day-step-saves-copied')).toBeInTheDocument()
+  })
+
+  it('renders wait-for-ea update note as plain text, opens its source via patchday:open-page, and drops step 2 pre-ticks', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const api = renderChecklist(scan, {
+      'patchday:state': pdState({
+        note: {
+          versionPrefix: '1.131',
+          kind: 'wait-for-ea',
+          title: 'This update has a problem in the game itself',
+          body: 'Players see <b>loading loops</b> even with no mods.',
+          hasSource: true
+        }
+      }),
+      'patchday:set-aside-preview': {
+        ok: true,
+        value: makePreview([makeRow({ preTicked: true })], scan.id)
+      },
+      'patchday:open-page': 'opened'
+    })
+
+    const noteBanner = await screen.findByTestId('patch-day-update-note')
+    expect(noteBanner).toHaveTextContent('Players see <b>loading loops</b> even with no mods.')
+    expect(noteBanner).toHaveTextContent(PATCH_DAY_COPY.waitForEaTail)
+
+    // Pre-ticks dropped when wait-for-ea is active, and hold line is visible
+    expect(await screen.findByTestId('patch-day-game-bug-hold')).toBeInTheDocument()
+    const checkbox = screen.getByRole('checkbox', { name: 'Set aside UI Cheats Extension' })
+    expect(checkbox).not.toBeChecked()
+
+    // Rail marks caches-cleared (not set-aside) as Next
+    expect(within(screen.getByTestId('patch-day-rail-set-aside')).queryByText('Next')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('patch-day-rail-caches-cleared')).getByText('Next')).toBeInTheDocument()
+
+    // Source link uses patchday:open-page { which: 'update-note' }
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.updateNoteSourceButton }))
+    expect(api.calls.filter((c) => c.channel === 'patchday:open-page')).toEqual([
+      { channel: 'patchday:open-page', req: { which: 'update-note' } }
+    ])
+  })
+
+  it('auto-runs Step 1 save copy when active and not-yet, and reloads state when it settles', async () => {
+    const copy: SaveCopy = {
+      id: '20261208-100500-sc01',
+      at: '2026-12-08T10:05:00.000Z',
+      reason: 'game-updated',
+      gameVersion: '1.131.15.1020',
+      saves: [],
+      trayFiles: 2,
+      bytes: 1_000_000,
+      status: 'checked'
+    }
+    let copied = false
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () =>
+        pdState({
+          steps: makeSteps({
+            'saves-copied': { state: copied ? 'done' : 'not-yet', at: copied ? copy.at : null },
+            played: { state: copied ? 'not-yet' : 'blocked', blockedBy: copied ? null : 'saves-copied' }
+          })
+        }),
+      'savecopies:make': () => {
+        copied = true
+        return { kind: 'done', copy }
+      }
+    })
+
+    expect(await screen.findByText('Your saves and households are backed up.')).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'savecopies:make')).toEqual([
+      { channel: 'savecopies:make', req: { reason: 'game-updated' } }
+    ])
+    await waitFor(() => expect(api.calls.filter((c) => c.channel === 'patchday:state').length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('runs Step 2 set-aside confirmation with general line + removalRisk, narrows stepIds, and supports Undo all via autofix:undo-run', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const rows = [
+      makeRow({
+        stepId: 'step-ui',
+        groupId: 'cf:1001',
+        label: 'UI Cheats Extension',
+        reason: 'broken-for-this-version',
+        preTicked: true,
+        removalRisk: {
+          note: 'Wait until your Sims are off a custom career before saving without this.',
+          hasSource: true
+        },
+        canOpen: ['catalog', 'curseforge', 'removal-source']
+      }),
+      makeRow({
+        stepId: 'step-mccc',
+        groupId: 'cf:1002',
+        label: 'MC Command Center',
+        reason: 'usually-needs-update',
+        preTicked: false,
+        removalRisk: null,
+        canOpen: ['catalog']
+      }),
+      makeRow({
+        stepId: 'step-unknown',
+        groupId: 'dir:custom',
+        label: 'Mystery Script',
+        reason: 'no-note',
+        preTicked: false,
+        removalRisk: null,
+        canOpen: []
+      })
+    ]
+    let runIdOnState: string | null = null
+    const api = renderChecklist(scan, {
+      'patchday:state': () =>
+        pdState({
+          steps: makeSteps({
+            'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+            'set-aside': {
+              state: runIdOnState ? 'done' : 'not-yet',
+              at: runIdOnState ? '2026-12-08T10:06:00.000Z' : null,
+              runId: runIdOnState
+            }
+          })
+        }),
+      'patchday:set-aside-preview': { ok: true, value: makePreview(rows, scan.id) },
+      'patchday:set-aside': () => {
+        runIdOnState = 'run-pd-1'
+        return {
+          ok: true,
+          run: {
+            status: 'done',
+            runId: 'run-pd-1',
+            issue: 'after-update',
+            entries: [sampleJournalEntry({ id: 'e-1', groupId: 'cf:1001' }), sampleJournalEntry({ id: 'e-2', groupId: 'cf:1002' })],
+            skippedNotes: [],
+            scan
+          }
+        }
+      },
+      'autofix:undo-run': () => {
+        runIdOnState = null
+        return { status: 'done', entries: [sampleJournalEntry({ id: 'e-1', folderPath: scan.folder.path })] }
+      },
+      'patchday:open-page': 'opened'
+    })
+
+    // Only broken-for-this-version is pre-ticked
+    const uiBox = await screen.findByRole('checkbox', { name: 'Set aside UI Cheats Extension' })
+    const mcccBox = screen.getByRole('checkbox', { name: 'Set aside MC Command Center' })
+    const unkBox = screen.getByRole('checkbox', { name: 'Set aside Mystery Script' })
+    expect(uiBox).toBeChecked()
+    expect(mcccBox).not.toBeChecked()
+    expect(unkBox).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Set aside 1 mod' })).toBeEnabled()
+
+    // Open row page via frozen channel (no URL anywhere in req)
+    await user.click(screen.getByRole('button', { name: 'CurseForge page' }))
+    expect(api.calls.filter((c) => c.channel === 'patchday:open-page')).toEqual([
+      { channel: 'patchday:open-page', req: { which: 'curseforge', scanId: scan.id, groupId: 'cf:1001' } }
+    ])
+    expect(JSON.stringify(api.calls)).not.toContain('http')
+
+    // Tick MCCC too -> 2 mods selected
+    await user.click(mcccBox)
+    await user.click(screen.getByRole('button', { name: 'Set aside 2 mods' }))
+
+    // Confirmation dialog shows required general line AND per-mod removalRisk warning
+    const dialog = await screen.findByTestId('patch-day-set-aside-confirm')
+    expect(dialog).toHaveTextContent(PATCH_DAY_COPY.setAsideGeneral)
+    expect(dialog).toHaveTextContent(
+      'UI Cheats Extension: Wait until your Sims are off a custom career before saving without this.'
+    )
+
+    // Cancel sends nothing
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.filter((c) => c.channel === 'patchday:set-aside')).toHaveLength(0)
+
+    // Reopen and confirm
+    await user.click(screen.getByRole('button', { name: 'Set aside 2 mods' }))
+    const dialog2 = await screen.findByTestId('patch-day-set-aside-confirm')
+    await user.click(within(dialog2).getByRole('button', { name: 'Set aside' }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'patchday:set-aside')).toEqual([
+        {
+          channel: 'patchday:set-aside',
+          req: { scanId: scan.id, planId: 'plan-patch-1', stepIds: ['step-ui', 'step-mccc'] }
+        }
+      ])
+    })
+
+    // Done alert shows Undo all -> calls autofix:undo-run { runId }
+    const doneAlert = await screen.findByTestId('patch-day-set-aside-done')
+    expect(doneAlert).toHaveTextContent('Set aside 2 mods')
+    await user.click(within(doneAlert).getByRole('button', { name: 'Undo all' }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'autofix:undo-run')).toEqual([
+        { channel: 'autofix:undo-run', req: { runId: 'run-pd-1' } }
+      ])
+    })
+    expect(await screen.findByText(PATCH_DAY_COPY.undoAllDoneTitle)).toBeInTheDocument()
+  })
+
+  it('sends patchday:ack skip-set-aside when she clicks I looked, keep them', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const skippedState = pdState({
+      steps: makeSteps({
+        'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+        'set-aside': { state: 'skipped', at: '2026-12-08T10:06:00.000Z' }
+      })
+    })
+    const api = renderChecklist(scan, {
+      'patchday:set-aside-preview': { ok: true, value: makePreview([makeRow()], scan.id) },
+      'patchday:ack': { ok: true, value: skippedState }
+    })
+
+    await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.keepThemButton }))
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toEqual([
+      { channel: 'patchday:ack', req: { ack: 'skip-set-aside' } }
+    ])
+    expect(await screen.findByText(PATCH_DAY_COPY.setAsideSkippedDetail)).toBeInTheDocument()
+  })
+
+  it('clears caches via fix:apply finding route after confirmation, and supports skip-caches ack', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    let cleared = false
+    const api = renderChecklist(scan, {
+      'patchday:state': () =>
+        pdState({
+          steps: makeSteps({
+            'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+            'set-aside': { state: 'done', at: '2026-12-08T10:06:00.000Z' },
+            'caches-cleared': { state: cleared ? 'done' : 'not-yet', at: cleared ? '2026-12-08T10:07:00.000Z' : null }
+          })
+        }),
+      'fix:apply': (req: FixCall) => {
+        if (req.via === 'finding' && req.fix === 'clear-caches') {
+          cleared = true
+          return { status: 'done', entry: sampleJournalEntry({ action: 'clear-caches' }) }
+        }
+        throw new Error('unexpected fix')
+      }
+    })
+
+    const cacheCard = await screen.findByTestId('patch-day-step-caches-cleared')
+    await user.click(within(cacheCard).getByRole('button', { name: PATCH_DAY_COPY.cacheButton }))
+
+    const confirm = await screen.findByTestId('patch-day-cache-confirm')
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(0)
+
+    await user.click(within(cacheCard).getByRole('button', { name: PATCH_DAY_COPY.cacheButton }))
+    const confirm2 = await screen.findByTestId('patch-day-cache-confirm')
+    await user.click(within(confirm2).getByRole('button', { name: PATCH_DAY_COPY.cacheButton }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'fix:apply')).toEqual([
+        { channel: 'fix:apply', req: { via: 'finding', findingId: 'stale-thumbnail-cache', fix: 'clear-caches' } }
+      ])
+    })
+
+    // Also verify skip-caches ack on a fresh mount
+    cleanup()
+    const skipApi = renderChecklist(scan, {
+      'patchday:ack': {
+        ok: true,
+        value: pdState({
+          steps: makeSteps({
+            'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+            'caches-cleared': { state: 'skipped', at: '2026-12-08T10:07:00.000Z' }
+          })
+        })
+      }
+    })
+    const cacheCard2 = await screen.findByTestId('patch-day-step-caches-cleared')
+    await user.click(within(cacheCard2).getByRole('button', { name: PATCH_DAY_COPY.skipStepButton }))
+    expect(skipApi.calls.filter((c) => c.channel === 'patchday:ack')).toEqual([
+      { channel: 'patchday:ack', req: { ack: 'skip-caches' } }
+    ])
+  })
+
+  it('Step 4 prompts when caches are stale, plays without patchguard:seen, and finishes with all-done ack', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const finished = pdState({
+      episode: {
+        fromVersion: '1.130.60.1030',
+        toVersion: '1.131.15.1020',
+        noticedAt: '2026-12-08T10:00:00.000Z',
+        closedAt: '2026-12-08T11:00:00.000Z'
+      }
+    })
+    const api = renderChecklist(scan, {
+      'patchguard:play': { kind: 'started' },
+      'patchday:ack': { ok: true, value: finished }
+    })
+
+    const playCard = await screen.findByTestId('patch-day-step-played')
+    await user.click(within(playCard).getByRole('button', { name: "I'm ready, let's play" }))
+
+    // Caches are still not-yet -> prompt appears
+    const prompt = await screen.findByTestId('patch-day-play-cache-prompt')
+    await user.click(within(prompt).getByRole('button', { name: PATCH_DAY_COPY.playAnywayButton }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'patchguard:play')).toEqual([
+        { channel: 'patchguard:play', req: { ignoreUpdate: true } }
+      ])
+    })
+    expect(api.calls.filter((c) => c.channel === 'patchguard:seen')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(0)
+
+    // "All good, I'm done" sends patchday:ack { ack: 'all-done' }
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toEqual([
+      { channel: 'patchday:ack', req: { ack: 'all-done' } }
+    ])
+  })
+
+  it('Step 5 renders waiting rows, CurseForge lag note, and Turn all N back on for updated rows only', async () => {
+    const user = userEvent.setup()
+    let waitingList: WaitingOnMod[] = [
+      {
+        groupId: 'cf:2001',
+        label: 'Mod Alpha',
+        entryId: 'e-a',
+        setAsideAt: '2026-12-08T10:00:00.000Z',
+        state: 'updated',
+        updatedAt: '2026-12-08T12:00:00.000Z'
+      },
+      {
+        groupId: 'cf:2002',
+        label: 'Mod Beta',
+        entryId: 'e-b',
+        setAsideAt: '2026-12-08T10:00:00.000Z',
+        state: 'updated',
+        updatedAt: '2026-12-08T12:05:00.000Z'
+      },
+      {
+        groupId: 'cf:2003',
+        label: 'Mod Gamma',
+        entryId: 'e-c',
+        setAsideAt: '2026-12-08T10:00:00.000Z',
+        state: 'waiting',
+        updatedAt: null
+      }
+    ]
+
+    const api = renderChecklist(sampleScan(), {
+      'patchguard:waiting': () => [...waitingList],
+      'fix:apply': (req: FixCall) => {
+        if (req.via === 'group' && req.fix === 'enable-group') {
+          waitingList = waitingList.filter((m) => m.groupId !== req.groupId)
+          return { status: 'done', entry: sampleJournalEntry({ groupId: req.groupId }) }
+        }
+        throw new Error('unexpected fix')
+      }
+    })
+
+    expect(await screen.findByTestId('patch-day-cf-lag-note')).toHaveTextContent(PATCH_DAY_COPY.curseForgeLagNote)
+    await user.click(screen.getByRole('button', { name: 'Turn all 2 back on' }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'fix:apply')).toEqual([
+        { channel: 'fix:apply', req: { via: 'group', fix: 'enable-group', groupId: 'cf:2001' } },
+        { channel: 'fix:apply', req: { via: 'group', fix: 'enable-group', groupId: 'cf:2002' } }
+      ])
+    })
+    await waitFor(() => expect(screen.queryByText('Mod Alpha')).not.toBeInTheDocument())
+    expect(screen.getByText('Mod Gamma')).toBeInTheDocument()
+  })
+
+  it('covers Clear and play, Step 3 game-running refusal, open-page refused, blocked Play, idle save copy button, and empty Put back', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const api = renderChecklist(scan, {
+      'patchday:state': pdState({
+        steps: makeSteps({
+          'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+          'caches-cleared': { state: 'not-yet' },
+          played: { state: 'not-yet' }
+        })
+      }),
+      'patchday:set-aside-preview': { ok: true, value: makePreview([makeRow()], scan.id) },
+      'patchday:open-page': 'refused',
+      'fix:apply': { status: 'done', entry: sampleJournalEntry({ action: 'clear-caches' }) },
+      'patchguard:play': { kind: 'started' }
+    })
+
+    // Empty waiting list shows calm empty message
+    expect(await screen.findByText(PATCH_DAY_COPY.putBackNothing)).toBeInTheDocument()
+
+    // Open page refused shows calm warning
+    await user.click(await screen.findByRole('button', { name: "Creator's page" }))
+    expect(await screen.findByText(PATCH_DAY_COPY.openPageRefused)).toBeInTheDocument()
+
+    // Clear and play runs fix:apply clear-caches then patchguard:play
+    const playCard = screen.getByTestId('patch-day-step-played')
+    await user.click(within(playCard).getByRole('button', { name: "I'm ready, let's play" }))
+    const prompt = await screen.findByTestId('patch-day-play-cache-prompt')
+    await user.click(within(prompt).getByRole('button', { name: PATCH_DAY_COPY.clearAndPlayButton }))
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'fix:apply')).toEqual([
+        { channel: 'fix:apply', req: { via: 'finding', findingId: 'stale-thumbnail-cache', fix: 'clear-caches' } }
+      ])
+      expect(api.calls.filter((c) => c.channel === 'patchguard:play')).toEqual([
+        { channel: 'patchguard:play', req: { ignoreUpdate: true } }
+      ])
+    })
+
+    cleanup()
+
+    // Blocked Play + idle Copy my saves now + Step 3 game-running refusal + no-scan Step 2 check-up card
+    const api2 = renderChecklist(null, {
+      'patchday:state': pdState({
+        episode: null,
+        steps: makeSteps({
+          'saves-copied': { state: 'not-yet' },
+          'caches-cleared': { state: 'not-yet' },
+          played: { state: 'blocked', blockedBy: 'saves-copied' }
+        })
+      }),
+      'savecopies:make': { kind: 'refused', why: 'game-running' }
+    })
+
+    const playCard2 = await screen.findByTestId('patch-day-step-played')
+    expect(within(playCard2).getByRole('button', { name: "I'm ready, let's play" })).toBeDisabled()
+    expect(within(playCard2).getByText(PATCH_DAY_COPY.playBlockedBySavesLine)).toBeInTheDocument()
+    expect(screen.getByText(PATCH_DAY_COPY.checkUpFirstTitle)).toBeInTheDocument()
+    expect(api2.calls.filter((c) => c.channel === 'patchday:set-aside-preview')).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.copyNowButton }))
+    expect(await screen.findByText('Close The Sims 4 first')).toBeInTheDocument()
+  })
+})
