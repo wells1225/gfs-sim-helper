@@ -15,12 +15,12 @@ function Route() {
   return <output data-testid="route">{route.screen}</output>
 }
 
-function renderBanner(answers: FakeApiAnswers = {}) {
+function renderBanner(answers: FakeApiAnswers = {}, hubsReady?: boolean) {
   const api = fakeApi(answers)
   render(
     <ApiProvider value={api}>
       <NavProvider initial={{ screen: 'what-happened' }}>
-        <PatchGuardBanner />
+        <PatchGuardBanner hubsReady={hubsReady} />
         <Route />
       </NavProvider>
     </ApiProvider>
@@ -76,6 +76,24 @@ describe('PatchGuardBanner', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Get ready' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('patch-day')
+  })
+
+  it('labels the button "Open Patch Day" once hubs are enabled and navigates to patch-day', async () => {
+    const user = userEvent.setup()
+    renderBanner(
+      {
+        'patchguard:watch': {
+          current: '1.130.12.1020',
+          lastSeen: '1.129.39.1030',
+          changed: true,
+          seenAt: '2026-11-20T10:00:00.000Z'
+        }
+      },
+      true
+    )
+
+    await user.click(await screen.findByRole('button', { name: 'Open Patch Day' }))
     expect(screen.getByTestId('route')).toHaveTextContent('patch-day')
   })
 })
