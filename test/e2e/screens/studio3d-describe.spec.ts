@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Studio3dAddonStatus, Studio3dCreatePreview } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'studio3d-describe'
 
@@ -42,7 +42,7 @@ function preview(overrides: Partial<Studio3dCreatePreview> = {}): Studio3dCreate
 
 async function openDescribe(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+  await openScreen(running.page, 'Make furniture')
   await expect(running.page.getByRole('heading', { name: 'Describe it', exact: true })).toBeVisible()
   await running.page.getByLabel('2. Describe it').fill(WORDS)
   await running.page.getByRole('button', { name: 'See what will be sent' }).click()

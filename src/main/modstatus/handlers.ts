@@ -21,7 +21,9 @@ export function modStatusHandlers(ctx: AppContext): Handlers<ModStatusChannel> {
           source: 'local-only',
           onlineStatus: 'idle',
           entries: [],
-          unknownCount: 0
+          unknownCount: 0,
+          updateNote: null,
+          catalogCheckedFor: null
         }
       }
       // Strictly local: an old includeOnline flag is accepted and ignored.

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useReducer, type ReactNode } from 'react'
 
 export type Route =
   | { screen: 'start' }
@@ -29,7 +29,27 @@ export type Route =
 
 export interface NavContextValue {
   route: Route
-  go(route: Route): void
+  /** Push by default; with replace, swap the top entry. Existing go(route) calls behave as before. */
+  go(route: Route, opts?: { replace?: boolean }): void
+  /** Pop. With one entry left, replace it with fallback when given; otherwise do nothing. */
+  back(fallback?: Route): void
+  canGoBack: boolean
+}
+
+/** The most entries the back stack keeps; the oldest drop first (v0.11.0 contract). */
+export const NAV_STACK_MAX = 20
+
+type NavAction = { kind: 'go'; route: Route; replace: boolean } | { kind: 'back'; fallback: Route | undefined }
+
+export function navReducer(stack: readonly Route[], action: NavAction): readonly Route[] {
+  if (action.kind === 'go') {
+    const base = action.replace ? stack.slice(0, -1) : stack
+    const next = [...base, action.route]
+    return next.length > NAV_STACK_MAX ? next.slice(next.length - NAV_STACK_MAX) : next
+  }
+  if (stack.length >= 2) return stack.slice(0, -1)
+  if (action.fallback !== undefined) return [action.fallback]
+  return stack
 }
 
 const NavContext = createContext<NavContextValue | null>(null)
@@ -41,11 +61,16 @@ export function NavProvider({
   initial?: Route
   children: ReactNode
 }) {
-  const [route, setRoute] = useState<Route>(initial)
-  const go = useCallback((next: Route) => {
-    setRoute(next)
+  const [stack, dispatch] = useReducer(navReducer, [initial])
+  const go = useCallback((next: Route, opts?: { replace?: boolean }) => {
+    dispatch({ kind: 'go', route: next, replace: opts?.replace === true })
   }, [])
-  const value = useMemo(() => ({ route, go }), [route, go])
+  const back = useCallback((fallback?: Route) => {
+    dispatch({ kind: 'back', fallback })
+  }, [])
+  const route = stack[stack.length - 1] ?? initial
+  const canGoBack = stack.length >= 2
+  const value = useMemo(() => ({ route, go, back, canGoBack }), [route, go, back, canGoBack])
   return <NavContext.Provider value={value}>{children}</NavContext.Provider>
 }
 

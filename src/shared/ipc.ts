@@ -16,6 +16,15 @@ import type {
 } from './corebundle.ts'
 import type { CcItemSort, TownieAnswer, TownieOutcome, TowniePreview, TownieState } from './ccv2.ts'
 import type {
+  PatchDayAck,
+  PatchDayAnswer,
+  PatchDayOpenPage,
+  PatchDayOpenResult,
+  PatchDaySetAsideOutcome,
+  PatchDaySetAsidePreview,
+  PatchDayState
+} from './patchday.ts'
+import type {
   AssistAnswer,
   AssistPreview,
   AssistStatus,
@@ -227,6 +236,15 @@ export interface IpcInvoke {
   'towniefix:preview': { req: { snapshotId: string; packageIds?: string[] }; res: TownieAnswer<TowniePreview> }
   'towniefix:apply': { req: { snapshotId: string; previewId: string }; res: TownieOutcome }
   'towniefix:cancel': { req: void; res: { status: 'not-ready' | 'cancelled' | 'nothing-running' } }
+  // ── v0.11.0 Patch Day (docs/plan/v0.11.0-patch-day.md). Every channel answers not-ready while PATCH_DAY_READY is false.
+  // No channel takes a path, folder or URL. Steps 1, 3, 4, 5 use existing channels (savecopies:make, fix:apply
+  // clear-caches, patchguard:play, the Waiting-on list and autofix:undo-run); Undo of step 2 is autofix:undo-run.
+  // The whole-update note rides on PatchDayState.note (no separate channel).
+  'patchday:state': { req: void; res: PatchDayState } // reads only
+  'patchday:ack': { req: { ack: PatchDayAck }; res: PatchDayAnswer<PatchDayState> } // app-data state, reason 'state'
+  'patchday:set-aside-preview': { req: { scanId: string }; res: PatchDayAnswer<PatchDaySetAsidePreview> } // holds a plan in memory; no write
+  'patchday:set-aside': { req: { scanId: string; planId: string; stepIds: string[] }; res: PatchDaySetAsideOutcome }
+  'patchday:open-page': { req: PatchDayOpenPage; res: PatchDayOpenResult }
 }
 
 export interface IpcEvents {
@@ -348,7 +366,12 @@ export const INVOKE_CHANNELS = [
   'towniefix:state',
   'towniefix:preview',
   'towniefix:apply',
-  'towniefix:cancel'
+  'towniefix:cancel',
+  'patchday:state',
+  'patchday:ack',
+  'patchday:set-aside-preview',
+  'patchday:set-aside',
+  'patchday:open-page'
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 export type Handlers<K extends keyof IpcInvoke> = {

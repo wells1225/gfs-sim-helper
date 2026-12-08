@@ -7,6 +7,7 @@ import { fiftyHandlers } from './fiftyfifty/handlers.ts'
 import { fixHandlers } from './fixes/handlers.ts'
 import { makerHandlers } from './maker/handlers.ts'
 import { modStatusHandlers } from './modstatus/handlers.ts'
+import { patchDayHandlers } from './patchday/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { playSetsHandlers } from './playsets/handlers.ts'
 import type { AppContext } from './ports.ts'
@@ -46,7 +47,8 @@ export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
     ccInspectorHandlers(ctx),
     saveSafetyHandlers(ctx),
     playSetsHandlers(ctx),
-    townieFixerHandlers(ctx)
+    townieFixerHandlers(ctx),
+    patchDayHandlers(ctx)
   ]
   const merged: Record<string, (req: unknown) => Promise<unknown>> = {}
 
@@ -199,7 +201,12 @@ export const CHANGING_CHANNELS = {
   'towniefix:state': false,
   'towniefix:preview': false,
   'towniefix:apply': true,
-  'towniefix:cancel': false
+  'towniefix:cancel': false,
+  'patchday:state': false, // reads only; it never opens an episode
+  'patchday:ack': true,
+  'patchday:set-aside-preview': false,
+  'patchday:set-aside': true,
+  'patchday:open-page': false // opens a browser page; no file write (as modstatus:open-link)
 } as const satisfies Record<keyof IpcInvoke, boolean>
 
 const ERRNO_PREFIX = /^([A-Z][A-Z0-9_]{1,30}):(?:\s|$)/

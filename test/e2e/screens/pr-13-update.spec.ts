@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { UpdateState } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc } from '../support/app.ts'
+import { launchApp, openAbout, shoot, stubIpc } from '../support/app.ts'
 
 const SLUG = 'pr-13-update'
 
@@ -17,8 +17,8 @@ test('captures light and dark screenshots of each update state', async () => {
   const running = await launchApp()
   try {
     const { app, page } = running
-    const openAbout = async () => {
-      await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'About' }).click()
+    const goToAbout = async () => {
+      await openAbout(page)
       await page.mouse.move(480, 600) // no hover left on the nav in the shot
     }
 
@@ -30,13 +30,13 @@ test('captures light and dark screenshots of each update state', async () => {
     ]
     for (const [name, state, text] of banners) {
       await stubIpc(app, { 'settings:get': WELCOME, 'update:check': state, 'update:get': state })
-      await openAbout()
+      await goToAbout()
       await expect(page.getByText(text)).toBeVisible()
       await shoot(page, SLUG, name)
     }
 
     await stubIpc(app, { 'settings:get': WELCOME, 'update:check': IDLE, 'update:get': IDLE })
-    await openAbout()
+    await goToAbout()
     await expect(page.getByText('Version 0.2.0')).toBeVisible()
     await page.getByRole('button', { name: 'Check for updates' }).click()
     await expect(page.getByText('You have the newest version.')).toBeVisible()

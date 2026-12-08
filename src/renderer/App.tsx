@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
-import { CC_INSPECTOR_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
+import { CC_INSPECTOR_READY, HUBS_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
@@ -38,6 +38,7 @@ import { Start } from './screens/Start.tsx'
 import { Welcome } from './screens/Welcome.tsx'
 import { WhatHappened } from './screens/WhatHappened.tsx'
 import { SessionProvider } from './session.tsx'
+import { HubShell } from './shell/index.tsx'
 import { SHARE_READY } from './share/feature.ts'
 import { OldSavesScreen } from './share/OldSavesScreen.tsx'
 import { SetupScreen } from './share/SetupScreen.tsx'
@@ -215,6 +216,56 @@ function Shell() {
   ]
 
   const progressCopy = recoveryProgressCopy(recoveryProgress)
+
+  // v0.11.0: the six-hub shell, once HUBS_READY (docs/plan/v0.11.0-patch-day.md). The flat nav below stays exactly as
+  // it was while the flag is false; the Release PR deletes it.
+  if (HUBS_READY) {
+    return (
+      <HubShell
+        recoveryPending={recoveryPending}
+        recoveryWait={
+          recoveryPending ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className={showRecoveryWait ? 'flex flex-1 items-center justify-center py-12' : 'flex-1'}
+            >
+              {showRecoveryWait && (
+                <Card className="w-full max-w-lg">
+                  <CardHeader>
+                    <CardTitle>Checking your last session...</CardTitle>
+                    <CardDescription>
+                      Making sure your last change finished cleanly. Your saves and households are never touched.
+                    </CardDescription>
+                  </CardHeader>
+                  {progressCopy && (
+                    <CardContent className="text-sm text-muted-foreground">
+                      <p className="font-medium text-foreground">{progressCopy.label}</p>
+                      {progressCopy.detail && <p>{progressCopy.detail}</p>}
+                    </CardContent>
+                  )}
+                </Card>
+              )}
+            </div>
+          ) : null
+        }
+        banners={{
+          // Nothing is mounted while recovery is pending, as in the flat nav.
+          recovery: recoveryPending ? null : <RecoveryNotice recovery={recovery} />,
+          'playsets-interrupted': recoveryPending ? null : <PlaySetsBanner />, // renders both play-set alerts until split
+          'playsets-mods-off': null,
+          fifty: recoveryPending ? null : <ResumeBanner />,
+          'play-notice': recoveryPending ? null : <PatchGuardBanner />, // renders the game-update alert too until split
+          'game-update': null,
+          'app-update': recoveryPending || api === null ? null : <UpdateBanner />,
+          share: recoveryPending ? null : <ShareBanner />
+        }}
+        screen={recoveryPending ? null : renderScreen(route, api !== null)}
+        playButton={recoveryPending ? null : <PlayButton />}
+        footer="Your existing saves and households are never overwritten · A backup is made before any change"
+      />
+    )
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">

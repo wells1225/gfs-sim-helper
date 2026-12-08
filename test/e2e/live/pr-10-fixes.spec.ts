@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test, type Page } from '@playwright/test'
-import { launchApp } from '../support/app.ts'
+import { launchApp, openScreen } from '../support/app.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -76,10 +76,10 @@ async function runCheckUp(page: Page): Promise<void> {
 }
 
 async function undoAllInHistory(page: Page, expectedCount: number): Promise<void> {
-  await page.getByRole('button', { name: 'History' }).click()
+  await openScreen(page, 'History')
   await expect(page.getByRole('heading', { name: 'History', exact: true })).toBeVisible()
 
-  const mainUndoButtons = page.locator('main').getByRole('button', { name: 'Undo' })
+  const mainUndoButtons = page.locator('main').getByRole('button', { name: 'Undo', exact: true })
   await expect(mainUndoButtons).toHaveCount(expectedCount, { timeout: 15_000 })
 
   for (let remaining = expectedCount; remaining > 0; remaining -= 1) {
@@ -217,8 +217,8 @@ test.describe('live fixes with undo on Windows', () => {
 
       await runCheckUp(running.page)
 
-      const setAsideButtons = running.page.locator('main').getByRole('button', { name: 'Set aside' })
-      const doneUndoButtons = running.page.locator('main').getByRole('button', { name: 'Undo' })
+      const setAsideButtons = running.page.locator('main').getByRole('button', { name: 'Set aside', exact: true })
+      const doneUndoButtons = running.page.locator('main').getByRole('button', { name: 'Undo', exact: true })
       await expect(setAsideButtons).toHaveCount(3)
 
       for (let completed = 1; completed <= 3; completed += 1) {
@@ -265,7 +265,7 @@ test.describe('live fixes with undo on Windows', () => {
 
       await runCheckUp(running.page)
 
-      await running.page.locator('main').getByRole('button', { name: 'Set aside' }).click()
+      await running.page.locator('main').getByRole('button', { name: 'Set aside', exact: true }).click()
       await expect(
         running.page.locator('main').getByText('Set aside 2 files from Mods', { exact: true })
       ).toBeVisible({ timeout: 30_000 })

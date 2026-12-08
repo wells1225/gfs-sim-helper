@@ -62,6 +62,7 @@ import type { Host } from './locate/host.ts'
 import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, MakerVisionMessage, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
 import { makerHandlers } from './maker/handlers.ts'
 import { modStatusHandlers } from './modstatus/handlers.ts'
+import { patchDayHandlers } from './patchday/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
 import { playSetsHandlers } from './playsets/handlers.ts'
 import { requestsHandlers } from './requests/handlers.ts'
@@ -165,7 +166,8 @@ describe('contract', () => {
       ccInspectorHandlers(ctx),
       saveSafetyHandlers(ctx),
       playSetsHandlers(ctx),
-      townieFixerHandlers(ctx)
+      townieFixerHandlers(ctx),
+      patchDayHandlers(ctx)
     ]
     const seen = new Map<string, number>()
     for (const group of groups) {
@@ -603,7 +605,9 @@ describe('auto-update contract (PR 13)', () => {
         'playsets:restore-all',
         'playsets:mods-off',
         'playsets:mods-on',
-        'towniefix:apply'
+        'towniefix:apply',
+        'patchday:ack',
+        'patchday:set-aside'
       ])
     })
 

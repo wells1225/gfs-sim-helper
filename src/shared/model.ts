@@ -7,6 +7,8 @@ import type {
 } from './corebundle.ts'
 export { CULPRIT_READY, PLAY_SETS_READY, SAVE_SAFETY_READY, SCRIPT_SAFETY_READY } from './corebundle.ts'
 export { CC_PERF_READY, TOWNIE_FIXER_READY } from './ccv2.ts'
+export { HUBS_READY, PATCH_DAY_READY } from './patchday.ts'
+import type { ModStatusPatchFacts, PatchDayUpdateNote } from './patchday.ts'
 
 // ── PR 3, unchanged
 export type PackCode = `${'EP' | 'GP' | 'SP' | 'FP'}${string}`
@@ -811,7 +813,15 @@ export interface MakerFixPreview {
 }
 
 // ── v0.5.0 One-Click Auto-Fixer & Post-Patch Mod Status (docs/plan/v0.5.0-auto-fix.md)
-export type AutoFixIssue = 'crashing' | 'broken-ui' | 'mods-not-showing' | 'world-select-loop' | 'other'
+export type AutoFixIssue =
+  | 'crashing'
+  | 'broken-ui'
+  | 'mods-not-showing'
+  | 'world-select-loop'
+  | 'other'
+  // v0.11.0 Patch Day step 2. Deterministic only: never in autofix/handlers.ts VALID_ISSUES, so never reachable by
+  // autofix:preview or AI.
+  | 'after-update'
 
 export interface AutoFixStepPreview {
   id: string
@@ -865,7 +875,8 @@ export type AutoFixUndoOutcome =
   | { status: 'refused'; refusal: FixRefusal }
   | { status: 'stopped-part-way'; entries: JournalEntry[]; detail: string }
 
-export type ModPatchStatus = 'broken' | 'update-needed' | 'updated' | 'cleared' | 'unknown'
+// 'not-checked' (v0.11.0): her game is newer than the catalog entry's checkedFor, so the old verdict is not shown.
+export type ModPatchStatus = 'broken' | 'update-needed' | 'updated' | 'cleared' | 'unknown' | 'not-checked'
 
 export interface ModStatusEntry {
   groupId: string
@@ -873,9 +884,10 @@ export interface ModStatusEntry {
   knownModId: string | null
   category: 'ui' | 'script' | 'core-library' | 'other'
   status: ModPatchStatus
-  source: 'local-rules' | 'scarlets-realm'
+  source: 'local-rules' | 'catalog' | 'scarlets-realm'
   note: string
   checkUrl: string | null
+  patch: ModStatusPatchFacts | null // v0.11.0; null: v1 local rules only (no catalog entry)
 }
 
 export interface ModStatusReport {
@@ -885,6 +897,8 @@ export interface ModStatusReport {
   onlineStatus: 'idle' | 'ok' | 'offline' | 'unavailable'
   entries: ModStatusEntry[]
   unknownCount: number
+  updateNote: PatchDayUpdateNote | null // v0.11.0: the catalog's whole-update note for her game version
+  catalogCheckedFor: string | null // v0.11.0: newest game version the shipped catalog was checked against
 }
 
 // 3D Creator PC Checker (Phase 1)

@@ -274,3 +274,32 @@ Fable's lines, which no other PR edits (fixes inside them go to Fable):
 Stubs the Contract PR creates: `src/main/ccinspector/perf/index.ts`; `src/main/towniefixer/{handlers,service}.ts`,
 `engine/index.ts`, `casp-flags.ts`; `src/renderer/ccinspector/perf/index.tsx`; `src/renderer/towniefixer/index.tsx`;
 `src/shared/copy/{ccperf,towniefixer}.ts`.
+
+## v0.11.0 Patch Day and the hub shell (Contract, PR-1 to PR-4, Live checks, Release)
+
+Plan: [`v0.11.0-patch-day.md`](v0.11.0-patch-day.md). After the Contract PR merges, shared files stay frozen until the
+Release PR (or an approved contract amendment), and each feature PR owns only its row.
+
+| PR | Branch | Builds | Reviews | Owns |
+|---|---|---|---|---|
+| Contract | `feat/v0110-contract` | Opus / Neon (Fable: `autofix/index.ts:711` `canOfferAi` deny line + C3b only) | Opus + Neon + Astra | `src/shared/patchday.ts`; edits to `src/shared/{model,ipc}.ts`; `src/main/{ipc,contract.test}.ts`; `src/main/patchday.contract.test.ts`; `src/main/autofix/{index,handlers}.ts` (`VALID_ISSUES` untouched); `src/main/maker/{install,install.test}.ts`; `src/main/modstatus/{index,handlers}.ts`; `src/renderer/{App,nav,nav.test}.tsx`; `src/renderer/shell/{hubs,hubs.test}.ts`; `src/renderer/modstatus/ModStatusCard.{tsx,test.tsx}`; `src/renderer/testing/fake-api.{ts,test.ts}`; all stubs below; `scripts/fixtures/{spec-types,make-fixture,make-fixture.test}.ts` + `specs/v011-patch-day.json`; `test/e2e/support/app.ts` and the nav-helper migration across the existing Playwright specs; `docs/plan/v0.11.0-patch-day.md`, this section, and `docs/research/v100-*.md` |
+| PR-1 Hub shell | `feat/v0110-shell` | Neon | Opus | `src/renderer/shell/**` except `hubs.ts` and `hubs.test.ts` (frozen); banner split components (`src/renderer/patchguard/PatchGuardBanner.tsx`, `src/renderer/playsets/PlaySetsBanner.tsx`, and their tests); `test/e2e/screens/v011-shell.spec.ts` |
+| PR-2 Patch Day main | `feat/v0110-patchday-main` | Opus | Neon | `src/main/patchday/**` |
+| PR-3 Patch Day UI | `feat/v0110-patchday-ui` | Neon | Opus | `src/renderer/patchday/**` (including splitting `PatchDayScreen.tsx` into `parts/`), `src/shared/copy/patchday.ts`, `test/e2e/screens/v011-patchday.spec.ts` |
+| PR-4 Mod status catalog v2 | `feat/v0110-catalog` | Opus | Neon | `src/main/modstatus/**` (splitting `catalog-data.ts` out of `catalog.ts`, `ALLOWED_STATUS_HOSTS` data additions only — `isAllowedStatusUrl` stays untouched and C13-pinned), `src/renderer/modstatus/**` |
+| Live checks | `fix/v0110-measured`, opened only after PR-1 to PR-4 have merged | Opus / Neon | Opus / Neon | `docs/research/v0110-live.md`, `test/e2e/live/v011-*.spec.ts` |
+| Release | `chore/release-0.11.0` | Opus / Neon | Opus / Neon | `HUBS_READY` and `PATCH_DAY_READY` flip, `App.tsx` old flat nav deletion, `test/e2e/contract.spec.ts` new-shell assertions, version, changelog, `AGENTS.md` lines if needed |
+
+Fable's lines, which no other PR edits (fixes inside them go to Fable):
+
+- `src/main/autofix/index.ts` line 711: the single `&& issue !== 'after-update'` guard in `const canOfferAi = ...` (plus test C3b).
+
+`src/main/safety/{gate,journal,actions,prune}.ts`, `src/main/fixes/handlers.ts`, `src/main/share/links.ts`,
+`src/main/autofix/ai-guard.ts`, `src/main/autofix/handlers.ts` `VALID_ISSUES`, `src/main/playsets/guard.ts`, and
+`src/main/patchguard/waiting.ts` are not edited in v0.11.0.
+
+Stubs the Contract PR creates: `src/main/patchday/{handlers,service}.ts`; `src/renderer/shell/index.tsx`;
+`src/renderer/patchday/checklist/index.tsx`; `src/shared/copy/patchday.ts`.
+
+Monthly data-only catalog releases (`v0.11.N` until `v0.12.0` publishes) edit only `src/main/modstatus/catalog-data.ts`
+(plus version/changelog) and tag from `main` (no `release/0.11.x` branch), with gate G9 enforced on every release.

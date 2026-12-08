@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { FIXES_READY } from '../../src/renderer/fixes/feature.ts'
 import type { SimsHelperApi } from '../../src/shared/ipc.ts'
-import { inOrder, launchApp, setColorScheme, stubIpc } from './support/app.ts'
+import { inOrder, launchApp, navEntry, setColorScheme, stubIpc } from './support/app.ts'
 
 // PR 14 changes this line again when Share saves lands (briefs/pr-14.md, contract request 9).
 const FOOTER = 'Your existing saves and households are never overwritten · A backup is made before any change'
@@ -15,7 +15,7 @@ test('launches a first run against the clean fixture with the shell and an empty
     await expect(running.page.getByRole('button', { name: 'Check-up' })).toBeVisible()
     await expect(running.page.getByRole('button', { name: 'About' })).toBeVisible()
     await expect(running.page.getByRole('button', { name: 'Your mods' })).toHaveCount(FIXES_READY ? 1 : 0)
-    await expect(running.page.getByRole('button', { name: 'History' })).toHaveCount(FIXES_READY ? 1 : 0)
+    await expect(await navEntry(running.page, 'History')).toHaveCount(FIXES_READY ? 1 : 0)
     expect(running.consoleErrors).toEqual([])
   } finally {
     await running.close()
