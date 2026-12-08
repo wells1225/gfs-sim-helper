@@ -111,9 +111,9 @@ describe('heldGroups & countHeldByPlaySets', () => {
 
     const held = heldGroups(journal, FOLDER)
     expect(held).toEqual([
-      { groupId: 'cf:100', label: 'MCCC', playSetEntryIds: ['ps-2', 'ps-1'], heldByHer: false },
-      { groupId: 'dir:broken', label: 'Broken Hair', playSetEntryIds: [], heldByHer: true },
-      { groupId: 'dir:auto', label: 'Auto Disabled', playSetEntryIds: [], heldByHer: true }
+      { groupId: 'cf:100', label: 'MCCC', playSetEntryIds: ['ps-2', 'ps-1'], playSetFiles: [], heldByHer: false },
+      { groupId: 'dir:broken', label: 'Broken Hair', playSetEntryIds: [], playSetFiles: [], heldByHer: true },
+      { groupId: 'dir:auto', label: 'Auto Disabled', playSetEntryIds: [], playSetFiles: [], heldByHer: true }
     ])
     expect(countHeldByPlaySets(held)).toBe(1)
   })
@@ -275,6 +275,149 @@ describe('planPlaySet', () => {
     expect(workOff.putBack).toEqual([])
     expect(workOff.setAside).toEqual([])
     expect(isEmptyWork(workOff)).toBe(true)
+  })
+
+  it('does not call a held mod reinstalled when only a different file returned to its folder (Fable #4 §6.2 P10)', () => {
+    // Sequence: folder mod `foo` had F1..F3 and B. Clean-up set B aside (set-aside-files, groupId: null).
+    // Play Set switched `foo` off, moving F1..F3 to holding. Clean-up Undo returned B to Mods/foo/B.package.
+    const fooWithOnlyB: ModGroup = {
+      id: 'dir:foo',
+      label: 'foo',
+      source: 'folder',
+      files: ['foo/B.package'],
+      bytes: 512,
+      hasScript: false,
+      curseForge: null
+    }
+
+    const held = heldGroups(
+      [
+        // Clean-up entry (set-aside-files, groupId: null) is ignored by heldGroups
+        sampleJournalEntry({
+          id: 'cleanup-1',
+          action: 'set-aside-files',
+          status: 'undone',
+          folderPath: FOLDER,
+          groupId: null,
+          groupLabel: null,
+          origin: { by: 'fix' }
+        }),
+        sampleJournalEntry({
+          id: 'ps-foo',
+          action: 'disable-group',
+          status: 'done',
+          folderPath: FOLDER,
+          groupId: 'dir:foo',
+          groupLabel: 'foo',
+          origin: { by: 'play-set', setId: 'set-off', switchId: 'sw-1' },
+          steps: [
+            {
+              kind: 'move',
+              from: `${FOLDER}/Mods/foo/F1.package`,
+              to: '/holding/ps-foo/Mods/foo/F1.package',
+              bytes: 100,
+              sha256: 'a'.repeat(64),
+              state: 'applied'
+            },
+            {
+              kind: 'move',
+              from: `${FOLDER}/Mods/foo/F2.package`,
+              to: '/holding/ps-foo/Mods/foo/F2.package',
+              bytes: 100,
+              sha256: 'b'.repeat(64),
+              state: 'applied'
+            },
+            {
+              kind: 'move',
+              from: `${FOLDER}/Mods/foo/F3.package`,
+              to: '/holding/ps-foo/Mods/foo/F3.package',
+              bytes: 100,
+              sha256: 'c'.repeat(64),
+              state: 'applied'
+            }
+          ]
+        })
+      ],
+      FOLDER
+    )
+
+    // Switching back to a set with `foo` ON puts F1..F3 back rather than calling `foo` reinstalled
+    const workOn = planPlaySet([fooWithOnlyB], held, makeSet({ on: [{ groupId: 'dir:foo', label: 'foo' }] }))
+    expect(workOn.plan.reinstalled).toEqual([])
+    expect(workOn.plan.toPutBack).toEqual([{ groupId: 'dir:foo', label: 'foo' }])
+    expect(workOn.putBack).toEqual([{ member: { groupId: 'dir:foo', label: 'foo' }, entryIds: ['ps-foo'] }])
+    expect(workOn.plan.toSetAside).toEqual([])
+    expect(workOn.plan.newSince).toEqual([])
+
+    // Restore all also puts F1..F3 back
+    const restored = planRestoreAll([fooWithOnlyB], held)
+    expect(restored.plan.reinstalled).toEqual([])
+    expect(restored.plan.toPutBack).toEqual([{ groupId: 'dir:foo', label: 'foo' }])
+    expect(restored.putBack).toEqual([{ member: { groupId: 'dir:foo', label: 'foo' }, entryIds: ['ps-foo'] }])
+
+    // Switching to a set where `foo` is OFF keeps F1..F3 held and sets aside B under a second play-set entry
+    const workOff = planPlaySet([fooWithOnlyB], held, makeSet({ off: [{ groupId: 'dir:foo', label: 'foo' }] }))
+    expect(workOff.plan.reinstalled).toEqual([])
+    expect(workOff.plan.toPutBack).toEqual([])
+    expect(workOff.plan.toSetAside).toEqual([{ groupId: 'dir:foo', label: 'foo' }])
+    expect(workOff.setAside).toEqual([fooWithOnlyB])
+  })
+
+  it('still marks a held mod reinstalled when any held file path is back in Mods (case- and slash-insensitive)', () => {
+    const fooReinstalled: ModGroup = {
+      id: 'dir:foo',
+      label: 'Foo Reinstalled',
+      source: 'folder',
+      files: ['Foo/f2.PACKAGE', 'Foo/extra.package'],
+      bytes: 1024,
+      hasScript: false,
+      curseForge: null
+    }
+    const winFolder = 'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4'
+    const held = heldGroups(
+      [
+        sampleJournalEntry({
+          id: 'ps-foo',
+          action: 'disable-group',
+          status: 'done',
+          folderPath: winFolder,
+          groupId: 'dir:foo',
+          groupLabel: 'foo',
+          origin: { by: 'play-set', setId: 'set-off', switchId: 'sw-1' },
+          steps: [
+            {
+              kind: 'move',
+              from: `${winFolder}\\Mods\\foo\\F1.package`,
+              to: 'C:\\holding\\ps-foo\\Mods\\foo\\F1.package',
+              bytes: 100,
+              sha256: 'a'.repeat(64),
+              state: 'applied'
+            },
+            {
+              kind: 'move',
+              from: `${winFolder}\\Mods\\foo\\F2.package`,
+              to: 'C:\\holding\\ps-foo\\Mods\\foo\\F2.package',
+              bytes: 100,
+              sha256: 'b'.repeat(64),
+              state: 'applied'
+            }
+          ]
+        })
+      ],
+      winFolder
+    )
+
+    const workOn = planPlaySet([fooReinstalled], held, makeSet({ on: [{ groupId: 'dir:foo', label: 'foo' }] }))
+    expect(workOn.plan.reinstalled).toEqual([{ groupId: 'dir:foo', label: 'Foo Reinstalled' }])
+    expect(workOn.plan.toPutBack).toEqual([])
+    expect(workOn.putBack).toEqual([])
+    expect(workOn.setAside).toEqual([])
+
+    // Even when target set wants it OFF, a reinstalled mod is left in reinstalled (never overwritten or moved)
+    const workOff = planPlaySet([fooReinstalled], held, makeSet({ off: [{ groupId: 'dir:foo', label: 'foo' }] }))
+    expect(workOff.plan.reinstalled).toEqual([{ groupId: 'dir:foo', label: 'Foo Reinstalled' }])
+    expect(workOff.plan.toSetAside).toEqual([])
+    expect(workOff.setAside).toEqual([])
   })
 })
 

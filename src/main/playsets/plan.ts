@@ -1,5 +1,5 @@
 import type { PlaySet, PlaySetMember, PlaySetPlan } from '../../shared/corebundle.ts'
-import type { JournalEntry, ModGroup } from '../../shared/model.ts'
+import type { JournalEntry, ModGroup, RelPath } from '../../shared/model.ts'
 import { sameFolder } from '../autofix/index.ts'
 
 /** One group that is set aside now, from the journal: every done disable-group entry for it, newest first. */
@@ -8,6 +8,8 @@ export interface HeldGroup {
   label: string
   /** Entries a play set made. Put back by these ids, never by group id. */
   playSetEntryIds: string[]
+  /** Applied move sources under Mods/ held by those play-set entries (deduped, case-insensitive). */
+  playSetFiles: RelPath[]
   /** True when any other origin (fix, auto-fix, 50/50, ...) holds it too: then a play set never moves it. */
   heldByHer: boolean
 }
@@ -19,22 +21,63 @@ export interface PlaySetWork {
   putBack: { member: PlaySetMember; entryIds: string[] }[]
 }
 
+function normalizeSlashes(p: string): string {
+  return p.replaceAll('\\', '/').replace(/\/+$/, '')
+}
+
+function relPathKey(relPath: string): string {
+  return relPath.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase()
+}
+
+function relPathUnderMods(folderPath: string, filePath: string): RelPath | null {
+  const modsPrefix = `${normalizeSlashes(folderPath).toLowerCase()}/mods/`
+  const normalized = filePath.replaceAll('\\', '/')
+  if (!normalized.toLowerCase().startsWith(modsPrefix)) return null
+  const rel = normalized.slice(modsPrefix.length).replace(/^\/+/, '')
+  return rel.length > 0 ? rel : null
+}
+
 /**
  * Every group set aside in this folder now, read from the journal (the truth; the state file is only a hint).
  * `journal` is newest first, as listJournal gives it.
  */
 export function heldGroups(journal: readonly JournalEntry[], folderPath: string): HeldGroup[] {
   const byId = new Map<string, HeldGroup>()
+  const seenFiles = new Map<string, Set<string>>()
   for (const entry of journal) {
     if (entry.action !== 'disable-group' || entry.status !== 'done' || entry.groupId === null) continue
     if (!sameFolder(entry.folderPath, folderPath)) continue
     let held = byId.get(entry.groupId)
     if (!held) {
-      held = { groupId: entry.groupId, label: entry.groupLabel ?? 'A mod', playSetEntryIds: [], heldByHer: false }
+      held = {
+        groupId: entry.groupId,
+        label: entry.groupLabel ?? 'A mod',
+        playSetEntryIds: [],
+        playSetFiles: [],
+        heldByHer: false
+      }
       byId.set(entry.groupId, held)
     }
-    if (entry.origin.by === 'play-set') held.playSetEntryIds.push(entry.id)
-    else held.heldByHer = true
+    if (entry.origin.by === 'play-set') {
+      held.playSetEntryIds.push(entry.id)
+      let keys = seenFiles.get(entry.groupId)
+      if (!keys) {
+        keys = new Set<string>()
+        seenFiles.set(entry.groupId, keys)
+      }
+      for (const step of entry.steps) {
+        if (step.kind !== 'move' || step.state !== 'applied') continue
+        const rel = relPathUnderMods(folderPath, step.from)
+        if (rel === null) continue
+        const key = relPathKey(rel)
+        if (!keys.has(key)) {
+          keys.add(key)
+          held.playSetFiles.push(rel)
+        }
+      }
+    } else {
+      held.heldByHer = true
+    }
   }
   return [...byId.values()]
 }
@@ -50,18 +93,23 @@ function member(groupId: string, label: string): PlaySetMember {
 
 /**
  * The pure plan for switching to `set` (plan §5.4.3), from the scan's groups in Mods and what the journal holds.
- * - toSetAside: in Mods now, off in the set (and held by nobody).
- * - toPutBack: held only by a play set, not off in the set, and not back in Mods.
+ * - toSetAside: in Mods now, off in the set (and not held by her or reinstalled).
+ * - toPutBack: held only by a play set, not off in the set, and none of its held files are back in Mods.
  * - leftAlone: held by any origin other than a play set. Never moved, either way.
  * - missing: in the set, neither in Mods nor held.
  * - newSince: in Mods, in neither list of the set. They stay on.
- * - reinstalled: in Mods and held by a play set. The Mods copy wins; the held copy stays in holding.
+ * - reinstalled: held by a play set and at least one held file is back in Mods at its old path. The Mods copy wins;
+ *   the held copy stays in holding.
  */
 export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly HeldGroup[], set: PlaySet): PlaySetWork {
   const inMods = new Map(groupsInMods.map((g) => [g.id, g]))
   const heldById = new Map(held.map((h) => [h.groupId, h]))
   const offIds = new Set(set.off.map((m) => m.groupId))
   const inSet = new Set([...set.on.map((m) => m.groupId), ...offIds])
+  const modsFileKeys = new Set<string>()
+  for (const group of groupsInMods) {
+    for (const file of group.files) modsFileKeys.add(relPathKey(file))
+  }
 
   const plan: PlaySetPlan = {
     setId: set.id,
@@ -74,6 +122,8 @@ export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly He
   }
   const setAside: ModGroup[] = []
   const putBack: PlaySetWork['putBack'] = []
+  const reinstalledIds = new Set<string>()
+  const putBackIds = new Set<string>()
 
   for (const h of held) {
     if (h.heldByHer) {
@@ -81,19 +131,34 @@ export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly He
       continue
     }
     const now = inMods.get(h.groupId)
-    if (now) {
-      plan.reinstalled.push(member(h.groupId, now.label))
+    const heldFiles = h.playSetFiles
+    const isReinstalled =
+      heldFiles.length > 0 ? heldFiles.some((f) => modsFileKeys.has(relPathKey(f))) : now !== undefined
+    if (isReinstalled) {
+      plan.reinstalled.push(member(h.groupId, now?.label ?? h.label))
+      reinstalledIds.add(h.groupId)
       continue
     }
     if (!offIds.has(h.groupId)) {
       const m = member(h.groupId, h.label)
       plan.toPutBack.push(m)
       putBack.push({ member: m, entryIds: [...h.playSetEntryIds] })
+      putBackIds.add(h.groupId)
     }
   }
 
   for (const group of groupsInMods) {
-    if (heldById.has(group.id)) continue // reinstalled or left alone, listed above
+    const h = heldById.get(group.id)
+    if (h) {
+      if (h.heldByHer || reinstalledIds.has(group.id) || putBackIds.has(group.id)) continue
+      // Held only by a play set (with no overlapping file in Mods) and OFF in the target set:
+      // set aside the remaining files now in Mods under a second play-set entry.
+      if (offIds.has(group.id)) {
+        plan.toSetAside.push(member(group.id, group.label))
+        setAside.push(group)
+      }
+      continue
+    }
     if (offIds.has(group.id)) {
       plan.toSetAside.push(member(group.id, group.label))
       setAside.push(group)

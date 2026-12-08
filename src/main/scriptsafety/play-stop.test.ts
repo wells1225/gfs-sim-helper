@@ -168,7 +168,7 @@ describe('riskyNow (§5.2.5)', () => {
     expect(await riskyNow(ctx, { enabled: true })).toEqual([])
   })
 
-  it('caps stat checks at CORE_CAPS.maxRiskyShown', async () => {
+  it('caps returned results at CORE_CAPS.maxRiskyShown', async () => {
     const root = await makeTempDir('sims-playstop-')
     const simsDir = join(root, 'Sims4')
     await mkdir(join(simsDir, 'Mods'), { recursive: true })
@@ -221,6 +221,15 @@ describe('riskyNow (§5.2.5)', () => {
       `mod_${CORE_CAPS.maxRiskyShown + 1}.ts4script`,
       `mod_${CORE_CAPS.maxRiskyShown + 2}.ts4script`
     ])
+
+    // Once more than a full page survives, keep the first present scripts in scan order.
+    const cap = CORE_CAPS.maxRiskyShown
+    for (let i = risky.length; i < 2 * cap + 3; i += 1) {
+      const relPath = `mod_${i}.ts4script`
+      await writeFile(join(simsDir, 'Mods', relPath), 'zip')
+      risky.push({ relPath, groupId: `file:${relPath}`, indicators: ['download-and-run'], entry: 'b.py' })
+    }
+    expect(await riskyNow(ctx, { enabled: true })).toEqual(risky.slice(cap, 2 * cap))
   })
 
   it('still catches remaining risky scripts when ctx.session.scan was cleared after a fix', async () => {
