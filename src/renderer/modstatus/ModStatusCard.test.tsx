@@ -168,3 +168,148 @@ describe('groupHistoryEntries for auto-fix runs', () => {
     })
   })
 })
+
+describe('ModStatusCard v2: not-checked, newSinceUpdate, removalRisk, and updateNote', () => {
+  it('renders not-checked, newSinceUpdate, removalRisk warnings, and updateNote in plain language with zero raw URLs', async () => {
+    const v2Report: ModStatusReport = {
+      checkedAt: '2026-12-03T12:00:00.000Z',
+      gameVersion: '1.131.15.1020',
+      source: 'local-only',
+      onlineStatus: 'idle',
+      unknownCount: 0,
+      catalogCheckedFor: '1.130',
+      updateNote: {
+        versionPrefix: '1.131',
+        kind: 'wait-for-ea',
+        title: 'Hold off on rebuilding your Mods folder',
+        body: 'This update has a known game-side issue. Wait for EA to post a hotfix.',
+        hasSource: true
+      },
+      entries: [
+        {
+          groupId: 'cf:110101',
+          label: 'MC Command Center',
+          knownModId: 'mccc',
+          category: 'script',
+          status: 'not-checked',
+          source: 'catalog',
+          note: 'Not checked for this update yet (last checked for 1.130). Check the creator page before using it.',
+          checkUrl: 'https://deaderpool-mccc.com/',
+          patch: {
+            checkedFor: '1.130',
+            newSinceUpdate: 'yes',
+            removalRisk: null,
+            canOpen: ['catalog', 'curseforge']
+          }
+        },
+        {
+          groupId: 'dir:worldmod',
+          label: 'Basemental Mods',
+          knownModId: 'basemental',
+          category: 'script',
+          status: 'update-needed',
+          source: 'local-rules',
+          note: 'Basemental script mods commonly need an update after major Sims 4 patches.',
+          checkUrl: 'https://basementalcc.com/',
+          patch: {
+            checkedFor: null,
+            newSinceUpdate: 'no',
+            removalRisk: {
+              note: 'Removing this mod mid-save may affect custom objects or careers.',
+              hasSource: true
+            },
+            canOpen: ['catalog', 'removal-source']
+          }
+        },
+        {
+          groupId: 'dir:cleared',
+          label: 'Lot 51 Core Library',
+          knownModId: 'lot51-core',
+          category: 'core-library',
+          status: 'cleared',
+          source: 'catalog',
+          note: 'Checked for this update: it works as it is.',
+          checkUrl: 'https://lot51.cc/core',
+          patch: {
+            checkedFor: '1.131',
+            newSinceUpdate: 'no',
+            removalRisk: null,
+            canOpen: ['catalog']
+          }
+        }
+      ]
+    }
+
+    const api = fakeApi({ 'modstatus:check': v2Report, 'modstatus:open-link': 'opened' })
+    const { container } = render(
+      <ApiProvider value={api}>
+        <ModStatusCard scan={sampleScan()} />
+      </ApiProvider>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('mod-status-card')).toBeTruthy())
+
+    // Header shows both attention count and not-checked-yet count
+    expect(screen.getByText('1 to check')).toBeTruthy()
+    expect(screen.getByText('1 not checked yet')).toBeTruthy()
+
+    // Whole-update note renders title and body
+    expect(screen.getByTestId('mod-status-update-note')).toBeTruthy()
+    expect(screen.getByText('Hold off on rebuilding your Mods folder')).toBeTruthy()
+    expect(screen.getByText(/Wait for EA to post a hotfix/)).toBeTruthy()
+
+    // Per-row badges and facts
+    expect(screen.getByText('Not checked for this update yet')).toBeTruthy()
+    expect(screen.getByText('New version since the update')).toBeTruthy()
+    expect(screen.getByText('No new version since the update. That is often fine.')).toBeTruthy()
+    expect(
+      screen.getByText(/Removal heads-up: Removing this mod mid-save may affect custom objects or careers\./)
+    ).toBeTruthy()
+
+    // Cleared row suppresses the "No new version since the update" line (only Basemental shows it)
+    expect(screen.getAllByText('No new version since the update. That is often fine.')).toHaveLength(1)
+
+    // Never render raw URLs in visible text
+    expect(container.textContent).not.toMatch(/https?:\/\//i)
+  })
+
+  it('shows "not checked yet" in the header instead of "Looking good" when all rows are not-checked', async () => {
+    const onlyNotChecked: ModStatusReport = {
+      checkedAt: '2026-12-03T12:00:00.000Z',
+      gameVersion: '1.131.15.1020',
+      source: 'local-only',
+      onlineStatus: 'idle',
+      unknownCount: 0,
+      catalogCheckedFor: '1.130',
+      updateNote: null,
+      entries: [
+        {
+          groupId: 'dir:mccc',
+          label: 'MC Command Center',
+          knownModId: 'mccc',
+          category: 'script',
+          status: 'not-checked',
+          source: 'catalog',
+          note: 'Not checked for this update yet (last checked for 1.130). Check the creator page before using it.',
+          checkUrl: 'https://deaderpool-mccc.com/',
+          patch: {
+            checkedFor: '1.130',
+            newSinceUpdate: 'unknown',
+            removalRisk: null,
+            canOpen: ['catalog']
+          }
+        }
+      ]
+    }
+    const api = fakeApi({ 'modstatus:check': onlyNotChecked })
+    render(
+      <ApiProvider value={api}>
+        <ModStatusCard scan={sampleScan()} />
+      </ApiProvider>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('mod-status-card')).toBeTruthy())
+    expect(screen.getByText('1 not checked yet')).toBeTruthy()
+    expect(screen.queryByText('Looking good')).toBeNull()
+  })
+})

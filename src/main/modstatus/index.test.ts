@@ -2,7 +2,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ModFile, ModGroup, Scan } from '../../shared/model.ts'
 import { sampleFinding, sampleScan } from '../../shared/testing/sample.ts'
-import { isAllowedStatusUrl, KNOWN_MODS, matchKnownMod, SCARLETS_REALM_URL } from './catalog.ts'
+import {
+  CATALOG_CHECKED_FOR,
+  isAllowedStatusUrl,
+  KNOWN_MODS,
+  matchKnownMod,
+  SCARLETS_REALM_URL,
+  type KnownModSignature,
+  type PerUpdateNote
+} from './catalog.ts'
 import type { AppContext } from '../ports.ts'
 import { modStatusHandlers } from './handlers.ts'
 import { buildLocalModStatusReport, checkModStatus } from './index.ts'
@@ -760,5 +768,275 @@ describe('modstatus local & online report', () => {
       expect(matchKnownMod(group, files)?.id).toBe('xml-injector')
       expect(matchKnownMod(group, [])?.id).toBe('xml-injector')
     })
+  })
+})
+
+describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNote, and removalRisk', () => {
+  function scanForVersion(
+    version: string,
+    groups: ModGroup[],
+    files: ModFile[],
+    patchDate = '2026-12-01T00:00:00.000Z'
+  ): Scan {
+    const base = makeScan(groups, files, patchDate)
+    return {
+      ...base,
+      game: { ...base.game!, version }
+    }
+  }
+
+  it('reports MCCC as cleared on 1.130 using the Sonnet-backed check and sets catalogCheckedFor', () => {
+    const group: ModGroup = {
+      id: 'dir:mccc',
+      label: 'MCCC',
+      source: 'folder',
+      files: ['MCCC/mc_cmd_center.ts4script'],
+      bytes: 4096,
+      hasScript: true,
+      curseForge: null
+    }
+    const files = [makeScriptFile(group.files[0]!, group.id, '2026-10-25T00:00:00.000Z', ['mc_cmd_center/main.pyc'])]
+    const report = buildLocalModStatusReport(scanForVersion('1.130.60.1030', [group], files), '2026-12-02T12:00:00.000Z')
+
+    expect(report.catalogCheckedFor).toBe(CATALOG_CHECKED_FOR)
+    expect(report.updateNote).toBeNull()
+    const mccc = report.entries.find((e) => e.knownModId === 'mccc')
+    expect(mccc).toMatchObject({
+      status: 'cleared',
+      source: 'catalog',
+      patch: {
+        checkedFor: '1.130',
+        newSinceUpdate: 'no',
+        removalRisk: null,
+        canOpen: ['catalog']
+      }
+    })
+    expect(mccc?.note).toContain('2026.6.0')
+  })
+
+  it('L11-6 per-version reset: when installed game is newer than check.gameVersion, every checked mod becomes not-checked and never shows the stale verdict', () => {
+    const checkedCatalog: KnownModSignature[] = KNOWN_MODS.map((m, idx) => ({
+      ...m,
+      check: {
+        gameVersion: '1.130',
+        verdict: idx % 3 === 0 ? 'broken' : idx % 3 === 1 ? 'updated' : 'cleared',
+        goodVersion: '1.0.0',
+        sourceUrl: 'https://forums.ea.com/discussions/the-sims-4-mods-and-custom-content-en/test/13826347',
+        checkedOn: '2026-12-02'
+      }
+    }))
+    const groups: ModGroup[] = [
+      {
+        id: 'cf:110101',
+        label: 'MCCC',
+        source: 'curseforge',
+        files: ['MCCC/mc_cmd_center.ts4script'],
+        bytes: 4096,
+        hasScript: true,
+        curseForge: { addonId: 110101, fileId: 6001, fileDate: '2026-12-03T08:00:00.000Z' }
+      },
+      {
+        id: 'dir:uicheats',
+        label: 'UI Cheats Extension',
+        source: 'folder',
+        files: ['UI_Cheats/ui_cheats_extension.ts4script'],
+        bytes: 4096,
+        hasScript: true,
+        curseForge: null
+      },
+      {
+        id: 'dir:bbb',
+        label: 'Better BuildBuy',
+        source: 'folder',
+        files: ['BBB/tmex-betterbuildbuy.ts4script'],
+        bytes: 4096,
+        hasScript: true,
+        curseForge: null
+      }
+    ]
+    const files: ModFile[] = [
+      makeScriptFile(groups[0]!.files[0]!, groups[0]!.id, '2026-12-03T09:00:00.000Z', ['mc_cmd_center/main.pyc']),
+      makeScriptFile(groups[1]!.files[0]!, groups[1]!.id, '2026-11-10T00:00:00.000Z', ['ui_cheats/main.pyc']),
+      makeScriptFile(groups[2]!.files[0]!, groups[2]!.id, '2026-11-10T00:00:00.000Z', ['tmex_betterbuildbuy/main.pyc'])
+    ]
+
+    const report = buildLocalModStatusReport(
+      scanForVersion('1.131.15.1020', groups, files, '2026-12-02T18:00:00.000Z'),
+      '2026-12-03T12:00:00.000Z',
+      { catalog: checkedCatalog, catalogCheckedFor: '1.130' }
+    )
+
+    expect(report.entries).toHaveLength(3)
+    for (const entry of report.entries) {
+      expect(entry.status, entry.knownModId ?? entry.label).toBe('not-checked')
+      expect(entry.source).toBe('catalog')
+      expect(entry.patch?.checkedFor).toBe('1.130')
+      expect(entry.note).toMatch(/^Not checked for this update yet/)
+      expect(entry.note).not.toMatch(/Reported broken|Checked for this update|A fixed version is out/)
+    }
+    // MCCC CurseForge fileDate (Dec 3) >= app-noticed update (Dec 2) -> newSinceUpdate 'yes' and canOpen includes curseforge
+    expect(report.entries.find((e) => e.knownModId === 'mccc')?.patch).toEqual({
+      checkedFor: '1.130',
+      newSinceUpdate: 'yes',
+      removalRisk: null,
+      canOpen: ['catalog', 'curseforge']
+    })
+  })
+
+  it.each([
+    {
+      name: 'catalog broken + old copy -> broken',
+      verdict: 'broken' as const,
+      fileDate: '2026-11-10T00:00:00.000Z',
+      expectedStatus: 'broken' as const,
+      noteMatch: /Reported broken for this update \(checked 2026-12-02\)/
+    },
+    {
+      name: 'catalog broken + copy newer than checkedOn -> unknown (may be the fix)',
+      verdict: 'broken' as const,
+      fileDate: '2026-12-04T00:00:00.000Z',
+      expectedStatus: 'unknown' as const,
+      noteMatch: /Reported broken on 2026-12-02; your copy is newer than that check/
+    },
+    {
+      name: 'catalog updated + old copy -> update-needed with goodVersion',
+      verdict: 'updated' as const,
+      fileDate: '2026-11-10T00:00:00.000Z',
+      expectedStatus: 'update-needed' as const,
+      noteMatch: /A fixed version is out \(2\.5\.0\)/
+    },
+    {
+      name: 'catalog updated + fresh CurseForge fileDate -> updated',
+      verdict: 'updated' as const,
+      fileDate: '2026-12-03T00:00:00.000Z',
+      expectedStatus: 'updated' as const,
+      noteMatch: /A fixed version is out, and your copy is newer than the update/
+    },
+    {
+      name: 'catalog cleared + old copy -> cleared',
+      verdict: 'cleared' as const,
+      fileDate: '2026-11-10T00:00:00.000Z',
+      expectedStatus: 'cleared' as const,
+      noteMatch: /Checked for this update \(2\.5\.0\): it works as it is/
+    }
+  ])('merges catalog verdicts cleanly: $name', ({ verdict, fileDate, expectedStatus, noteMatch }) => {
+    const customCatalog: KnownModSignature[] = KNOWN_MODS.map((m) =>
+      m.id === 'better-exceptions'
+        ? {
+            ...m,
+            check: {
+              gameVersion: '1.130',
+              verdict,
+              goodVersion: '2.5.0',
+              sourceUrl: 'https://twistedmexi.com/',
+              checkedOn: '2026-12-02'
+            },
+            removalRisk: {
+              note: 'Removing mid-save may clear diagnostics.',
+              sourceUrl: 'https://forums.ea.com/discussions/test/1',
+              checkedOn: '2026-12-02'
+            }
+          }
+        : m
+    )
+    const group: ModGroup = {
+      id: 'cf:110102',
+      label: 'Better Exceptions',
+      source: 'curseforge',
+      files: ['BE/betterexceptions.ts4script'],
+      bytes: 4096,
+      hasScript: true,
+      curseForge: { addonId: 110102, fileId: 6002, fileDate }
+    }
+    const files = [makeScriptFile(group.files[0]!, group.id, fileDate, ['betterexceptions/main.pyc'])]
+    const report = buildLocalModStatusReport(scanForVersion('1.130.60.1030', [group], files), '2026-12-04T12:00:00.000Z', {
+      catalog: customCatalog
+    })
+    const entry = report.entries[0]!
+    expect(entry.status).toBe(expectedStatus)
+    expect(entry.source).toBe('catalog')
+    expect(entry.note).toMatch(noteMatch)
+    expect(entry.patch?.removalRisk).toEqual({
+      note: 'Removing mid-save may clear diagnostics.',
+      hasSource: true
+    })
+    expect(entry.patch?.canOpen).toEqual(['catalog', 'curseforge', 'removal-source'])
+  })
+
+  it('includes updateNote only on an exact game version match and never exposes raw sourceUrl', () => {
+    const updateNotes: PerUpdateNote[] = [
+      {
+        versionPrefix: '1.130',
+        kind: 'wait-for-ea',
+        title: 'Wait for EA hotfix',
+        body: 'This update has a known game-side break. Do not rebuild your folder.',
+        sourceUrl: 'https://forums.ea.com/discussions/test/13826347',
+        checkedOn: '2026-12-01'
+      }
+    ]
+    const matched = buildLocalModStatusReport(scanForVersion('1.130.60.1030', [], []), '2026-12-02T00:00:00.000Z', {
+      updateNotes
+    })
+    expect(matched.updateNote).toEqual({
+      versionPrefix: '1.130',
+      kind: 'wait-for-ea',
+      title: 'Wait for EA hotfix',
+      body: 'This update has a known game-side break. Do not rebuild your folder.',
+      hasSource: true
+    })
+    expect('sourceUrl' in matched.updateNote!).toBe(false)
+
+    const unmatched = buildLocalModStatusReport(scanForVersion('1.131.15.1020', [], []), '2026-12-02T00:00:00.000Z', {
+      updateNotes
+    })
+    expect(unmatched.updateNote).toBeNull()
+  })
+
+  it('split folders keep independent per-mod catalog fits and verdicts', () => {
+    const customCatalog: KnownModSignature[] = KNOWN_MODS.map((m) => {
+      if (m.id === 'mccc') {
+        return {
+          ...m,
+          check: {
+            gameVersion: '1.130',
+            verdict: 'cleared',
+            goodVersion: '2026.6.0',
+            sourceUrl: 'https://forums.ea.com/discussions/test/1',
+            checkedOn: '2026-12-02'
+          }
+        }
+      }
+      if (m.id === 'lot51-core') {
+        return {
+          ...m,
+          check: {
+            gameVersion: '1.129',
+            verdict: 'broken',
+            sourceUrl: 'https://lot51.cc/core',
+            checkedOn: '2026-10-28'
+          }
+        }
+      }
+      return m
+    })
+    const group: ModGroup = {
+      id: 'dir:scripts',
+      label: 'Scripts',
+      source: 'folder',
+      files: ['Scripts/mc_cmd_center.ts4script', 'Scripts/lot51_core.ts4script'],
+      bytes: 8192,
+      hasScript: true,
+      curseForge: null
+    }
+    const files = [
+      makeScriptFile(group.files[0]!, group.id, '2026-10-25T00:00:00.000Z', ['mc_cmd_center/main.pyc']),
+      makeScriptFile(group.files[1]!, group.id, '2026-10-25T00:00:00.000Z', ['lot51_core/__init__.pyc'])
+    ]
+    const report = buildLocalModStatusReport(scanForVersion('1.130.60.1030', [group], files), '2026-12-02T12:00:00.000Z', {
+      catalog: customCatalog
+    })
+    // lot51-core was checked for 1.129 while game is 1.130 -> must reset to not-checked (never show stale 'broken'!)
+    expect(report.entries.find((e) => e.knownModId === 'lot51-core')?.status).toBe('not-checked')
+    expect(report.entries.find((e) => e.knownModId === 'mccc')?.status).toBe('cleared')
   })
 })
