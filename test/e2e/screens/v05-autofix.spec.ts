@@ -9,7 +9,7 @@ import type {
   StartupRecovery
 } from '../../../src/shared/model.ts'
 import { sampleFinding, sampleJournalEntry, sampleScan } from '../../../src/shared/testing/sample.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const SLUG = 'v05-autofix'
 
@@ -98,6 +98,8 @@ const MOD_STATUS: ModStatusReport = {
   source: 'local-only',
   onlineStatus: 'idle',
   unknownCount: 1,
+  updateNote: null,
+  catalogCheckedFor: null,
   entries: [
     {
       groupId: 'dir:uicheats',
@@ -107,7 +109,8 @@ const MOD_STATUS: ModStatusReport = {
       status: 'broken',
       source: 'local-rules',
       note: 'Mentioned in a recent Sims 4 error log. Set it aside or check the creator page for an updated version.',
-      checkUrl: 'https://www.patreon.com/weerbesu'
+      checkUrl: 'https://www.patreon.com/weerbesu',
+      patch: null
     },
     {
       groupId: 'dir:morecols',
@@ -117,7 +120,8 @@ const MOD_STATUS: ModStatusReport = {
       status: 'update-needed',
       source: 'local-rules',
       note: 'More Columns in CAS changes Create-a-Sim menus and frequently breaks after game updates.',
-      checkUrl: 'https://www.patreon.com/weerbesu'
+      checkUrl: 'https://www.patreon.com/weerbesu',
+      patch: null
     },
     {
       groupId: 'dir:mccc',
@@ -127,7 +131,8 @@ const MOD_STATUS: ModStatusReport = {
       status: 'updated',
       source: 'local-rules',
       note: 'Your installed copy is newer than your latest Sims 4 update.',
-      checkUrl: 'https://deaderpool-mccc.com/'
+      checkUrl: 'https://deaderpool-mccc.com/',
+      patch: null
     },
     {
       groupId: 'dir:mystery',
@@ -137,7 +142,8 @@ const MOD_STATUS: ModStatusReport = {
       status: 'unknown',
       source: 'local-rules',
       note: 'Script mod — check the creator page after a Sims 4 update if you see errors.',
-      checkUrl: 'https://scarletsrealm.com/the-mod-list/'
+      checkUrl: 'https://scarletsrealm.com/the-mod-list/',
+      patch: null
     }
   ]
 }
@@ -223,7 +229,7 @@ test('captures light and dark screenshots of v0.5.0 auto-fix, verdict, mod statu
   })
 
   // 1. Check-up with Exception Verdict + Auto-Fix confirm preview + Post-Patch Mod Status
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Check-up' }).click()
+  await openScreen(page, 'Check-up')
   await expect(page.getByTestId('exception-verdict-card')).toBeVisible()
   await expect(page.getByTestId('autofix-panel')).toBeVisible()
   await expect(page.getByTestId('mod-status-card')).toBeVisible()
@@ -242,7 +248,7 @@ test('captures light and dark screenshots of v0.5.0 auto-fix, verdict, mod statu
   await shoot(page, SLUG, 'checkup-autofix-done')
 
   // 3. History showing folded Guided auto-fix group with Undo this fix
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'History' }).click()
+  await openScreen(page, 'History')
   await expect(page.getByText('Guided auto-fix')).toBeVisible()
   await page.getByRole('button', { name: /Show details/i }).click()
   await page.mouse.move(480, 650)

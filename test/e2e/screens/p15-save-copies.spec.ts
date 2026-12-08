@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { GameVersionWatch, SaveCopy, StartupRecovery } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp, type StubIpcMap } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc, type StubIpcMap } from '../support/app.ts'
 
 const SLUG = 'p15-save-copies'
 
@@ -65,7 +65,7 @@ async function openSaveCopies(page: Page, stubs: StubIpcMap): Promise<void> {
     'patchguard:watch': NO_GAME_UPDATE,
     ...stubs
   })
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Save copies' }).click()
+  await openScreen(page, 'Save copies')
   await page.mouse.move(480, 650) // no hover left on the nav in the shot
 }
 

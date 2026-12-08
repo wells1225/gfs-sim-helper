@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Studio3dAddonStatus, Studio3dCreatePreview } from '../../../src/shared/model.ts'
 import { encodePng } from '../../../src/main/studio3d/package/png.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'studio3d-photo'
 
@@ -58,7 +58,7 @@ async function openWithPhoto(stubs: Parameters<typeof stubIpc>[1]): Promise<Laun
       ipcMain.removeHandler('studio3d:pick-image')
       ipcMain.handle('studio3d:pick-image', () => ({ status: 'picked', name: 'blue vase', bytes: Uint8Array.from(bytes) }))
     }, vasePhoto())
-    await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+    await openScreen(running.page, 'Make furniture')
     await expect(running.page.getByRole('heading', { name: 'Make furniture', exact: true })).toBeVisible()
     return running
   } catch (err) {

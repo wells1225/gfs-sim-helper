@@ -74,7 +74,8 @@ const AUTO_FIX_ISSUES: Readonly<Record<AutoFixIssue, true>> = {
   'broken-ui': true,
   'mods-not-showing': true,
   'world-select-loop': true,
-  other: true
+  other: true,
+  'after-update': true // v0.11.0 Patch Day step 2: its History rows must read as whole entries
 }
 const STATUSES: readonly unknown[] = ['in-progress', 'done', 'undone', 'needs-attention']
 const STEP_STATES: readonly unknown[] = ['pending', 'applied', 'reverted']

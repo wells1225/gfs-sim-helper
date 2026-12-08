@@ -219,6 +219,7 @@ export function issueToSymptom(issue: AutoFixIssue, fallback: Symptom): Symptom 
     case 'world-select-loop':
       return 'world-select-loop'
     case 'other':
+    case 'after-update':
       return fallback
   }
 }
@@ -409,7 +410,9 @@ const ISSUE_RULE_ORDER: Record<AutoFixIssue, readonly RuleId[]> = {
     'package-too-deep',
     'archive-in-mods',
     'stale-thumbnail-cache'
-  ]
+  ],
+  // v0.11.0 Patch Day: no rule ever plans for it. Its plan is built by patchday/service.ts, never here.
+  'after-update': []
 }
 
 const ISSUE_HEADLINE: Record<AutoFixIssue, { withSteps: string; empty: string }> = {
@@ -432,6 +435,10 @@ const ISSUE_HEADLINE: Record<AutoFixIssue, { withSteps: string; empty: string }>
   other: {
     withSteps: 'Ready to run safe fixes for your Mods folder',
     empty: 'No automatic fixes are needed right now'
+  },
+  'after-update': {
+    withSteps: 'Ready to set aside the mods you picked',
+    empty: 'Nothing picked to set aside'
   }
 }
 
@@ -1038,6 +1045,32 @@ function isStepSkippableRefusal(
   refusal: FixRefusal
 ): refusal is Extract<FixRefusal, { why: 'out-of-date' }> {
   return refusal.why === 'out-of-date' && (refusal.detail === 'nothing-to-do' || refusal.detail === 'file-changed')
+}
+
+/**
+ * The plan cut down to the steps she ticked. It can only remove steps, never add or change one. Null (refuse) when
+ * stepIds is not an array, is empty, has a non-string, has a duplicate, or names a step the plan does not hold.
+ * Steps keep the plan's order, not stepIds' order. The preview's steps are cut the same way. The result never
+ * carries an AI consent.
+ */
+export function narrowAutoFixPlan(plan: StoredAutoFixPlan, stepIds: unknown): StoredAutoFixPlan | null {
+  if (!Array.isArray(stepIds) || stepIds.length === 0) return null
+  const wanted = new Set<string>()
+  for (const id of stepIds) {
+    if (typeof id !== 'string' || wanted.has(id)) return null
+    wanted.add(id)
+  }
+  const held = new Set(plan.steps.map((step) => step.preview.id))
+  for (const id of wanted) {
+    if (!held.has(id)) return null
+  }
+  const steps = plan.steps.filter((step) => wanted.has(step.preview.id))
+  return {
+    ...plan,
+    preview: { ...plan.preview, steps: plan.preview.steps.filter((step) => wanted.has(step.id)) },
+    steps,
+    aiConsent: null
+  }
 }
 
 /**

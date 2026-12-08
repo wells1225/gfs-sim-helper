@@ -12,6 +12,8 @@ const report: ModStatusReport = {
   source: 'local-only',
   onlineStatus: 'idle',
   unknownCount: 1,
+  updateNote: null,
+  catalogCheckedFor: null,
   entries: [
     ...['UI Cheats', 'More Columns'].map((label, i) => ({
       label,
@@ -21,7 +23,8 @@ const report: ModStatusReport = {
       status: 'update-needed' as const,
       source: 'local-rules' as const,
       note: 'Check again.',
-      checkUrl: 'https://www.patreon.com/weerbesu'
+      checkUrl: 'https://www.patreon.com/weerbesu',
+      patch: null
     })),
     {
       groupId: 'dir:unknown',
@@ -31,7 +34,8 @@ const report: ModStatusReport = {
       status: 'unknown',
       source: 'local-rules',
       note: 'Unconfirmed.',
-      checkUrl: 'https://scarletsrealm.com/the-mod-list/'
+      checkUrl: 'https://scarletsrealm.com/the-mod-list/',
+      patch: null
     }
   ]
 }
