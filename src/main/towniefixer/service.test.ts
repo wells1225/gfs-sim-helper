@@ -945,4 +945,60 @@ describe('towniefixer service & handlers (PR-3)', () => {
     expect(await exists(join(env.modsDir, 'Sims Helper - Gift', 'HelperDress.package'))).toBe(true)
     expect(await exists(join(env.modsDir, 'From Tyler - Gift', 'TylerHat.package'))).toBe(true)
   })
+
+  it('clears old staging from an undone run BEFORE checking free space (Amendment 5), without clearing on game-running/busy refusals', async () => {
+    const env = await createTestEnv({ withBackup: false })
+    const payload = makeTestPkg({ parts: [{ flagByte: 0x44 }] })
+    await env.setCasFile('p0', 'CAS/a.package', payload)
+    await env.ctx.safety.createBackup(env.simsFolder)
+
+    // 1. Run 1 applies and then is undone, leaving holding/<run1>/patched/ on disk.
+    const h1 = makeHandlers(env)
+    const prev1 = await h1['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev1.ok).toBe(true)
+    if (!prev1.ok) return
+    const run1 = await h1['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev1.value.previewId })
+    expect(run1.ok).toBe(true)
+    if (!run1.ok) return
+    const run1Id = run1.entry.id
+
+    const undone = await env.ctx.safety.undo(run1Id)
+    expect(undone.status).toBe('done')
+    const stalePatchedDir = patchedRoot(env.paths.holdingDir, run1Id)
+    expect(await exists(stalePatchedDir)).toBe(true)
+
+    // Re-establish a fresh scan (apply invalidated the previous scan).
+    env.ctx.session.scan = {
+      id: 'scan-2',
+      folder: { path: env.simsFolder, inOneDrive: false, newestFileAt: new Date(env.nowMs.value) }
+    } as unknown as Scan
+
+    // 2. Simulate a tight disk where room is below neededBytes UNTIL stalePatchedDir is cleared.
+    const needed = TOWNIE_CAPS.spaceFactor * payload.byteLength
+    const tightFreeBytes = async (): Promise<number> => ((await exists(stalePatchedDir)) ? needed - 1 : needed)
+    const h2 = makeHandlers(env, { freeBytes: tightFreeBytes })
+
+    const prev2 = await h2['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev2.ok).toBe(true)
+    if (!prev2.ok) return
+    const req2 = { snapshotId: env.snapshotId, previewId: prev2.value.previewId }
+
+    // Refusals before staging cleanup (game-running and busy) must STILL write nothing and leave stalePatchedDir alone.
+    env.game.state = 'running'
+    expect(await h2['towniefix:apply'](req2)).toEqual({ ok: false, refusal: { why: 'game-running' } })
+    expect(await exists(stalePatchedDir)).toBe(true)
+    env.game.state = 'not-running'
+
+    env.gpu.running = true
+    expect(await h2['towniefix:apply'](req2)).toEqual({ ok: false, refusal: { why: 'busy' } })
+    expect(await exists(stalePatchedDir)).toBe(true)
+    env.gpu.running = false
+
+    // 3. Now apply runs: old staging is cleared BEFORE the free-space check, freeing enough room so Run 2 succeeds!
+    const run2 = await h2['towniefix:apply'](req2)
+    expect(run2.ok).toBe(true)
+    if (!run2.ok) return
+    expect(run2.status).toBe('done')
+    expect(await exists(stalePatchedDir)).toBe(false)
+  })
 })
