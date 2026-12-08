@@ -51,6 +51,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
   const report = loaded.report
 
   const attentionCount = report.entries.filter((e) => e.status === 'broken' || e.status === 'update-needed').length
+  const notCheckedCount = report.entries.filter((e) => e.status === 'not-checked').length
   const visibleEntries = expanded ? report.entries : report.entries.slice(0, 6)
 
   return (
@@ -63,8 +64,17 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
               <Badge variant="warn" className="tabular-nums">
                 {attentionCount} to check
               </Badge>
+            ) : notCheckedCount > 0 ? (
+              <Badge variant="secondary" className="tabular-nums">
+                {notCheckedCount} not checked yet
+              </Badge>
             ) : (
               <Badge variant="ok">Looking good</Badge>
+            )}
+            {attentionCount > 0 && notCheckedCount > 0 && (
+              <Badge variant="secondary" className="tabular-nums">
+                {notCheckedCount} not checked yet
+              </Badge>
             )}
             {report.unknownCount > 0 && (
               <Badge variant="secondary" className="tabular-nums">
@@ -94,9 +104,25 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
       </CardHeader>
 
       <CardContent className="mt-4 flex flex-col gap-3 p-0">
+        {report.updateNote && (
+          <div
+            data-testid="mod-status-update-note"
+            className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-severity-warn" aria-hidden="true" />
+            <div className="flex flex-col gap-0.5">
+              <span className="font-semibold text-foreground">{report.updateNote.title}</span>
+              <p className="text-muted-foreground">{report.updateNote.body}</p>
+            </div>
+          </div>
+        )}
+
         <ul className="divide-y divide-border rounded-lg border border-border bg-card">
           {visibleEntries.map((entry) => {
             const meta = STATUS_BADGE[entry.status]
+            const showNewSinceUpdate = entry.patch?.newSinceUpdate === 'yes'
+            const showNoNewSinceUpdate = entry.patch?.newSinceUpdate === 'no' && entry.status !== 'cleared'
+            const removalRisk = entry.patch?.removalRisk ?? null
             return (
               <li key={`${entry.groupId}:${entry.knownModId ?? 'script'}`} className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-2.5">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -105,7 +131,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
                       <ShieldAlert className="size-4 shrink-0 text-severity-stop" aria-hidden="true" />
                     ) : entry.status === 'update-needed' ? (
                       <AlertTriangle className="size-4 shrink-0 text-severity-warn" aria-hidden="true" />
-                    ) : entry.status === 'unknown' ? (
+                    ) : entry.status === 'unknown' || entry.status === 'not-checked' ? (
                       <HelpCircle className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                     ) : (
                       <CheckCircle2 className="size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -113,8 +139,20 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
                     <span className="font-medium text-foreground">{entry.label}</span>
                     <Badge variant={meta.variant}>{meta.label}</Badge>
                     <span className="text-xs text-muted-foreground">{CATEGORY_LABEL[entry.category]}</span>
+                    {showNewSinceUpdate && (
+                      <Badge variant="ok">New version since the update</Badge>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground">{entry.note}</p>
+                  {showNoNewSinceUpdate && (
+                    <p className="text-xs text-muted-foreground">No new version since the update. That is often fine.</p>
+                  )}
+                  {removalRisk && (
+                    <p className="mt-1 flex items-start gap-1.5 text-xs text-severity-warn">
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Removal heads-up: {removalRisk.note}</span>
+                    </p>
+                  )}
                 </div>
 
                 {entry.checkUrl && api && (

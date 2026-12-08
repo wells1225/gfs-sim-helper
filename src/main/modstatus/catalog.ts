@@ -1,7 +1,64 @@
 import type { ModFile, ModGroup } from '../../shared/model.ts'
 import { safeWebLink } from '../share/links.ts'
+import {
+  CATALOG_CHECKED_FOR,
+  CURSEFORGE_LINK_MODE,
+  KNOWN_MODS,
+  KNOWN_PATCHES,
+  PER_UPDATE_NOTES,
+  SCARLETS_REALM_URL
+} from './catalog-data.ts'
+
+export {
+  CATALOG_CHECKED_FOR,
+  CURSEFORGE_LINK_MODE,
+  KNOWN_MODS,
+  KNOWN_PATCHES,
+  PER_UPDATE_NOTES,
+  SCARLETS_REALM_URL
+}
 
 export type KnownModCategory = 'ui' | 'script' | 'core-library'
+export type CatalogVerdict = 'broken' | 'updated' | 'cleared'
+/** 'MAJOR.MINOR' ('1.130') or, for a hotfix-specific check, 'MAJOR.MINOR.BUILD' ('1.122.218'). */
+export type GameVersionPrefix = string
+/** 'YYYY-MM-DD', the day the source was last verified. */
+export type CheckedOn = string
+export type CurseForgeLinkMode = 'project' | 'search' | 'off'
+
+export interface CatalogCheck {
+  /** Game version this status was verified against ('1.130' or '1.122.218'). */
+  gameVersion: GameVersionPrefix
+  verdict: CatalogVerdict
+  /** Optional version the creator says is fixed or cleared ('2026.6.0'). Shown only, never matched. */
+  goodVersion?: string
+  /** Creator page, EA forum core/broken list reply, or Scarlet's Realm. */
+  sourceUrl: string
+  checkedOn: CheckedOn
+}
+
+export interface RemovalRisk {
+  /** Plain-language warning ("may", never "will"). */
+  note: string
+  /** Verified source URL (stays in main; opened by id only). */
+  sourceUrl: string
+  checkedOn: CheckedOn
+}
+
+export interface PerUpdateNote {
+  versionPrefix: GameVersionPrefix
+  kind: 'wait-for-ea' | 'heads-up'
+  title: string
+  body: string
+  sourceUrl: string
+  checkedOn: CheckedOn
+}
+
+export interface KnownPatch {
+  version: GameVersionPrefix
+  releasedOn: CheckedOn
+  sourceUrl: string
+}
 
 export interface KnownModSignature {
   id: string
@@ -22,199 +79,13 @@ export interface KnownModSignature {
   patchNote: string
   /** The creator has paused updates: added to every report line for this mod, whatever its status. */
   hiatusNote?: string
+  /** Last verified patch check; null or omitted means not yet checked. */
+  check?: CatalogCheck | null
+  /** Sourced removal warning; never a heuristic. */
+  removalRisk?: RemovalRisk | null
+  /** Reviewed CurseForge search term used only when CURSEFORGE_LINK_MODE is 'search'. */
+  curseForgeSearch?: string
 }
-
-const PANCAKE_HIATUS_NOTE =
-  'Its creator paused updates on November 2, 2026, so a fix for a new Sims 4 patch may not come.'
-
-export const SCARLETS_REALM_URL = 'https://scarletsrealm.com/the-mod-list/'
-
-export const KNOWN_MODS: readonly KnownModSignature[] = [
-  {
-    id: 'ui-cheats',
-    displayName: 'UI Cheats Extension',
-    category: 'ui',
-    patterns: ['ui_cheats_extension', 'ui cheats', 'uicheats', 'weerbesu_ui_cheats'],
-    scriptEntryPatterns: ['ui_cheats'],
-    checkUrl: 'https://www.patreon.com/weerbesu',
-    patchNote: 'UI Cheats changes Live Mode menus and almost always needs an update after a Sims 4 patch.'
-  },
-  {
-    id: 'more-columns',
-    displayName: 'More Columns in CAS',
-    category: 'ui',
-    patterns: ['more_cas_columns', 'more columns in cas', 'morecolumns', 'weerbesu_more_cas_columns'],
-    checkUrl: 'https://www.patreon.com/weerbesu',
-    patchNote: 'More Columns in CAS changes Create-a-Sim menus and frequently breaks after game updates.'
-  },
-  {
-    id: 'better-buildbuy',
-    displayName: 'Better BuildBuy',
-    category: 'ui',
-    patterns: ['betterbuildbuy', 'better buildbuy', 'tmex-betterbuildbuy', 'tmex_betterbuildbuy'],
-    scriptEntryPatterns: ['tmex_betterbuildbuy', 'betterbuildbuy'],
-    checkUrl: 'https://www.patreon.com/TwistedMexi',
-    patchNote: 'Better BuildBuy modifies Build Mode UI and commonly needs a patch-day update.'
-  },
-  {
-    id: 'tool',
-    displayName: 'T.O.O.L. Mod',
-    category: 'ui',
-    patterns: ['tmex-tool', 'tmex_tool', 't.o.o.l', 'twistedmexi tool'],
-    scriptEntryPatterns: ['tmex_tool'],
-    checkUrl: 'https://www.patreon.com/TwistedMexi',
-    patchNote: 'T.O.O.L. hooks into Build Mode and menu UI and often breaks after patches.'
-  },
-  {
-    id: 'color-sliders',
-    displayName: 'Color Sliders for Sims 4',
-    category: 'ui',
-    patterns: ['colorsliders', 'color sliders', 'color_sliders', 'thepancake1-colorsliders', 'pancake1_colorsliders'],
-    checkUrl: 'https://www.patreon.com/thepancake1',
-    patchNote: 'Color Sliders alters CAS UI files and regularly breaks after CAS or UI patches.',
-    hiatusNote: PANCAKE_HIATUS_NOTE
-  },
-  {
-    id: 'expandable-catalog',
-    displayName: 'Expandable BuildBuy Catalog',
-    category: 'ui',
-    patterns: ['expandablebuildbuy', 'expandable buildbuy', 'tmex-expandable'],
-    checkUrl: 'https://www.patreon.com/TwistedMexi',
-    patchNote: 'Expandable BuildBuy Catalog modifies Build Mode UI and can blank the catalog when outdated.'
-  },
-  {
-    id: 'more-traits-cas',
-    displayName: 'More Traits in CAS',
-    category: 'ui',
-    patterns: ['more_traits_in_cas', 'more traits in cas', 'moretraitsincas'],
-    checkUrl: 'https://www.patreon.com/thepancake1',
-    patchNote: 'More Traits in CAS modifies Create-a-Sim UI panels and often needs a fresh version after updates.',
-    hiatusNote: PANCAKE_HIATUS_NOTE
-  },
-  {
-    id: 'xml-injector',
-    displayName: 'XML Injector',
-    category: 'core-library',
-    patterns: ['xmlinjector', 'xml_injector', 'xml injector', 'scumbumbo_xmlinjector'],
-    scriptEntryPatterns: ['xml_injector'],
-    libraryOwnName: /^(?:scumbumbo[_ -]?)?xml[_ -]?injector(?:[_ -]?script)?(?:[_ .-]?v?\d+(?:[._-]\d+)*)?$/,
-    libraryTopModules: ['xml_injector', 'xml_injector.py', 'xml_injector.pyc'],
-    checkUrl: 'https://scumbumbomods.com/xml-injector',
-    patchNote: 'XML Injector is a shared library that many other mods depend on — keep it up to date first.'
-  },
-  {
-    id: 'lot51-core',
-    displayName: 'Lot 51 Core Library',
-    category: 'core-library',
-    patterns: ['lot51_core', 'lot51 core', 'lot51core'],
-    scriptEntryPatterns: ['lot51_core'],
-    libraryOwnName: /^lot51[_ -]?core(?:[_ -]?library)?(?:[_ .-]?v?\d+(?:[._-]\d+)*)?$/,
-    libraryTopModules: ['lot51_core', 'lot51_core.py', 'lot51_core.pyc'],
-    checkUrl: 'https://lot51.cc/core',
-    patchNote: 'Lot 51 Core Library powers many gameplay mods — if it is outdated, dependent mods stop working.'
-  },
-  {
-    id: 'sims4communitylib',
-    displayName: 'Sims 4 Community Library',
-    category: 'core-library',
-    patterns: ['sims4communitylib', 's4cl', 'sims 4 community library'],
-    scriptEntryPatterns: ['sims4communitylib'],
-    libraryOwnName: /^(?:sims4communitylib|s4cl)(?:[_ .-]?v?\d+(?:[._-]\d+)*)?$/,
-    libraryTopModules: ['sims4communitylib', 'sims4communitylib.py', 'sims4communitylib.pyc'],
-    checkUrl: 'https://www.curseforge.com/sims4/mods/sims-4-community-library',
-    patchNote: 'Sims 4 Community Library is a core dependency for several major script mods.'
-  },
-  {
-    id: 'mccc',
-    displayName: 'MC Command Center',
-    category: 'script',
-    patterns: ['mc_cmd_center', 'mc command center', 'mccc', 'mc_woohoo'],
-    scriptEntryPatterns: ['mc_cmd_center', 'mc_settings'],
-    checkUrl: 'https://deaderpool-mccc.com/',
-    patchNote: 'MC Command Center is a large script mod; check Deaderpool after every Sims 4 update.'
-  },
-  {
-    id: 'better-exceptions',
-    displayName: 'Better Exceptions',
-    category: 'script',
-    patterns: ['betterexceptions', 'better exceptions', 'tmex-betterexceptions'],
-    scriptEntryPatterns: ['tmex_betterexceptions', 'betterexceptions'],
-    checkUrl: 'https://www.patreon.com/TwistedMexi',
-    patchNote: 'Better Exceptions is a diagnostic script mod; keep it updated so scans stay accurate.'
-  },
-  {
-    id: 'wickedwhims',
-    displayName: 'WickedWhims',
-    category: 'script',
-    patterns: ['wickedwhims', 'wicked whims', 'turbodriver_wickedwhims'],
-    scriptEntryPatterns: ['wickedwhims'],
-    checkUrl: 'https://turbodriver.itch.io/wickedwhims',
-    patchNote: 'WickedWhims is a major script mod that frequently updates alongside Sims 4 patches.'
-  },
-  {
-    id: 'wonderfulwhims',
-    displayName: 'WonderfulWhims',
-    category: 'script',
-    patterns: ['wonderfulwhims', 'wonderful whims', 'turbodriver_wonderfulwhims'],
-    scriptEntryPatterns: ['wonderfulwhims'],
-    checkUrl: 'https://turbodriver.itch.io/wonderfulwhims',
-    patchNote: 'WonderfulWhims is a major script mod; check for a fresh version after game updates.'
-  },
-  {
-    id: 'basemental',
-    displayName: 'Basemental Mods',
-    category: 'script',
-    patterns: ['basemental'],
-    scriptEntryPatterns: ['basemental'],
-    checkUrl: 'https://basementalcc.com/',
-    patchNote: 'Basemental script mods commonly need an update after major Sims 4 patches.'
-  },
-  {
-    id: 'lumpinou-rpo',
-    displayName: 'Lumpinou RPO / Toolbox',
-    category: 'script',
-    patterns: ['lumpinou', 'woohoo_wellness', 'rpo_collection'],
-    scriptEntryPatterns: ['lumpinou'],
-    checkUrl: 'https://www.patreon.com/lumpinou',
-    patchNote: 'Lumpinou gameplay mods rely on script modules and often receive quick patch updates.'
-  },
-  {
-    id: 'sacrificial',
-    displayName: 'Sacrificial Mods',
-    category: 'script',
-    patterns: ['sacrificial', 'extremeviolence', 'lifetragedies', 'passionate_romance'],
-    scriptEntryPatterns: ['sacrificial'],
-    checkUrl: 'https://www.sacrificialmods.com/downloads.html',
-    patchNote: 'Sacrificial script mods need both their .ts4script and matching .package files updated together.'
-  },
-  {
-    id: 'simrealist',
-    displayName: 'SimRealist Mods',
-    category: 'script',
-    patterns: ['simrealist', 'snbank', 'privatepractice', 'mortem', 'r_e_simrealist'],
-    scriptEntryPatterns: ['simrealist', 'snb_'],
-    checkUrl: 'https://www.simrealist.com/',
-    patchNote: 'SimRealist checks each of its mods after a Sims 4 patch and lists which ones still work.'
-  },
-  {
-    id: 'littlemssam',
-    displayName: 'LittleMsSam Mods',
-    category: 'script',
-    patterns: ['littlemssam', 'lms_'],
-    scriptEntryPatterns: ['littlemssam', 'lms_'],
-    checkUrl: 'https://www.curseforge.com/members/littlemssam/projects',
-    patchNote: 'LittleMsSam updates small gameplay tweaks frequently after patches.'
-  },
-  {
-    id: 'pandasama',
-    displayName: 'PandaSama Mods',
-    category: 'script',
-    patterns: ['pandasama', 'realistic_childbirth'],
-    scriptEntryPatterns: ['pandasama'],
-    checkUrl: 'https://www.pandasama.com/',
-    patchNote: 'PandaSama gameplay mods often need XML Injector and a fresh update after patches.'
-  }
-]
 
 export const ALLOWED_STATUS_HOSTS = new Set<string>([
   'scarletsrealm.com',
@@ -241,8 +112,14 @@ export const ALLOWED_STATUS_HOSTS = new Set<string>([
   'simrealist.com',
   'www.simrealist.com',
   'pandasama.com',
-  'www.pandasama.com'
+  'www.pandasama.com',
+  'twistedmexi.com',
+  'www.twistedmexi.com',
+  'forums.ea.com'
 ])
+
+/** Hosts allowed for catalog check, patch-date, update-note and removal-risk source URLs. */
+export const SOURCE_HOSTS: ReadonlySet<string> = ALLOWED_STATUS_HOSTS
 
 /** Validates that a link is a clean HTTPS URL on the exact allowed status/creator host list. */
 export function isAllowedStatusUrl(raw: unknown): string | null {
@@ -288,16 +165,24 @@ function isLibraryScriptPath(relPath: string, sig: KnownModSignature): boolean {
  * names and script zip entries count, plus the name CurseForge gives the mod. A folder name never counts, so CC she
  * keeps in a "UI Cheats" folder is never taken for the UI mod.
  */
-export function matchKnownMod(group: ModGroup, groupFiles: readonly ModFile[]): KnownModSignature | null {
-  return matchingSignatures(group, groupFiles)[0] ?? null
+export function matchKnownMod(
+  group: ModGroup,
+  groupFiles: readonly ModFile[],
+  catalog: readonly KnownModSignature[] = KNOWN_MODS
+): KnownModSignature | null {
+  return matchingSignatures(group, groupFiles, catalog)[0] ?? null
 }
 
 /**
  * Every known UI mod in a group, by the same rules as matchKnownMod: a folder can hold UI Cheats and More Columns
  * side by side, and each needs its own check.
  */
-export function matchKnownUiMods(group: ModGroup, groupFiles: readonly ModFile[]): KnownModSignature[] {
-  return matchingSignatures(group, groupFiles).filter((sig) => sig.category === 'ui')
+export function matchKnownUiMods(
+  group: ModGroup,
+  groupFiles: readonly ModFile[],
+  catalog: readonly KnownModSignature[] = KNOWN_MODS
+): KnownModSignature[] {
+  return matchingSignatures(group, groupFiles, catalog).filter((sig) => sig.category === 'ui')
 }
 
 /**
@@ -305,7 +190,11 @@ export function matchKnownUiMods(group: ModGroup, groupFiles: readonly ModFile[]
  * Only .package and .ts4script files count: a mod still sitting in its zip is not installed, and a group with none
  * installed matches nothing, not even by its CurseForge name.
  */
-function matchingSignatures(group: ModGroup, groupFiles: readonly ModFile[]): KnownModSignature[] {
+export function matchingSignatures(
+  group: ModGroup,
+  groupFiles: readonly ModFile[],
+  catalog: readonly KnownModSignature[] = KNOWN_MODS
+): KnownModSignature[] {
   const installedPaths =
     groupFiles.length > 0
       ? groupFiles.filter((f) => f.kind === 'package' || f.kind === 'script').map((f) => f.relPath)
@@ -324,7 +213,7 @@ function matchingSignatures(group: ModGroup, groupFiles: readonly ModFile[]): Kn
     }
   }
 
-  return KNOWN_MODS.filter((sig) => {
+  return catalog.filter((sig) => {
     // A core library is matched only by a script that is it, by its own file name or top-level module. A snippet
     // .package named after it, or a CurseForge add-on whose name mentions it, is a mod that needs it, never the library.
     if (sig.category === 'core-library') {

@@ -7,62 +7,32 @@ import type {
   ModStatusReport,
   Scan
 } from '../../shared/model.ts'
+import type { ModStatusPatchFacts, PatchDayUpdateNote } from '../../shared/patchday.ts'
 import { fileMatchesKnownMod } from '../rules/rules.ts'
-import { KNOWN_MODS, matchKnownMod, matchKnownUiMods, SCARLETS_REALM_URL, type KnownModSignature } from './catalog.ts'
+import {
+  CATALOG_CHECKED_FOR,
+  isAllowedStatusUrl,
+  KNOWN_MODS,
+  KNOWN_PATCHES,
+  matchKnownMod,
+  matchKnownUiMods,
+  PER_UPDATE_NOTES,
+  SCARLETS_REALM_URL,
+  type KnownModSignature,
+  type KnownPatch,
+  type PerUpdateNote
+} from './catalog.ts'
+import { canOpenKindsFor } from './links.ts'
+import { patchAge, patchAtOf, sinceUpdateOf, timeOf } from './since-update.ts'
+import { fitOf, matchingUpdateNote } from './version.ts'
 
-const KNOWN_UI_MODS: readonly KnownModSignature[] = KNOWN_MODS.filter((m) => m.category === 'ui')
+export { patchAge }
 
-function timeOf(iso: string | null | undefined): number {
-  return iso ? Date.parse(iso) : Number.NaN
-}
-
-function newestGroupTime(group: ModGroup, files: readonly ModFile[]): number {
-  let newest = timeOf(group.curseForge?.fileDate)
-  for (const file of files) {
-    const t = timeOf(file.modifiedAt)
-    if (!Number.isNaN(t) && (Number.isNaN(newest) || t > newest)) {
-      newest = t
-    }
-  }
-  return newest
-}
-
-/**
- * How old the mod itself is against the game update. A script mod is watched by its scripts (any one older than the
- * update makes it old, as the crash verdict reads it), a UI mod made of packages only by the files named like it (none named like it: unknown). Fresh
- * CC she drops in the same folder never makes an old mod look new. Other groups keep the newest file of the group.
- */
-function patchAge(
-  group: ModGroup,
-  files: readonly ModFile[],
-  sig: KnownModSignature | null,
-  gameUpdatedMs: number
-): { olderThanPatch: boolean; newerThanPatch: boolean } {
-  const none = { olderThanPatch: false, newerThanPatch: false }
-  if (Number.isNaN(gameUpdatedMs)) return none
-  const scripts = files.filter((f) => f.kind === 'script')
-  // Every known UI mod's own files, not only the first one the folder matched: fresh UI Cheats never hides an old
-  // More Columns package beside it.
-  const matchedUi = files.filter(
-    (f) => (f.kind === 'package' || f.kind === 'script') && KNOWN_UI_MODS.some((uiMod) => fileMatchesKnownMod(f, uiMod))
-  )
-  let watched: readonly ModFile[] | null = null
-  if (scripts.length > 0 || matchedUi.length > 0) {
-    // An old UI package stays old beside a fresh unrelated script.
-    watched = [...new Set([...scripts, ...matchedUi])]
-  } else if (sig?.category === 'ui') {
-    // Nothing named like the mod: unrelated CC never says how old the mod is.
-    return none
-  }
-  if (watched === null) {
-    const groupTime = newestGroupTime(group, files)
-    if (Number.isNaN(groupTime)) return none
-    return { olderThanPatch: groupTime < gameUpdatedMs, newerThanPatch: groupTime >= gameUpdatedMs }
-  }
-  const times = watched.map((f) => timeOf(f.modifiedAt)).filter((t) => !Number.isNaN(t))
-  if (times.length === 0) return none
-  const olderThanPatch = times.some((t) => t < gameUpdatedMs)
-  return { olderThanPatch, newerThanPatch: !olderThanPatch }
+export interface CatalogReportOverrides {
+  catalog?: readonly KnownModSignature[]
+  updateNotes?: readonly PerUpdateNote[]
+  knownPatches?: readonly KnownPatch[]
+  catalogCheckedFor?: string | null
 }
 
 /** One line of the report: a known mod (or the group's other scripts) and the files that are it. */
@@ -102,12 +72,16 @@ function logNamesUnit(named: ReadonlyMap<string, ReadonlySet<string>>, group: Mo
  * and creator page, so an old Better BuildBuy never shows up under fresh UI Cheats' name and MCCC never hides behind
  * Lot 51 Core in one Scripts folder. Scripts no known mod claims get one more line of their own.
  */
-function statusUnitsOf(group: ModGroup, files: readonly ModFile[]): StatusUnit[] {
-  const primary = matchKnownMod(group, files)
-  const uiMods = matchKnownUiMods(group, files)
+function statusUnitsOf(
+  group: ModGroup,
+  files: readonly ModFile[],
+  catalog: readonly KnownModSignature[]
+): StatusUnit[] {
+  const primary = matchKnownMod(group, files, catalog)
+  const uiMods = matchKnownUiMods(group, files, catalog)
   // Other known mods count only by a file of their own, so a name in the folder alone never splits a line off.
   const installedModFiles = files.filter((f) => f.kind === 'script' || f.kind === 'package')
-  const ownFileMods = KNOWN_MODS.filter((sig) => installedModFiles.some((f) => fileMatchesKnownMod(f, sig)))
+  const ownFileMods = catalog.filter((sig) => installedModFiles.some((f) => fileMatchesKnownMod(f, sig)))
   const known = [...new Set([...(primary ? [primary] : []), ...uiMods, ...ownFileMods])]
   if (known.length === 0) return [{ sig: null, files, label: group.label, split: false }]
   const units: StatusUnit[] = known.map((sig) => ({
@@ -128,9 +102,19 @@ function statusUnitsOf(group: ModGroup, files: readonly ModFile[]): StatusUnit[]
 }
 
 /**
- * Pure local post-patch status report built strictly from the current scan (zero network calls).
+ * Pure local post-patch status report built strictly from the current scan and bundled catalog (zero network calls).
  */
-export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModStatusReport {
+export function buildLocalModStatusReport(
+  scan: Scan,
+  checkedAt: IsoTime,
+  overrides?: CatalogReportOverrides
+): ModStatusReport {
+  const catalog = overrides?.catalog ?? KNOWN_MODS
+  const updateNotes = overrides?.updateNotes ?? PER_UPDATE_NOTES
+  const knownPatches = overrides?.knownPatches ?? KNOWN_PATCHES
+  const catalogCheckedFor =
+    overrides?.catalogCheckedFor !== undefined ? overrides.catalogCheckedFor : CATALOG_CHECKED_FOR
+
   const filesByGroup = new Map<string, ModFile[]>()
   for (const file of scan.inventory.files) {
     const list = filesByGroup.get(file.groupId)
@@ -141,14 +125,18 @@ export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModSt
   const logNamed = logNamedFilesOf(scan)
   const hasUiLog = scan.logs.some((log) => log.kind === 'uiException')
   const gameUpdatedMs = timeOf(scan.facts.gameUpdatedAt)
+  const patchAt = patchAtOf(scan, knownPatches)
+  const patchMs = patchAt ? patchAt.ms : Number.NaN
 
   const entries: ModStatusEntry[] = []
 
   for (const group of scan.inventory.groups) {
     const groupFiles = filesByGroup.get(group.id) ?? []
-    if (!matchKnownMod(group, groupFiles) && !group.hasScript) continue
-    for (const unit of statusUnitsOf(group, groupFiles)) {
-      entries.push(localEntry(scan, group, unit, logNamesUnit(logNamed, group, unit), hasUiLog, gameUpdatedMs))
+    if (!matchKnownMod(group, groupFiles, catalog) && !group.hasScript) continue
+    for (const unit of statusUnitsOf(group, groupFiles, catalog)) {
+      entries.push(
+        localEntry(scan, group, unit, logNamesUnit(logNamed, group, unit), hasUiLog, gameUpdatedMs, patchMs, catalog)
+      )
     }
   }
 
@@ -162,6 +150,17 @@ export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModSt
   }
   entries.sort((a, b) => rank[a.status] - rank[b.status] || a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }))
 
+  const matchedNote = matchingUpdateNote(scan.game?.version, updateNotes)
+  const updateNote: PatchDayUpdateNote | null = matchedNote
+    ? {
+        versionPrefix: matchedNote.versionPrefix,
+        kind: matchedNote.kind,
+        title: matchedNote.title,
+        body: matchedNote.body,
+        hasSource: isAllowedStatusUrl(matchedNote.sourceUrl) !== null
+      }
+    : null
+
   return {
     checkedAt,
     gameVersion: scan.game?.version ?? null,
@@ -169,8 +168,8 @@ export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModSt
     onlineStatus: 'idle',
     entries,
     unknownCount: entries.filter((e) => e.status === 'unknown').length,
-    updateNote: null,
-    catalogCheckedFor: null
+    updateNote,
+    catalogCheckedFor
   }
 }
 
@@ -180,17 +179,66 @@ function localEntry(
   unit: StatusUnit,
   logNamed: boolean,
   hasUiLog: boolean,
-  gameUpdatedMs: number
+  gameUpdatedMs: number,
+  patchMs: number,
+  catalog: readonly KnownModSignature[]
 ): ModStatusEntry {
   const { sig, files } = unit
-  const { olderThanPatch, newerThanPatch } = patchAge(group, files, sig, gameUpdatedMs)
+  const fit = fitOf(scan.game?.version, sig?.check)
+  const since = sinceUpdateOf(group, files, sig, patchMs, fit, catalog)
+  const { olderThanPatch, newerThanPatch } = patchAge(group, files, sig, gameUpdatedMs, catalog)
+
+  const patch: ModStatusPatchFacts = {
+    checkedFor: sig?.check?.gameVersion ?? null,
+    newSinceUpdate: since.newSinceUpdate,
+    removalRisk: sig?.removalRisk
+      ? { note: sig.removalRisk.note, hasSource: isAllowedStatusUrl(sig.removalRisk.sourceUrl) !== null }
+      : null,
+    canOpen: canOpenKindsFor(group, sig)
+  }
 
   let status: ModPatchStatus = 'unknown'
+  let source: ModStatusEntry['source'] = 'local-rules'
   let note = sig?.patchNote ?? 'Script mod — check the creator page after a Sims 4 update if you see errors.'
 
   if (logNamed) {
     status = 'broken'
+    source = 'local-rules'
     note = 'Mentioned in a recent Sims 4 error log. Set it aside or check the creator page for an updated version.'
+  } else if (fit === 'not-checked-yet' && sig?.check) {
+    // Per-version reset: her game is newer than check.gameVersion, so never show the stale verdict.
+    status = 'not-checked'
+    source = 'catalog'
+    note = `Not checked for this update yet (last checked for ${sig.check.gameVersion}). Check the creator page before using it.`
+  } else if (fit === 'checked' && sig?.check) {
+    source = 'catalog'
+    const check = sig.check
+    if (check.verdict === 'broken') {
+      const checkedOnEndMs = Date.parse(`${check.checkedOn}T23:59:59.999Z`)
+      if (
+        since.newSinceUpdate === 'yes' &&
+        !Number.isNaN(since.modDateMs) &&
+        !Number.isNaN(checkedOnEndMs) &&
+        since.modDateMs > checkedOnEndMs
+      ) {
+        status = 'unknown'
+        note = `Reported broken on ${check.checkedOn}; your copy is newer than that check. It may be the fix.`
+      } else {
+        status = 'broken'
+        note = `Reported broken for this update (checked ${check.checkedOn}).`
+      }
+    } else if (check.verdict === 'updated') {
+      if (since.newSinceUpdate === 'yes') {
+        status = 'updated'
+        note = 'A fixed version is out, and your copy is newer than the update.'
+      } else {
+        status = 'update-needed'
+        note = `A fixed version is out${check.goodVersion ? ` (${check.goodVersion})` : ''}. Get it from the creator's page.`
+      }
+    } else {
+      status = 'cleared'
+      note = `Checked for this update${check.goodVersion ? ` (${check.goodVersion})` : ''}: it works as it is.`
+    }
   } else if (sig?.category === 'ui' && (scan.symptom === 'broken-ui' || hasUiLog || olderThanPatch)) {
     status = 'update-needed'
     note = sig.patchNote
@@ -212,10 +260,10 @@ function localEntry(
     knownModId: sig?.id ?? null,
     category: sig?.category ?? (group.hasScript ? 'script' : 'other'),
     status,
-    source: 'local-rules',
+    source,
     note,
     checkUrl: sig?.checkUrl ?? SCARLETS_REALM_URL,
-    patch: null
+    patch
   }
 }
 
