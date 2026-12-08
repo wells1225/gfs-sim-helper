@@ -17,13 +17,16 @@ export function Progress({
     <ProgressPrimitive.Root
       data-slot="progress"
       value={clamped}
-      className={cn('relative h-2.5 w-full overflow-hidden rounded-full bg-secondary', className)}
+      className={cn(
+        'relative h-2.5 w-full overflow-hidden rounded-full bg-secondary forced-colors:border forced-colors:border-[CanvasText]',
+        className
+      )}
       {...props}
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
         className={cn(
-          'h-full w-full flex-1 rounded-full bg-primary transition-transform duration-300 ease-out',
+          'h-full w-full flex-1 rounded-full bg-primary transition-transform duration-300 ease-out forced-colors:bg-[Highlight]',
           clamped === null && !quiet && 'motion-progress-indeterminate opacity-80',
           clamped === null && quiet && 'opacity-70',
           activeDeterminate && 'motion-progress-sheen'

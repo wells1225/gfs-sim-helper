@@ -26,6 +26,7 @@
   --destructive-foreground: oklch(0.99 0.005 26);
   --border: oklch(0.896 0.016 76);
   --input: oklch(0.865 0.018 76);
+  --control-border: oklch(0.60 0.012 90);
   --ring: oklch(0.475 0.078 145);
 
   /* Severity & status tokens */
@@ -75,6 +76,7 @@
     --destructive-foreground: oklch(0.17 0.02 26);
     --border: oklch(0.355 0.02 60);
     --input: oklch(0.38 0.022 60);
+    --control-border: oklch(0.60 0.015 170);
     --ring: oklch(0.735 0.082 144);
 
     --severity-stop: oklch(0.74 0.15 26);
@@ -123,6 +125,7 @@
   --destructive-foreground: oklch(0.17 0.02 26);
   --border: oklch(0.355 0.02 60);
   --input: oklch(0.38 0.022 60);
+  --control-border: oklch(0.60 0.015 170);
   --ring: oklch(0.735 0.082 144);
 
   --severity-stop: oklch(0.74 0.15 26);
@@ -187,6 +190,7 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-control-border: var(--control-border);
   --color-ring: var(--ring);
 
   --color-severity-stop: var(--severity-stop);
@@ -844,4 +848,17 @@ html[data-reduce-motion='true'] .motion-creation-card-wrap[data-open='false']:ho
 html[data-reduce-motion='true'] .motion-creation-card-wrap[data-open='false']:focus-within > .motion-creation-card,
 html[data-reduce-motion='true'] .motion-tilt-preview {
   transform: none !important;
+}
+
+@media (forced-colors: active) {
+  [data-slot='switch'],
+  [data-slot='progress'],
+  [data-slot='badge'] {
+    border: 1px solid CanvasText;
+  }
+
+  [aria-current] {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
 }
