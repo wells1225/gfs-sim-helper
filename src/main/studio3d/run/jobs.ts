@@ -172,6 +172,9 @@ export function createJobManager(deps: JobDeps): JobManager {
         if (outcome.boundary !== BOUNDARY[profile]) {
           return { status: 'failed', why: 'launcher', jobId, detail: `boundary ${outcome.boundary}`, message: JOB_MESSAGES.launcher }
         }
+        if (outcome.detail !== undefined && outcome.detail !== '') {
+          return { status: 'failed', why: 'launcher', jobId, detail: outcome.detail, message: JOB_MESSAGES.launcher }
+        }
         return { status: 'done', jobId, exitCode: outcome.exitCode, workDir }
       case 'timeout':
       case 'memory':
@@ -206,8 +209,9 @@ export function createJobManager(deps: JobDeps): JobManager {
       }
       const job: Job = { controller: new AbortController(), stopWhy: null }
       current = job
-      const letGo = usesGpu(request.kind) ? deps.holdGpuJob() : () => undefined
+      let letGo: () => void = () => undefined
       try {
+        if (usesGpu(request.kind)) letGo = deps.holdGpuJob()
         return await runJob(request, job, deps.newId())
       } finally {
         letGo()

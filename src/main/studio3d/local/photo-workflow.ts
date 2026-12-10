@@ -283,6 +283,7 @@ export async function handlePhotoCreate(
       })
       .catch(() => null)
     if (saved === null) return failed('error', PHOTO_MESSAGES.notSaved)
+    if (runs.cancelled(item.jobId)) return stopped()
     deps.emit(progress(PHOTO_STEPS))
     return { status: 'ready', project: saved }
   } finally {

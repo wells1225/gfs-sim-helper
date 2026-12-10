@@ -342,6 +342,18 @@ export function themePackHandlers(ctx: AppContext, options: ThemePackHandlerOpti
       const controller = new AbortController()
       active.set(item.packId, controller)
       try {
+        // Re-check inside the pack lock before any paid call so a pack built after previewing cannot waste AI spend.
+        const blocked = await oneAtATime(
+          themePackLock(ctx.paths.stateDir, item.packId),
+          async (): Promise<ThemePackPlanOutcome | null> => {
+            const got = await store.get(item.packId)
+            if (!got.ok) return { status: 'failed', message: NOT_SAVED, spentCents: 0 }
+            if (got.stored !== null && got.stored.version > 0) return { status: 'failed', message: ALREADY_MADE, spentCents: 0 }
+            return null
+          }
+        )
+        if (blocked !== null) return blocked
+        if (controller.signal.aborted) return { status: 'cancelled', spentCents: 0 }
         const result = await planner().plan({ packId: item.packId, idea: item.idea, signal: controller.signal })
         switch (result.status) {
           case 'refused':

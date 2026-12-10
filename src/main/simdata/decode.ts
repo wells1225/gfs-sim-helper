@@ -5,6 +5,7 @@ import {
   DATA_TYPE_LAYOUT,
   DataType,
   EMPTY_NAME_HASH,
+  HEADER_SIZE,
   RELOFFSET_NULL,
   SCHEMA_COLUMN_SIZE,
   SCHEMA_SIZE,
@@ -80,7 +81,11 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
   if (String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!) !== 'DATA') fail('missing "DATA" magic')
   const version = view.getUint32(4, true)
   if (version !== SIMDATA_VERSION_100 && version !== SIMDATA_VERSION_101) fail(`unsupported version 0x${version.toString(16)}`)
-  if (version === SIMDATA_VERSION_101) need(24, 4, 'header pack field')
+  const headerSize = version === SIMDATA_VERSION_101 ? HEADER_SIZE : 24
+  if (version === SIMDATA_VERSION_101) {
+    need(24, 8, 'header pack and reserved fields')
+    if (view.getUint32(28, true) !== 0) fail('header reserved bytes must be 0')
+  }
   const pack = version === SIMDATA_VERSION_101 ? view.getUint32(24, true) : 0
   const numTables = view.getInt32(12, true)
   const numSchemas = view.getInt32(20, true)
@@ -135,6 +140,7 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
       const type = view.getUint16(col + 8, true)
       if (!isDataTypeCode(type)) fail(`column "${colName}" has invalid data type ${type}`)
       if (type === DataType.VARIANT && version < SIMDATA_VERSION_101) fail('VARIANT requires version 0x101')
+      if (view.getInt32(col + 16, true) !== RELOFFSET_NULL) fail(`column "${colName}" schema offset must be null`)
       columns.push({ name: colName, type: type as DataTypeCode, flags: view.getUint16(col + 10, true), offset: view.getUint32(col + 12, true) })
     }
     // Layout order is row-offset order; it must reproduce the stored offsets, size and schema hash exactly.
@@ -189,13 +195,15 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
     }
   }
 
-  assertDisjoint(
-    [...raw, ...(charTable === null ? [] : [charTable])]
-      .filter((table) => table.rowCount > 0)
-      .map((table): [number, number] => [table.rowPos, table.rowPos + table.rowSize * table.rowCount]),
-    'table rows',
-    fail
-  )
+  const sectionRanges: [number, number][] = [[0, headerSize]]
+  if (numTables > 0) sectionRanges.push([tablePos!, tablePos! + numTables * TABLE_INFO_SIZE])
+  if (numSchemas > 0) sectionRanges.push([schemaPos!, schemaPos! + numSchemas * SCHEMA_SIZE])
+  sectionRanges.push(...columnRanges)
+  const rowRanges = [...raw, ...(charTable === null ? [] : [charTable])]
+    .filter((table) => table.rowCount > 0)
+    .map((table): [number, number] => [table.rowPos, table.rowPos + table.rowSize * table.rowCount])
+  assertDisjoint(rowRanges, 'table rows', fail)
+  assertDisjoint([...sectionRanges, ...rowRanges], 'resource sections', fail)
 
   const resolveRow = (address: number, span: number, what: string): RowRef => {
     for (let t = 0; t < raw.length; t += 1) {
@@ -259,7 +267,10 @@ export function decodeSimData(input: Uint8Array): SimDataDocument {
       case DataType.VECTOR: {
         const address = target(at, what)
         const count = view.getUint32(at + 4, true)
-        if (count === 0) return { ref: null, count }
+        if (count === 0) {
+          if (address !== null) fail(`${what} has 0 elements but a non-null offset`)
+          return { ref: null, count }
+        }
         if (address === null) fail(`${what} has ${count} elements but a null offset`)
         return { ref: resolveRow(address!, count, what), count }
       }

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
@@ -50,5 +51,32 @@ describe('Blender Python harness generation (freshness & pins)', () => {
       expect(typeof data).toBe('string')
       expect(Buffer.byteLength(data as string, 'utf8')).toBe(pinned[i]!.bytes)
     }
+  })
+
+  it('harness.py fails closed on real Python when guardModule is missing, empty, or not a plain filename', () => {
+    const probe = spawnSync('python3', ['--version'], { encoding: 'utf8' })
+    if (probe.status !== 0) return
+
+    const harness = HARNESS_FILES.find((file) => file.name === HARNESS_ENTRY)!
+    // Extract _install_guard from harness.py and run it directly without requiring bpy.
+    const start = harness.source.indexOf('def _install_guard(')
+    const end = harness.source.indexOf('\ndef _run_bpy_script(', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const snippet = harness.source.slice(start, end)
+    const script = [
+      'import importlib.util, os',
+      snippet,
+      'for bad in (None, "", "../guard.py", "sub/guard.py"):',
+      '    try:',
+      '        _install_guard("/tmp", bad, "/tmp")',
+      '        raise AssertionError(f"expected RuntimeError for {bad!r}")',
+      '    except RuntimeError as exc:',
+      '        assert "guardModule" in str(exc), str(exc)',
+      'print("ok")'
+    ].join('\n')
+    const run = spawnSync('python3', ['-c', script], { encoding: 'utf8' })
+    expect(run.status, run.stderr).toBe(0)
+    expect(run.stdout.trim()).toBe('ok')
   })
 })

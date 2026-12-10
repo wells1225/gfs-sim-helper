@@ -251,6 +251,18 @@ describe('cancel that lands outside a running job', () => {
     await expect(handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).rejects.toThrow('boom')
     expect(runs.begin('next')).toBe(true)
   })
+
+  it('returns cancelled when cancel lands during save', async () => {
+    const runs = createPhotoRuns(() => false)
+    const { deps, events } = makeDeps({
+      save: async () => {
+        runs.cancel(ITEM.jobId)
+        return PROJECT
+      }
+    })
+    expect(await handlePhotoCreate(ITEM, PROJECT.id, deps, runs)).toMatchObject({ status: 'failed', why: 'cancelled' })
+    expect(events.some((e) => e.done === e.total)).toBe(false)
+  })
 })
 
 describe('cancel between steps', () => {

@@ -133,4 +133,27 @@ describe('pure-TS PNG and GLB reader/writer', () => {
 
     expect(() => parseGlb(glb)).toThrow(/already visited|parent|DAG/i)
   })
+
+  it('throws a labelled parse error rather than a raw TypeError when primitives or attributes are missing', () => {
+    const makeGlb = (docObj: unknown): Uint8Array => {
+      const jsonBytes = new TextEncoder().encode(JSON.stringify(docObj))
+      const paddedLen = (jsonBytes.length + 3) & ~3
+      const glb = new Uint8Array(12 + 8 + paddedLen)
+      const view = new DataView(glb.buffer)
+      view.setUint32(0, 0x46546c67, true)
+      view.setUint32(4, 2, true)
+      view.setUint32(8, glb.length, true)
+      view.setUint32(12, paddedLen, true)
+      view.setUint32(16, 0x4e4f534a, true)
+      glb.set(jsonBytes, 20)
+      for (let i = jsonBytes.length; i < paddedLen; i += 1) glb[20 + i] = 0x20
+      return glb
+    }
+
+    const noPrims = makeGlb({ asset: { version: '2.0' }, meshes: [{}] })
+    expect(() => parseGlb(noPrims)).toThrow(/missing primitives/i)
+
+    const noAttrs = makeGlb({ asset: { version: '2.0' }, meshes: [{ primitives: [{}] }] })
+    expect(() => parseGlb(noAttrs)).toThrow(/missing attributes/i)
+  })
 })

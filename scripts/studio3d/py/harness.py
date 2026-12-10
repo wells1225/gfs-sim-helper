@@ -54,10 +54,10 @@ def _import_mesh_file(mesh_path):
         raise RuntimeError(f"Unsupported input mesh extension: {ext}")
 
 
-def _install_optional_guard(input_dir, guard_name, work_dir):
-    """Loads pinned in-process audit guard module (PR 3D-8) and fails closed if install() is missing."""
-    if not guard_name:
-        return
+def _install_guard(input_dir, guard_name, work_dir):
+    """Loads pinned in-process audit guard module and fails closed if missing or install() is absent."""
+    if not guard_name or not isinstance(guard_name, str) or os.path.basename(guard_name) != guard_name:
+        raise RuntimeError("bpy-script requires a pinned guardModule.")
     guard_path = os.path.join(input_dir, guard_name)
     spec = importlib.util.spec_from_file_location("studio3d_guard", guard_path)
     if spec is None or spec.loader is None:
@@ -71,12 +71,12 @@ def _install_optional_guard(input_dir, guard_name, work_dir):
 
 
 def _run_bpy_script(input_dir, script_name, guard_name, work_dir):
-    """Reads user bpy script, installs optional audit guard, then runs script in isolated globals."""
+    """Reads user bpy script, installs required audit guard, then runs script in isolated globals."""
     script_path = os.path.join(input_dir, script_name)
     with open(script_path, "r", encoding="utf-8") as handle:
         source = handle.read()
     code = compile(source, script_name, "exec")
-    _install_optional_guard(input_dir, guard_name, work_dir)
+    _install_guard(input_dir, guard_name, work_dir)
     ns = {"__name__": "__main__", "__file__": script_path}
     exec(code, ns, ns)
 
