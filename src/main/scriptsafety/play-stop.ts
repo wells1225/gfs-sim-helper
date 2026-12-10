@@ -2,10 +2,13 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CORE_CAPS, SCRIPT_SAFETY_READY, type RiskyScript } from '../../shared/corebundle.ts'
 import type { AppContext } from '../ports.ts'
+import { getLastRiskyForFolder, rememberRiskyForFolder } from './index.ts'
 
 export interface RiskyNowOptions {
   enabled?: boolean
 }
+
+const lastRiskyByCtx = new WeakMap<AppContext, { folderKey: string; risky: readonly RiskyScript[] }>()
 
 function normalizeFolder(folderPath: string): string {
   return folderPath.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
@@ -35,8 +38,9 @@ async function readActiveFolderPath(stateDir: string): Promise<string | null> {
 
 /**
  * Pillar 2 Play stop check (§5.2.5).
- * Reads `ctx.session.scan?.scriptSafety`, verifies the active folder matches, and `stat`s up to
- * `CORE_CAPS.maxRiskyShown` listed files to keep those still present in `Mods/`.
+ * Reads `ctx.session.scan?.scriptSafety` (falling back to the last known session risky list for the active folder if
+ * a fix cleared `ctx.session.scan`), verifies the active folder matches, and `stat`s listed files in `Mods/` before
+ * capping the returned list at `CORE_CAPS.maxRiskyShown`.
  * Never rescans and always fails open (`[]`) on any error.
  */
 export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): Promise<RiskyScript[]> {
@@ -44,18 +48,43 @@ export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): 
 
   try {
     const scan = ctx.session.scan
-    if (!scan) return []
-
-    const report = scan.scriptSafety
-    if (!report || report.status === 'off' || report.risky.length === 0) return []
-
     const activeFolder = await readActiveFolderPath(ctx.paths.stateDir)
-    if (activeFolder !== null && normalizeFolder(activeFolder) !== normalizeFolder(scan.folder.path)) {
-      return []
+
+    let targetFolder: string | null = null
+    let candidates: readonly RiskyScript[] = []
+
+    if (scan) {
+      if (activeFolder !== null && normalizeFolder(activeFolder) !== normalizeFolder(scan.folder.path)) {
+        return []
+      }
+      const report = scan.scriptSafety
+      if (!report || report.status === 'off' || report.risky.length === 0) {
+        lastRiskyByCtx.delete(ctx)
+        rememberRiskyForFolder(scan.folder.path, [])
+        return []
+      }
+      targetFolder = scan.folder.path
+      candidates = report.risky
+      lastRiskyByCtx.set(ctx, { folderKey: normalizeFolder(scan.folder.path), risky: [...report.risky] })
+      rememberRiskyForFolder(scan.folder.path, report.risky)
+    } else if (activeFolder !== null) {
+      const activeKey = normalizeFolder(activeFolder)
+      const fromCtx = lastRiskyByCtx.get(ctx)
+      if (fromCtx && fromCtx.folderKey === activeKey) {
+        targetFolder = activeFolder
+        candidates = fromCtx.risky
+      } else {
+        const fromFolder = getLastRiskyForFolder(activeFolder)
+        if (fromFolder.length > 0) {
+          targetFolder = activeFolder
+          candidates = fromFolder
+        }
+      }
     }
 
-    const candidates = report.risky.slice(0, CORE_CAPS.maxRiskyShown)
-    const modsDir = join(scan.folder.path, 'Mods')
+    if (targetFolder === null || candidates.length === 0) return []
+
+    const modsDir = join(targetFolder, 'Mods')
     const stillPresent: RiskyScript[] = []
 
     for (const item of candidates) {
@@ -63,6 +92,7 @@ export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): 
       const info = await stat(join(modsDir, item.relPath)).catch(() => null)
       if (info?.isFile()) {
         stillPresent.push(item)
+        if (stillPresent.length >= CORE_CAPS.maxRiskyShown) break
       }
     }
 

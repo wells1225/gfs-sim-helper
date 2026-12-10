@@ -830,4 +830,96 @@ describe('inspectPackageFile measure option (v0.10.0 §3.5)', () => {
     expect(calls).toBe(0)
     expect(junkInspected.perf).toBeNull()
   })
+
+  it('deduplicates aliased English STBL ranges, rejects overlapping STBL ranges, and caps decoded STBL count', async () => {
+    const dir = await makeTempDir('cc-stbl-cap-')
+    const nameHash = 0x12345678
+    const enStbl = buildTestStbl([{ key: nameHash, text: 'Aliased Lamp' }])
+    const itemInst = 0x00000001000000a1n
+    const donor = shippedDonorProfile('lamp')
+    const cobj = encodeCobj({
+      config: donor.cobj,
+      nameHash,
+      descriptionHash: 0,
+      price: 50,
+      catalogGroup: itemInst,
+      colors: [0xffeeddcc],
+      swatchColorsSortPriority: 0
+    })
+
+    // Build a DBPF with 120 distinct English STBL index entries ALL pointing at the exact same stored byte range.
+    const stblCount = 120
+    const totalEntries = stblCount + 1
+    const stblOffset = 96
+    const cobjOffset = stblOffset + enStbl.byteLength
+    const indexOffset = cobjOffset + cobj.byteLength
+    const indexSize = 4 + totalEntries * 32
+    const aliasedBuf = new Uint8Array(indexOffset + indexSize)
+    aliasedBuf.set([0x44, 0x42, 0x50, 0x46], 0)
+    const hdr = new DataView(aliasedBuf.buffer)
+    hdr.setUint32(4, 2, true)
+    hdr.setUint32(8, 1, true)
+    hdr.setUint32(36, totalEntries, true)
+    hdr.setUint32(40, indexOffset, true)
+    hdr.setUint32(44, indexSize, true)
+    hdr.setBigUint64(64, BigInt(indexOffset), true)
+    aliasedBuf.set(enStbl, stblOffset)
+    aliasedBuf.set(cobj, cobjOffset)
+    const idxView = new DataView(aliasedBuf.buffer, indexOffset, indexSize)
+    idxView.setUint32(0, 0, true)
+    let pos = 4
+    for (let i = 0; i < stblCount; i += 1) {
+      idxView.setUint32(pos, CC_TYPES.STBL, true)
+      idxView.setUint32(pos + 4, 0x80000000, true)
+      idxView.setUint32(pos + 8, 0x00000000, true)
+      idxView.setUint32(pos + 12, i + 1, true)
+      idxView.setUint32(pos + 16, stblOffset, true)
+      idxView.setUint32(pos + 20, enStbl.byteLength | 0x80000000, true)
+      idxView.setUint32(pos + 24, enStbl.byteLength, true)
+      idxView.setUint16(pos + 28, CC_COMPRESSION.NONE, true)
+      idxView.setUint16(pos + 30, 1, true)
+      pos += 32
+    }
+    idxView.setUint32(pos, CC_TYPES.COBJ, true)
+    idxView.setUint32(pos + 4, 0, true)
+    idxView.setUint32(pos + 8, Number((itemInst >> 32n) & 0xffffffffn), true)
+    idxView.setUint32(pos + 12, Number(itemInst & 0xffffffffn), true)
+    idxView.setUint32(pos + 16, cobjOffset, true)
+    idxView.setUint32(pos + 20, cobj.byteLength | 0x80000000, true)
+    idxView.setUint32(pos + 24, cobj.byteLength, true)
+    idxView.setUint16(pos + 28, CC_COMPRESSION.NONE, true)
+    idxView.setUint16(pos + 30, 1, true)
+
+    const aliasedPath = join(dir, 'aliased-stbl.package')
+    await writeFile(aliasedPath, aliasedBuf)
+    const aliasedInspected = await inspectPackageFile(aliasedPath)
+    expect(aliasedInspected.read).toBe('ok')
+    expect(aliasedInspected.items[0]?.name).toBe('Aliased Lamp')
+    expect(aliasedInspected.itemsTruncated).toBe(true)
+
+    // Overlapping (partially intersecting) STBL ranges must be rejected and mark itemsTruncated.
+    const overlapBuf = new Uint8Array(aliasedBuf.byteLength)
+    overlapBuf.set(aliasedBuf)
+    const ovIdx = new DataView(overlapBuf.buffer, indexOffset, indexSize)
+    // Shift second STBL entry by +1 byte so it partially overlaps the first STBL range.
+    ovIdx.setUint32(4 + 32 + 16, stblOffset + 1, true)
+    ovIdx.setUint32(4 + 32 + 20, (enStbl.byteLength - 1) | 0x80000000, true)
+    ovIdx.setUint32(4 + 32 + 24, enStbl.byteLength - 1, true)
+    const overlapPath = join(dir, 'overlap-stbl.package')
+    await writeFile(overlapPath, overlapBuf)
+    const overlapInspected = await inspectPackageFile(overlapPath)
+    expect(overlapInspected.itemsTruncated).toBe(true)
+
+    // Distinct non-overlapping STBL resources past maxStblResources are capped and mark itemsTruncated.
+    const manyStbls = Array.from({ length: 5 }, (_, i) => ({
+      type: CC_TYPES.STBL,
+      group: 0x80000000,
+      instance: BigInt(i + 1),
+      rawBytes: buildTestStbl([{ key: 0x100 + i, text: `Name ${i}` }])
+    }))
+    const cappedPath = join(dir, 'many-stbl.package')
+    await writeFile(cappedPath, buildDbpf(manyStbls))
+    expect((await inspectPackageFile(cappedPath, { maxStblResources: 5 })).itemsTruncated).toBe(false)
+    expect((await inspectPackageFile(cappedPath, { maxStblResources: 2 })).itemsTruncated).toBe(true)
+  })
 })

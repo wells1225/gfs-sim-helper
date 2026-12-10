@@ -6,8 +6,17 @@ import { readGameVersionFromTxt } from '../locate/game-install.ts'
 import type { GateResult, WriteOp } from '../ports.ts'
 import { freeBytes as diskFreeBytes } from '../safety/disk.ts'
 import { copiesToKeep } from './keep.ts'
-import { isSafeId } from '../safety/where.ts'
-import { askGame, COPY_FILE, isSimsFolder, listSaveCopies, SAVE_NAME, type SaveCopyDeps } from './store.ts'
+import { isSafeId, samePath } from '../safety/where.ts'
+import {
+  askGame,
+  COPY_FILE,
+  COPY_META_FILE,
+  isSimsFolder,
+  listSaveCopies,
+  readCopyFolderPath,
+  SAVE_NAME,
+  type SaveCopyDeps
+} from './store.ts'
 
 export { listSaveCopies, readSaveCopy, type SaveCopyDeps } from './store.ts'
 
@@ -181,7 +190,15 @@ export async function makeSaveCopy(
     written = await deps.gate.run({
       reason: 'save-copy',
       folderPath: null,
-      ops: [{ op: 'write', path: join(copyDir, COPY_FILE), data: `${JSON.stringify(copy, null, 2)}\n`, mode: 'create' }]
+      ops: [
+        {
+          op: 'write',
+          path: join(copyDir, COPY_META_FILE),
+          data: `${JSON.stringify({ folderPath }, null, 2)}\n`,
+          mode: 'create'
+        },
+        { op: 'write', path: join(copyDir, COPY_FILE), data: `${JSON.stringify(copy, null, 2)}\n`, mode: 'create' }
+      ]
     })
   } catch {
     written = { status: 'failed', opsDone: 0, detail: 'the gate threw' }
@@ -190,12 +207,12 @@ export async function makeSaveCopy(
     await removeFolder(deps, copyDir)
     return refused('error')
   }
-  if (copy.status === 'checked') {
-    try {
-      await pruneCopies(deps, copy.id)
-    } catch {
-      // an old copy kept a little longer is no harm
-    }
+  // Always prune older copies outside the keep set (never pruning the just-made copy), so broken copies
+  // never accumulate without bound and never evict usable checked copies.
+  try {
+    await pruneCopies(deps, copy.id)
+  } catch {
+    // an old copy kept a little longer is no harm
   }
   return { kind: 'done', copy }
 }
@@ -208,13 +225,19 @@ export async function copyBeforeChange(deps: SaveCopyDeps, folderPath: string | 
   try {
     const now = deps.clock.now().getTime()
     const copies = await listSaveCopies(deps.paths)
-    const recent = copies.some(
+    let recent = false
+    for (const copy of copies) {
       // A broken copy cannot be put back, so it does not count.
-      (copy) =>
-        copy.reason === 'before-change' &&
-        copy.status === 'checked' &&
-        Math.abs(now - Date.parse(copy.at)) < BEFORE_CHANGE_EVERY_MS
-    )
+      if (copy.reason !== 'before-change' || copy.status !== 'checked') continue
+      const ageMs = now - Date.parse(copy.at)
+      if (!(ageMs >= 0 && ageMs < BEFORE_CHANGE_EVERY_MS)) continue
+      if (folderPath !== null) {
+        const copyFolder = await readCopyFolderPath(deps.paths, copy.id)
+        if (copyFolder !== null && !samePath(copyFolder, folderPath)) continue
+      }
+      recent = true
+      break
+    }
     if (recent) return
     await makeSaveCopy(deps, folderPath, 'before-change')
   } catch {

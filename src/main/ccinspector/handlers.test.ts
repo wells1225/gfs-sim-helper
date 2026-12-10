@@ -515,4 +515,61 @@ describe('ccInspectorHandlers v0.10.0 seams (docs/plan/v0.10.0-cc-perf-and-towni
     expect(ctx.ccInspector!.eaIndex(summary.snapshotId)).toEqual({ state: 'unavailable' })
     expect(ctx.ccInspector!.casPackages(summary.snapshotId)).toBeNull()
   })
+
+  it('enforces the global maxItems cap early during build so later packages do not materialize unbounded items', async () => {
+    const dir = await makeTempDir('cc-global-cap-')
+    const specPath = join(import.meta.dirname, '../../../scripts/fixtures/specs/v08-cc-inspector.json')
+    await generateFixture(await loadSpec(specPath), dir)
+
+    const simsFolder = join(dir, 'Users', 'Player', 'Documents', 'Electronic Arts', 'The Sims 4')
+    const gameInstall = join(dir, 'Program Files', 'EA Games', 'The Sims 4')
+    const modsDir = join(simsFolder, 'Mods')
+    const inv = await buildInventory({ modsDir, curseForgeInstanceFile: null })
+
+    const ctx = createContext({
+      host: makeFakeHost(dir),
+      paths: appPaths({
+        localAppData: join(dir, 'local'),
+        appData: join(dir, 'roaming'),
+        desktopDir: join(dir, 'desktop'),
+        env: {}
+      }),
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (t) => Buffer.from(t, 'utf8'),
+        decryptString: (d) => Buffer.from(d).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+
+    const baseScan = sampleScan()
+    ctx.session.scan = {
+      ...baseScan,
+      id: 'scan-cap',
+      folder: { ...baseScan.folder, path: simsFolder },
+      game: { path: gameInstall, version: '1.130.60.1030', packs: ['EP01', 'GP02'] },
+      inventory: inv
+    }
+
+    ctx.ccInspector = undefined
+    const handlers = ccInspectorHandlers(ctx, { enabled: true, maxItems: 2 })
+    const built = await handlers['ccinspector:build']({})
+    expect(built.status).toBe('done')
+    if (built.status !== 'done') return
+
+    expect(built.snapshot.items).toBe(2)
+    expect(built.snapshot.truncated).toBe(true)
+    expect(built.snapshot.meshCheck).toEqual({ state: 'off', why: 'too-many' })
+
+    const page = await handlers['ccinspector:items']({
+      snapshotId: built.snapshot.snapshotId,
+      page: 0,
+      pageSize: 50
+    })
+    expect(page.status).toBe('ok')
+    if (page.status !== 'ok') return
+    expect(page.total).toBe(2)
+    expect(page.items).toHaveLength(2)
+  })
 })

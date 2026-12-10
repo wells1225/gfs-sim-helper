@@ -13,8 +13,8 @@ const CF_GROUP_ID = /^cf:(\d+)$/i
 const MOD_FILE_EXT = /\.(package|ts4script)$/i
 
 interface ModsIndex {
-  /** Lowercased basename -> newest mtimeMs among matching files in Mods/ (.package / .ts4script only). */
-  baseNames: Map<string, number>
+  /** Lowercased normalized relPath under Mods/ -> mtimeMs (.package / .ts4script only). */
+  relPaths: Map<string, number>
 }
 
 function isModFileName(pathOrName: string): boolean {
@@ -80,15 +80,15 @@ async function readVersionChangeTimeMs(ctx: AppContext): Promise<number | null> 
 }
 
 async function collectModsIndex(modsDir: string): Promise<ModsIndex> {
-  const baseNames = new Map<string, number>()
+  const relPaths = new Map<string, number>()
 
   let modsRealRoot: string
   try {
     const rootInfo = await stat(modsDir)
-    if (!rootInfo.isDirectory()) return { baseNames }
+    if (!rootInfo.isDirectory()) return { relPaths }
     modsRealRoot = await realpath(modsDir)
   } catch {
-    return { baseNames }
+    return { relPaths }
   }
 
   const visitedDirs = new Set<string>([normalizePathKey(modsRealRoot)])
@@ -123,10 +123,10 @@ async function collectModsIndex(modsDir: string): Promise<ModsIndex> {
         try {
           const info = await lstat(fullPath)
           if (!info.isFile()) continue
-          const lowerBase = entry.name.toLowerCase()
-          const prev = baseNames.get(lowerBase)
+          const lowerRel = normalizeSlashPath(relPath).toLowerCase()
+          const prev = relPaths.get(lowerRel)
           if (prev === undefined || info.mtimeMs > prev) {
-            baseNames.set(lowerBase, info.mtimeMs)
+            relPaths.set(lowerRel, info.mtimeMs)
           }
         } catch {
           // Skip unreadable file
@@ -136,7 +136,35 @@ async function collectModsIndex(modsDir: string): Promise<ModsIndex> {
   }
 
   await walk(modsDir, '', 0)
-  return { baseNames }
+  return { relPaths }
+}
+
+/**
+ * Relative paths under Mods/ that CurseForge's own metadata attributes to this entry for a given file basename.
+ * Never matches an arbitrary same-basename file sitting in an unrelated folder.
+ */
+function addonCandidateRelPaths(addon: CurseForgeAddon, lowerBase: string): string[] {
+  if (lowerBase === '') return []
+  const candidates = new Set<string>()
+  const diskRel = normalizeSlashPath(addon.fileNameOnDisk).toLowerCase()
+  const slash = diskRel.lastIndexOf('/')
+  const diskDir = slash >= 0 ? diskRel.slice(0, slash) : ''
+
+  if (diskRel !== '' && baseNameOf(diskRel) === lowerBase) {
+    candidates.add(diskRel)
+  }
+  for (const modName of addon.moduleNames) {
+    const normMod = normalizeSlashPath(modName).toLowerCase()
+    if (normMod === '' || baseNameOf(normMod) !== lowerBase) continue
+    if (normMod.includes('/')) {
+      candidates.add(normMod)
+    } else if (diskDir !== '') {
+      candidates.add(`${diskDir}/${normMod}`)
+    } else {
+      candidates.add(normMod)
+    }
+  }
+  return [...candidates]
 }
 
 /**
@@ -145,12 +173,11 @@ async function collectModsIndex(modsDir: string): Promise<ModsIndex> {
  * copy in holding too), or with no mod-file move at all, is never back. A moved mod file is accounted for when:
  * (a) a file sits again at its exact original path, or
  * (b) CurseForge has a newer file for the addon than the set-aside time (fileDate > at) AND a .package or
- *     .ts4script with the same file name, modified after the set-aside time, is somewhere in Mods/.
+ *     .ts4script at the exact path CurseForge records for that addon, modified after the set-aside time, is in Mods/.
  * A moved file that is not a mod file (a .cfg, .ini or .txt, say) is accounted for only when nothing is left of it
  * in holding, or when a plain file byte for byte the same as the held one sits at its exact original path. Rule (b)
  * never applies to it: a newer or shipped default settings file is not her old one.
- * One file back after a partial reinstall, or an unrelated mod that happens to share a file name while the addon has
- * no newer CurseForge file, never counts for the whole group.
+ * One file back after a partial reinstall, or an unrelated mod that happens to share a file name, never counts.
  */
 async function isEntryBackInMods(
   entry: JournalEntry,
@@ -172,10 +199,13 @@ async function isEntryBackInMods(
     }
     const from = step.from
     if (await isFileAt(from)) continue
-    if (addonIsNewer) {
+    if (addon !== null && addonIsNewer) {
       const lowerBase = baseNameOf(normalizeSlashPath(from)).toLowerCase()
-      const baseMtime = lowerBase !== '' ? modsIndex.baseNames.get(lowerBase) : undefined
-      if (baseMtime !== undefined && baseMtime > setAsideMs) continue
+      const matched = addonCandidateRelPaths(addon, lowerBase).some((rel) => {
+        const mtime = modsIndex.relPaths.get(rel)
+        return mtime !== undefined && mtime > setAsideMs
+      })
+      if (matched) continue
     }
     return false
   }

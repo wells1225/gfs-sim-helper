@@ -27,26 +27,26 @@ export function compareVersions(a: string, b: string): number {
 
 /**
  * The ids of the copies to keep (briefs/pr-15.md, v0.9.0 §5.3.1):
- * - the newest 10 non-before-play copies (`by-hand`, `before-change`, `game-updated`),
- * - the newest `KEEP_BEFORE_PLAY` (5) `before-play` copies in their own bucket so they never push out regular copies,
+ * - the newest 10 checked non-before-play copies (`by-hand`, `before-change`, `game-updated`),
+ * - the newest `KEEP_BEFORE_PLAY` (5) checked `before-play` copies in their own bucket so they never push out regular copies,
  * - plus the oldest checked copy of each of the last 3 game versions across all copies.
- * Only versions with a checked copy count: a version with only broken copies has nothing to put back, and must not
- * push out an older version's copy. Every other copy may be removed.
+ * Only checked copies count: a broken copy cannot be put back, and must never occupy a retention slot or push out a
+ * usable checked copy. Every other copy may be removed.
  */
 export function copiesToKeep(copies: readonly SaveCopy[]): Set<string> {
   const sorted = [...copies].sort(newestFirst)
-  const regular = sorted.filter((copy) => copy.reason !== 'before-play')
-  const beforePlay = sorted.filter((copy) => copy.reason === 'before-play')
+  const checkedSorted = sorted.filter((copy) => copy.status === 'checked')
+  const regular = checkedSorted.filter((copy) => copy.reason !== 'before-play')
+  const beforePlay = checkedSorted.filter((copy) => copy.reason === 'before-play')
   const keep = new Set<string>([
     ...regular.slice(0, KEEP_NEWEST).map((copy) => copy.id),
     ...beforePlay.slice(0, KEEP_BEFORE_PLAY).map((copy) => copy.id)
   ])
-  const checked = copies.filter((copy) => copy.status === 'checked')
-  const versions = [...new Set(checked.flatMap((copy) => (copy.gameVersion === null ? [] : [copy.gameVersion])))]
+  const versions = [...new Set(checkedSorted.flatMap((copy) => (copy.gameVersion === null ? [] : [copy.gameVersion])))]
     .sort((a, b) => compareVersions(b, a))
     .slice(0, KEEP_VERSIONS)
   for (const version of versions) {
-    const oldest = sorted.filter((copy) => copy.gameVersion === version && copy.status === 'checked').at(-1)
+    const oldest = checkedSorted.filter((copy) => copy.gameVersion === version).at(-1)
     if (oldest !== undefined) keep.add(oldest.id)
   }
   return keep
