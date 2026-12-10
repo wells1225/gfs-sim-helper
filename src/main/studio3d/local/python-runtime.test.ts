@@ -156,7 +156,7 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
     await writeFile(outsideRead, 'hello')
 
     const runner = [
-      'import json, mmap, os, shutil, sys',
+      'import ctypes, json, mmap, os, shutil, sys',
       buildPythonAuditHookSource(),
       'work_dir, outside_dir, outside_read = sys.argv[1], sys.argv[2], sys.argv[3]',
       'inside_file = os.path.join(work_dir, "ok.txt")',
@@ -184,14 +184,11 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
       'check("shutil_move_outside", lambda: shutil.move(inside_file, os.path.join(outside_dir, "moved.txt")))',
       'check("os_replace_outside", lambda: os.replace(inside_file, os.path.join(outside_dir, "replaced.txt")))',
       // 4. ctypes / mmap / dynamic exec must block
-      'def _try_ctypes():',
-      '    import ctypes',
-      '    ctypes.CDLL(None)',
-      'check("ctypes_dlopen", _try_ctypes)',
+      'check("ctypes_dlopen", lambda: ctypes.CDLL("kernel32.dll" if sys.platform == "win32" else None))',
       'check("mmap_new", lambda: mmap.mmap(-1, 4096))',
       'check("dynamic_exec", lambda: exec("x = 1"))',
-      // 5. bare integer fd mutation must block
-      'check("bare_fd_chmod", lambda: os.chmod(outside_fd, 0o644))',
+      // 5. bare integer fd write must block (works on both Windows and POSIX)
+      'check("bare_fd_write", lambda: open(outside_fd, "wb", closefd=False))',
       // 6. normal stdlib import after hook still works
       'def _try_import():',
       '    import hashlib',
@@ -216,7 +213,7 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
       ctypes_dlopen: 'blocked',
       mmap_new: 'blocked',
       dynamic_exec: 'blocked',
-      bare_fd_chmod: 'blocked',
+      bare_fd_write: 'blocked',
       normal_import: 'allowed'
     })
   })
