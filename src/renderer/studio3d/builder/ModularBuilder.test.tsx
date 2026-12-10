@@ -88,4 +88,32 @@ describe('ModularBuilder', () => {
     expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
     expect(onCreated).not.toHaveBeenCalled()
   })
+
+  it('does not start studio3d:create if unmounted while awaiting preview', async () => {
+    const user = userEvent.setup()
+    let resolvePreview!: (v: Studio3dCreatePreview) => void
+    const api = fakeApi({
+      'studio3d:create-preview': () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve
+        }),
+      'studio3d:create': { status: 'ready', project: PROJECT }
+    })
+    const onCreated = vi.fn()
+    const { unmount } = render(
+      <ApiProvider value={api}>
+        <ModularBuilder onCreated={onCreated} />
+      </ApiProvider>
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Start building' }))
+    await user.click(screen.getByRole('button', { name: 'Make my design' }))
+    await waitFor(() => expect(api.calls.some((c) => c.channel === 'studio3d:create-preview')).toBe(true))
+
+    unmount()
+    resolvePreview(preview({ kind: 'ok' }))
+    await new Promise((r) => setTimeout(r, 15))
+    expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
+    expect(onCreated).not.toHaveBeenCalled()
+  })
 })

@@ -1,5 +1,5 @@
 import { AlertTriangle, Layers, Power, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CORE_CAPS,
   PLAY_SETS_READY,
@@ -38,6 +38,8 @@ interface SharedPlaySetsStore {
   state: PlaySetsState | null
   /** Goes up on every publish, so an older playsets:state reply never overwrites newer state from an action. */
   version: number
+  /** Synchronous in-flight flag shared across PlaySetsBanner and PlaySetsScreen so controls cannot double-fire. */
+  actionBusy: boolean
   listeners: Set<() => void>
   inflight: Promise<void> | null
 }
@@ -47,23 +49,43 @@ const storesByApi = new WeakMap<object, SharedPlaySetsStore>()
 function storeFor(api: object): SharedPlaySetsStore {
   let store = storesByApi.get(api)
   if (!store) {
-    store = { state: null, version: 0, listeners: new Set(), inflight: null }
+    store = { state: null, version: 0, actionBusy: false, listeners: new Set(), inflight: null }
     storesByApi.set(api, store)
   }
   return store
+}
+
+function notifyStore(store: SharedPlaySetsStore): void {
+  for (const listener of store.listeners) listener()
 }
 
 function publishState(api: object, next: PlaySetsState): void {
   const store = storeFor(api)
   store.state = next
   store.version += 1
-  for (const listener of store.listeners) listener()
+  notifyStore(store)
+}
+
+function tryClaimAction(api: object): boolean {
+  const store = storeFor(api)
+  if (store.actionBusy) return false
+  store.actionBusy = true
+  notifyStore(store)
+  return true
+}
+
+function releaseAction(api: object): void {
+  const store = storeFor(api)
+  if (!store.actionBusy) return
+  store.actionBusy = false
+  notifyStore(store)
 }
 
 /** refreshOnMount re-reads even when cached state exists, so outside changes (like a History undo) show up. */
 function usePlaySetsState(active: boolean, refreshOnMount = false) {
   const api = useOptionalApi()
   const [state, setLocalState] = useState<PlaySetsState | null>(() => (api ? storeFor(api).state : null))
+  const [busy, setBusy] = useState<boolean>(() => (api ? storeFor(api).actionBusy : false))
 
   const setState = useCallback(
     (next: PlaySetsState) => {
@@ -98,9 +120,13 @@ function usePlaySetsState(active: boolean, refreshOnMount = false) {
   useEffect(() => {
     if (!active || !api) return
     const store = storeFor(api)
-    const onChange = () => setLocalState(store.state)
+    const onChange = () => {
+      setLocalState(store.state)
+      setBusy(store.actionBusy)
+    }
     store.listeners.add(onChange)
     setLocalState(store.state)
+    setBusy(store.actionBusy)
     if ((refreshOnMount || store.state === null) && store.inflight === null) {
       void refresh()
     }
@@ -109,17 +135,24 @@ function usePlaySetsState(active: boolean, refreshOnMount = false) {
     }
   }, [active, api, refresh, refreshOnMount])
 
-  return { api, state, setState, refresh }
+  return { api, state, setState, refresh, busy }
 }
 
 /** Pillar 4 shell banner: mods-off notice and interrupted switch notice. Renders nothing while PLAY_SETS_READY is false. */
 export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
   const active = enabled ?? PLAY_SETS_READY
-  const { api, state, setState } = usePlaySetsState(active)
+  const { api, state, setState, busy } = usePlaySetsState(active)
   const { scan, setScan } = useSession()
   const { go } = useNav()
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   if (!active || !api || !state || !state.ready) return null
   if (!state.modsOff && !state.interrupted) return null
@@ -129,20 +162,20 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
       go({ screen: 'play-sets' })
       return
     }
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setError(null)
     try {
       const res = await api.invoke('playsets:mods-on', { scanId: scan.id })
       if (res.ok) {
         setState(res.state)
         setScan(null)
-      } else {
+      } else if (mountedRef.current) {
         setError(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setError(PLAY_SETS_COPY.modsOnFailed)
+      if (mountedRef.current) setError(PLAY_SETS_COPY.modsOnFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -215,18 +248,25 @@ export function PlaySetsHomeCard({ enabled }: PlaySetsProps = {}) {
 /** Pillar 4 route screen. Renders nothing while PLAY_SETS_READY is false. */
 export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   const active = enabled ?? PLAY_SETS_READY
-  const { api, state, setState, refresh } = usePlaySetsState(active, true)
+  const { api, state, setState, refresh, busy } = usePlaySetsState(active, true)
   const { scan, setScan } = useSession()
   const { go } = useNav()
 
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
-  const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [failedMoves, setFailedMoves] = useState<PlaySetMove[]>([])
   const [preview, setPreview] = useState<{ set: PlaySet; plan: PlaySetPlan } | null>(null)
   const [modsOffConfirmOpen, setModsOffConfirmOpen] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   if (!active) return null
 
@@ -244,22 +284,24 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!scanId) return
     const name = (overrideName ?? newName).trim()
     if (!name) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     setFailedMoves([])
     try {
       const res = await api.invoke('playsets:save', replaceId ? { scanId, name, replaceId } : { scanId, name })
       if (res.ok) {
         setState(res.value)
-        if (!replaceId) setNewName('')
-        setPreview(null)
-      } else {
+        if (mountedRef.current) {
+          if (!replaceId) setNewName('')
+          setPreview(null)
+        }
+      } else if (mountedRef.current) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.saveFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.saveFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -267,36 +309,38 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const name = renameText.trim()
     if (!name) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     try {
       const res = await api.invoke('playsets:rename', { setId, name })
       if (res.ok) {
         setState(res.value)
-        setRenamingId(null)
-        setRenameText('')
-      } else {
+        if (mountedRef.current) {
+          setRenamingId(null)
+          setRenameText('')
+        }
+      } else if (mountedRef.current) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.renameFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.renameFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
   const handleDelete = async (setId: string) => {
     if (!api) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     try {
       const res = await api.invoke('playsets:delete', { setId })
       if (res.ok) setState(res.value)
-      else setNotice(playSetRefusalWords(res.refusal))
+      else if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
     } catch {
-      setNotice(PLAY_SETS_COPY.removeFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.removeFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -304,20 +348,21 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const scanId = requireScan()
     if (!scanId) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     setFailedMoves([])
     try {
       const res = await api.invoke('playsets:preview', { scanId, setId: set.id })
+      if (!mountedRef.current) return
       if (res.ok) {
         setPreview({ set, plan: res.value })
       } else {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.previewFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.previewFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -325,25 +370,27 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const scanId = requireScan()
     if (!scanId) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     setFailedMoves([])
     try {
       const res = await api.invoke('playsets:switch', { scanId, setId })
-      setPreview(null)
+      if (mountedRef.current) setPreview(null)
       if (res.ok) {
         setState(res.state)
         setScan(null)
-        const failures = res.moves.filter((m) => !m.ok)
-        if (failures.length > 0) setFailedMoves(failures)
+        if (mountedRef.current) {
+          const failures = res.moves.filter((m) => !m.ok)
+          if (failures.length > 0) setFailedMoves(failures)
+        }
       } else {
-        setNotice(playSetRefusalWords(res.refusal))
+        if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
         await refresh()
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.switchFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.switchFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -351,7 +398,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const scanId = requireScan()
     if (!scanId) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     setFailedMoves([])
     try {
@@ -359,16 +406,18 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       if (res.ok) {
         setState(res.state)
         setScan(null)
-        const failures = res.moves.filter((m) => !m.ok)
-        if (failures.length > 0) setFailedMoves(failures)
+        if (mountedRef.current) {
+          const failures = res.moves.filter((m) => !m.ok)
+          if (failures.length > 0) setFailedMoves(failures)
+        }
       } else {
-        setNotice(playSetRefusalWords(res.refusal))
+        if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
         await refresh()
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.restoreAllFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.restoreAllFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -376,7 +425,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const scanId = requireScan()
     if (!scanId) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     setModsOffConfirmOpen(false)
     try {
@@ -384,13 +433,13 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       if (res.ok) {
         setState(res.state)
         setScan(null)
-      } else {
+      } else if (mountedRef.current) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.modsOffFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.modsOffFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 
@@ -398,20 +447,20 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     if (!api) return
     const scanId = requireScan()
     if (!scanId) return
-    setBusy(true)
+    if (!tryClaimAction(api)) return
     setNotice(null)
     try {
       const res = await api.invoke('playsets:mods-on', { scanId })
       if (res.ok) {
         setState(res.state)
         setScan(null)
-      } else {
+      } else if (mountedRef.current) {
         setNotice(playSetRefusalWords(res.refusal))
       }
     } catch {
-      setNotice(PLAY_SETS_COPY.modsOnFailed)
+      if (mountedRef.current) setNotice(PLAY_SETS_COPY.modsOnFailed)
     } finally {
-      setBusy(false)
+      releaseAction(api)
     }
   }
 

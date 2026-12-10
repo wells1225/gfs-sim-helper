@@ -108,6 +108,8 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   const [errorText, setErrorText] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
+  const actionBusyRef = useRef(false)
+  const aiBusyRef = useRef(false)
   const lastOwnScanIdRef = useRef<string | null>(null)
   // Only the newest preview request may fill the panel: an older answer or failure that lands late is ignored.
   const previewSeqRef = useRef(0)
@@ -147,7 +149,9 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   const suggestedIssue = defaultIssueForSymptom(scan.symptom)
 
   async function openPlan(issue: AutoFixIssue, useAi = false, aiPreviewId?: string) {
-    if (!api || running || undoing) return
+    if (!api || actionBusyRef.current || running || undoing) return
+    if (useAi && aiBusyRef.current) return
+    if (useAi) aiBusyRef.current = true
     const seq = ++previewSeqRef.current
     setSelectedIssue(issue)
     // The plan shown so far belongs to the last issue: never leave it to run under this one.
@@ -170,6 +174,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         setErrorText('We could not put a fix plan together right now. Try running Check again.')
       }
     } finally {
+      if (useAi) aiBusyRef.current = false
       if (mountedRef.current && previewSeqRef.current === seq) {
         setLoadingPreview(false)
         setLoadingAi(false)
@@ -178,7 +183,8 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   }
 
   async function runPlan() {
-    if (!api || !preview || preview.steps.length === 0 || running || undoing) return
+    if (!api || !preview || preview.steps.length === 0 || actionBusyRef.current || running || undoing) return
+    actionBusyRef.current = true
     // A check-up of another folder may finish before this run does: then this run's result never replaces it.
     // Another check-up of this same folder may have looked before the change: once files moved, it is dropped.
     const startedScanId = sessionScan?.id ?? scan.id
@@ -233,12 +239,14 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         setErrorText('Auto-fix could not finish. Nothing in your Saves or Tray was touched — check History.')
       }
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setRunning(false)
     }
   }
 
   async function undoRun(runId: string) {
-    if (!api || undoing || running) return
+    if (!api || actionBusyRef.current || undoing || running) return
+    actionBusyRef.current = true
     // Same for an undo: it drops a check-up of the folder it put files back in, never another folder's.
     const startedFolderPath = sessionScan?.folder.path ?? scan.folder.path
     setUndoing(true)
@@ -275,6 +283,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
     } catch {
       if (mountedRef.current) setErrorText('Could not undo right now. Try again from History.')
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setUndoing(false)
     }
   }

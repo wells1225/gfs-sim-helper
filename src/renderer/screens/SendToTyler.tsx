@@ -1,5 +1,5 @@
 import { ArrowLeft, CheckCircle2, FileArchive, FolderOpen, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReportResult } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { sameFolder } from '../fixes/HistoryScreen.tsx'
@@ -19,8 +19,19 @@ export function SendToTyler() {
 
   const [building, setBuilding] = useState(false)
   const [result, setResult] = useState<ReportResult | null>(null)
+  const mountedRef = useRef(true)
+  const buildingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   async function handleBuild() {
+    if (buildingRef.current) return
+    buildingRef.current = true
     setBuilding(true)
     setResult(null)
     try {
@@ -28,6 +39,7 @@ export function SendToTyler() {
       /** Checks the folder again so the report packs what is there now. False means the check-up failed and the screen says so. */
       const rescan = async (folderPath: string): Promise<boolean> => {
         const fresh = await api.invoke('scan:run', { folderPath, symptom })
+        if (!mountedRef.current) return false
         if (fresh.status !== 'done') {
           setResult({ status: 'failed', why: 'unexpected', detail: fresh.detail })
           return false
@@ -42,20 +54,25 @@ export function SendToTyler() {
       // Bound to the folder on screen (the tested one, or this check-up's), so main never packs another folder's.
       const buildArg = targetFolder ? { folderPath: targetFolder } : undefined
       let res = await api.invoke('report:build', buildArg)
+      if (!mountedRef.current) return
       // Main cleared its check-up (a 50/50 test or a fix moved mods since): check again once, then retry.
       if (res.status === 'failed' && res.why === 'no-scan' && targetFolder) {
         if (!(await rescan(targetFolder))) return
         res = await api.invoke('report:build', buildArg)
+        if (!mountedRef.current) return
       }
       setResult(res)
     } catch (err) {
-      setResult({
-        status: 'failed',
-        why: 'unexpected',
-        detail: err instanceof Error ? err.message : 'Could not create the report zip.'
-      })
+      if (mountedRef.current) {
+        setResult({
+          status: 'failed',
+          why: 'unexpected',
+          detail: err instanceof Error ? err.message : 'Could not create the report zip.'
+        })
+      }
     } finally {
-      setBuilding(false)
+      buildingRef.current = false
+      if (mountedRef.current) setBuilding(false)
     }
   }
 

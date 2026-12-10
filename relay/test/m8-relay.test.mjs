@@ -230,6 +230,24 @@ describe('m8-relay', () => {
     assert.equal(r.code, 0, r.stderr)
     assert.equal(t.mails().length, 1)
   })
+
+  it('retries requests and PC reports when rclone omits Size instead of permanently skipping them', async () => {
+    const PC_ID = 'pc-20261128-183000-ab12'
+    t.addRequest(ID)
+    t.addPcReport(PC_ID)
+
+    const omitted = await t.run(RELAY, [], { FAKE_RCLONE_OMIT_SIZE: '1' })
+    assert.equal(omitted.code, 1)
+    assert.equal(t.mails().length, 0)
+    const skipped = fs.existsSync(t.seenFile) ? t.seen().skipped : []
+    assert.deepEqual(skipped, [])
+
+    const retried = await t.run(RELAY)
+    assert.equal(retried.code, 0, retried.stderr)
+    assert.equal(t.mails().length, 2)
+    assert.deepEqual(t.seen().seen, [PC_ID, ID].sort())
+    assert.deepEqual(t.seen().skipped, [])
+  })
 })
 
 describe('m8-relay webhook', () => {

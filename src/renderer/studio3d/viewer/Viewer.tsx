@@ -12,10 +12,13 @@ export function Viewer({ mesh, label }: { mesh: Studio3dPreviewMesh; label: stri
   const hostRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sceneRef = useRef<PreviewScene | null>(null)
+  const initialMeshRef = useRef<Studio3dPreviewMesh>(mesh)
+  const initialLabelRef = useRef<string>(label)
+  const mountedMeshRef = useRef<Studio3dPreviewMesh | null>(null)
   const [cannotDraw, setCannotDraw] = useState(false)
 
-  // A scene that is let go gives up its drawing context for good, so every setup (a new model, or StrictMode's
-  // second run in development) draws on a canvas made for it here, and the cleanup takes that canvas away again.
+  // Keep one WebGL canvas/context per mount (StrictMode's cleanup still gets a fresh canvas on remount),
+  // and swap mesh geometry/textures in place when `mesh` changes so rapid style/color clicks never churn contexts.
   useEffect(() => {
     const host = hostRef.current
     if (host === null) return
@@ -23,11 +26,13 @@ export function Viewer({ mesh, label }: { mesh: Studio3dPreviewMesh; label: stri
     canvas.setAttribute('role', 'img')
     canvas.setAttribute('data-testid', 'studio3d-viewer')
     canvas.className = CANVAS_CLASS
-    canvas.setAttribute('aria-label', canvasName(label))
+    canvas.setAttribute('aria-label', canvasName(initialLabelRef.current))
     host.appendChild(canvas)
     canvasRef.current = canvas
-    const scene = createPreviewScene(canvas, mesh)
+    const initialMesh = initialMeshRef.current
+    const scene = createPreviewScene(canvas, initialMesh)
     sceneRef.current = scene
+    mountedMeshRef.current = initialMesh
     setCannotDraw(scene === null)
     const observer =
       scene === null || typeof ResizeObserver === 'undefined'
@@ -39,12 +44,20 @@ export function Viewer({ mesh, label }: { mesh: Studio3dPreviewMesh; label: stri
       scene?.dispose()
       sceneRef.current = null
       canvasRef.current = null
+      mountedMeshRef.current = null
       canvas.remove()
     }
-    // label is kept current by the effect below; a new label never needs a new scene
+  }, [])
+
+  useEffect(() => {
+    initialMeshRef.current = mesh
+    if (sceneRef.current === null || mountedMeshRef.current === mesh) return
+    mountedMeshRef.current = mesh
+    sceneRef.current.setMesh(mesh)
   }, [mesh])
 
   useEffect(() => {
+    initialLabelRef.current = label
     canvasRef.current?.setAttribute('aria-label', canvasName(label))
   }, [label])
 

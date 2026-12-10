@@ -1,5 +1,5 @@
 import { Check, Hammer, LoaderCircle, Sparkles } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
@@ -40,8 +40,16 @@ export function ModularBuilder({ onCreated }: { onCreated: (project: Studio3dPro
   const [working, setWorking] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const busy = useRef(false)
+  const mounted = useRef(true)
   const kind = MODULAR_KINDS[design.archetype]
   const mesh = useMemo(() => (open ? previewOf(design) : null), [design, open])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const choose = (archetype: ModularArchetype) => {
     setDesign(defaultDesign(archetype))
@@ -62,11 +70,14 @@ export function ModularBuilder({ onCreated }: { onCreated: (project: Studio3dPro
         title: title.trim() === '' ? kind.name : title,
         modular: { kitId: MODULAR_KIT_ID, parts: partsFromDesign(design) }
       })
+      // Start nothing she can no longer see or cancel if she navigated away during preview.
+      if (!mounted.current) return
       if (preview.eligibility.kind !== 'ok') {
         setProblem(BUILDER_NOT_READY)
         return
       }
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
+      if (!mounted.current) return
       if (result.status === 'ready') {
         setTitle('')
         onCreated(result.project)
@@ -76,10 +87,10 @@ export function ModularBuilder({ onCreated }: { onCreated: (project: Studio3dPro
         setProblem(BUILDER_TRY_AGAIN)
       }
     } catch {
-      setProblem(BUILDER_TRY_AGAIN)
+      if (mounted.current) setProblem(BUILDER_TRY_AGAIN)
     } finally {
       busy.current = false
-      setWorking(false)
+      if (mounted.current) setWorking(false)
     }
   }
 

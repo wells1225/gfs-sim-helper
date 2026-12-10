@@ -23,6 +23,8 @@ import {
   loadConfig,
   run,
   say,
+  stateDir,
+  takeLock,
   warn,
 } from './lib.mjs'
 import { MAX_FILES, MAX_READY_BYTES, badName, caseDuplicates } from './names.mjs'
@@ -153,12 +155,16 @@ async function remoteNames(target, { filesOnly = false } = {}) {
   const r = await run('rclone', [...flags, target], { timeoutMs: 120_000 })
   if (r.code === RCLONE_DIR_NOT_FOUND) return []
   if (r.code !== 0 || r.timedOut || r.overflow) throw new RefusedError(describeFailure('rclone lsjson', r))
+  let list
   try {
-    const list = JSON.parse(r.stdout.toString('utf8'))
-    return Array.isArray(list) ? list.map((e) => e?.Name).filter((n) => typeof n === 'string') : []
+    list = JSON.parse(r.stdout.toString('utf8'))
   } catch {
     throw new RefusedError('rclone lsjson printed something that is not a list.')
   }
+  if (!Array.isArray(list)) {
+    throw new RefusedError('rclone lsjson printed something that is not a list.')
+  }
+  return list.map((e) => e?.Name).filter((n) => typeof n === 'string')
 }
 
 async function main() {
@@ -167,46 +173,57 @@ async function main() {
   const remote = `${config.remote}:`
   const names = checkFolder(args.folder)
 
-  const requests = await remoteNames(`${remote}requests`, { filesOnly: true })
-  if (!requests.includes(`${args.id}.json`)) throw new RefusedError(`There is no request ${args.id} in the shared folder.`)
-  const existing = await remoteNames(`${remote}from-tyler/${args.id}`, { filesOnly: true })
-  if (existing.includes('ready.json')) {
-    throw new RefusedError(`Request ${args.id} already has a ready.json. A delivery is written once.`)
+  const dir = stateDir()
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const release = takeLock(path.join(dir, 'deliver.lock'))
+  if (!release) {
+    throw new RefusedError('Another delivery is already running; try again after it finishes.')
   }
 
-  const staging = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sims-helper-deliver-'))
   try {
-    fs.chmodSync(staging, 0o700)
-    const filesDir = path.join(staging, 'files')
-    fs.mkdirSync(filesDir, { mode: 0o700 })
-
-    // Hash the copies that are uploaded, not the originals, so a file changed mid-run cannot slip past its hash.
-    const files = names.map((name) => copyAndHash(path.join(args.folder, name), path.join(filesDir, name), name))
-
-    const hasScript = args.hasScriptFlag || names.some((n) => n.endsWith('.ts4script'))
-    if (hasScript && !args.hasScriptFlag) say('A .ts4script file is included, so ready.json says hasScript: true.')
-
-    // Build and size-check ready.json before uploading anything: her app marks a ready.json over 256 KiB broken.
-    const ready = { format: 1, requestId: args.id, title: args.title, note: args.note, files, hasScript }
-    const readyText = `${JSON.stringify(ready, null, 2)}\n`
-    const readyBytes = Buffer.byteLength(readyText, 'utf8')
-    if (readyBytes > MAX_READY_BYTES) {
-      throw new RefusedError(
-        `Nothing was delivered: ready.json would be ${readyBytes} bytes, over the 256 KiB (${MAX_READY_BYTES} bytes) her app accepts. Use fewer files or shorter names.`,
-      )
+    const requests = await remoteNames(`${remote}requests`, { filesOnly: true })
+    if (!requests.includes(`${args.id}.json`)) throw new RefusedError(`There is no request ${args.id} in the shared folder.`)
+    const existing = await remoteNames(`${remote}from-tyler/${args.id}`, { filesOnly: true })
+    if (existing.includes('ready.json')) {
+      throw new RefusedError(`Request ${args.id} already has a ready.json. A delivery is written once.`)
     }
-    const readyFile = path.join(staging, 'ready.json')
-    fs.writeFileSync(readyFile, readyText, { mode: 0o600 })
 
-    await rclone(['copy', filesDir, `${remote}from-tyler/${args.id}/files`], 'rclone copy of the mod files')
+    const staging = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sims-helper-deliver-'))
+    try {
+      fs.chmodSync(staging, 0o700)
+      const filesDir = path.join(staging, 'files')
+      fs.mkdirSync(filesDir, { mode: 0o700 })
 
-    await rclone(['copyto', readyFile, `${remote}from-tyler/${args.id}/ready.json`], 'rclone copyto of ready.json')
+      // Hash the copies that are uploaded, not the originals, so a file changed mid-run cannot slip past its hash.
+      const files = names.map((name) => copyAndHash(path.join(args.folder, name), path.join(filesDir, name), name))
 
-    say(`Delivered ${files.length} file(s) for request ${args.id}: ${args.title}`)
-    for (const f of files) say(`  ${f.name}  ${f.bytes} bytes  sha256 ${f.sha256}`)
-    return 0
+      const hasScript = args.hasScriptFlag || names.some((n) => n.endsWith('.ts4script'))
+      if (hasScript && !args.hasScriptFlag) say('A .ts4script file is included, so ready.json says hasScript: true.')
+
+      // Build and size-check ready.json before uploading anything: her app marks a ready.json over 256 KiB broken.
+      const ready = { format: 1, requestId: args.id, title: args.title, note: args.note, files, hasScript }
+      const readyText = `${JSON.stringify(ready, null, 2)}\n`
+      const readyBytes = Buffer.byteLength(readyText, 'utf8')
+      if (readyBytes > MAX_READY_BYTES) {
+        throw new RefusedError(
+          `Nothing was delivered: ready.json would be ${readyBytes} bytes, over the 256 KiB (${MAX_READY_BYTES} bytes) her app accepts. Use fewer files or shorter names.`,
+        )
+      }
+      const readyFile = path.join(staging, 'ready.json')
+      fs.writeFileSync(readyFile, readyText, { mode: 0o600 })
+
+      await rclone(['copy', filesDir, `${remote}from-tyler/${args.id}/files`], 'rclone copy of the mod files')
+
+      await rclone(['copyto', readyFile, `${remote}from-tyler/${args.id}/ready.json`], 'rclone copyto of ready.json')
+
+      say(`Delivered ${files.length} file(s) for request ${args.id}: ${args.title}`)
+      for (const f of files) say(`  ${f.name}  ${f.bytes} bytes  sha256 ${f.sha256}`)
+      return 0
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true })
+    }
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true })
+    release()
   }
 }
 

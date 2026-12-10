@@ -83,7 +83,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
             variant="outline"
             size="sm"
             className="shrink-0"
-            onClick={() => void api.invoke('modstatus:open-link', { url: SCARLETS_REALM_URL })}
+            onClick={() => void api.invoke('modstatus:open-link', { url: SCARLETS_REALM_URL }).catch(() => {})}
           >
             <Globe className="size-4" strokeWidth={1.75} aria-hidden="true" />
             Open Scarlet&apos;s Realm
@@ -121,7 +121,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
                     variant="ghost"
                     size="sm"
                     className="shrink-0 text-xs"
-                    onClick={() => void api.invoke('modstatus:open-link', { url: entry.checkUrl! })}
+                    onClick={() => void api.invoke('modstatus:open-link', { url: entry.checkUrl! }).catch(() => {})}
                   >
                     Check creator
                     <ExternalLink className="size-3.5" strokeWidth={1.75} aria-hidden="true" />

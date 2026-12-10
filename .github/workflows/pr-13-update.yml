@@ -91,10 +91,17 @@ jobs:
         run: node scripts/release/point-feed.ts --app-update "${{ env.APP_UPDATE_YML }}" --port ${{ env.FEED_PORT }}
 
       - name: Prove A updates itself to B, and refuses a tampered B
+        shell: pwsh
         env:
           SIMS_HELPER_UPDATE_FEED_DIR: ${{ github.workspace }}\feed
           SIMS_HELPER_UPDATE_FEED_PORT: ${{ env.FEED_PORT }}
-        run: npx playwright test test/e2e/live/pr-13-update.spec.ts --project=live --reporter=list
+          SIMS_HELPER_REQUIRE_UPDATE_PROOF: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SIMS_HELPER_UPDATE_FEED_DIR -or -not (Test-Path (Join-Path $env:SIMS_HELPER_UPDATE_FEED_DIR 'latest.yml'))) {
+            throw "Update proof feed is missing: $env:SIMS_HELPER_UPDATE_FEED_DIR"
+          }
+          npx playwright test test/e2e/live/pr-13-update.spec.ts --project=live --reporter=list
 
       - name: Upload the feed manifests
         if: always()
