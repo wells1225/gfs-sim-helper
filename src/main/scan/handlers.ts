@@ -194,10 +194,11 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
         }
       }
 
-      // A change to her files that starts or finishes while this look runs (an undo, a fix, auto-fix) makes it a look
-      // from before: it is thrown away, never published or returned, and the folder is looked at again once the
-      // change has ended. A snapshot a thrown-away look saved is put back before the snapshot lock is let go, so the
-      // next look to take the lock (this one again, or another check-up) always compares against the real baseline.
+      // An in-app change to her files that starts or finishes while this look runs (an undo, a fix, auto-fix) makes it
+      // a look from before: it is thrown away, never published or returned, and the folder is looked at again once the
+      // change has ended. External changes made outside this app are not tracked by the write epoch. A snapshot a
+      // thrown-away look saved is put back before the snapshot lock is let go, so the next look to take the lock (this
+      // one again, or another check-up) always compares against the real baseline.
       for (let attempt = 0; attempt < MAX_WRITE_RETRIES; attempt += 1) {
         await waitForFolderWrites(ctx, folder.path)
         const epochBefore = folderWriteEpoch(ctx, folder.path)

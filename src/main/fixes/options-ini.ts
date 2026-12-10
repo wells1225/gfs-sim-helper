@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FixRefusal, JournalOrigin, Sha256 } from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
 import type { ActionPlan, PlannedStep } from '../ports.ts'
+import { MAX_OPTIONS_INI_BYTES } from '../rules/facts.ts'
 
 export type OptionsEditTarget = 'on' | 'off'
 
@@ -155,11 +156,38 @@ export interface OptionsSnapshot {
  * Returns null if the file is missing, unreadable, or holds bytes that would not survive a round trip.
  */
 export async function readOptionsSnapshot(folderPath: string): Promise<OptionsSnapshot | null> {
-  let bytes: Buffer
+  let handle
   try {
-    bytes = await readFile(join(folderPath, 'Options.ini'))
+    handle = await openForRead(join(folderPath, 'Options.ini'))
   } catch {
     return null
+  }
+
+  let bytes: Buffer
+  try {
+    if (!handle.identity?.isFile || handle.size > MAX_OPTIONS_INI_BYTES) {
+      return null
+    }
+    const chunks: Buffer[] = []
+    let offset = 0
+    let nextChunkSize = Math.min(Math.max(handle.size, 4096), MAX_OPTIONS_INI_BYTES + 1)
+    while (offset <= MAX_OPTIONS_INI_BYTES) {
+      const want = Math.min(nextChunkSize, MAX_OPTIONS_INI_BYTES + 1 - offset)
+      const buf = Buffer.allocUnsafe(want)
+      const bytesRead = await handle.read(buf, offset, want)
+      if (bytesRead === 0) break
+      offset += bytesRead
+      if (offset > MAX_OPTIONS_INI_BYTES) {
+        return null
+      }
+      chunks.push(bytesRead === want ? buf : buf.subarray(0, bytesRead))
+      nextChunkSize = 64 * 1024
+    }
+    bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, offset)
+  } catch {
+    return null
+  } finally {
+    await handle.close()
   }
   if (bytes[0] === 0xff && bytes[1] === 0xfe) {
     const decoded = bytes.subarray(2).toString('utf16le')

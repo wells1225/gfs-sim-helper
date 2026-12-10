@@ -761,4 +761,89 @@ describe('modstatus local & online report', () => {
       expect(matchKnownMod(group, [])?.id).toBe('xml-injector')
     })
   })
+
+  it('drops label-only split UI mod units with zero own files so absent mods never emit phantom entries (Ember #4 M3)', () => {
+    const group: ModGroup = {
+      id: 'cf:999',
+      label: 'UI Cheats & More Columns in CAS Bundle',
+      source: 'curseforge',
+      files: ['Bundle/UI_Cheats_Extension.package', 'Bundle/UI_Cheats_Extension.ts4script'],
+      bytes: 6144,
+      hasScript: true,
+      curseForge: { addonId: 999, fileId: 1000, fileDate: '2026-11-25T00:00:00.000Z' }
+    }
+    const files = [
+      makePkgFile(group.files[0]!, group.id, '2026-11-25T00:00:00.000Z'),
+      makeScriptFile(group.files[1]!, group.id, '2026-11-25T00:00:00.000Z', ['ui_cheats/main.pyc'])
+    ]
+    const scan: Scan = { ...makeScan([group], files, '2026-11-20T00:00:00.000Z'), symptom: 'broken-ui' }
+    const report = buildLocalModStatusReport(scan, '2026-11-28T12:00:00.000Z')
+    expect(report.entries.map((e) => e.knownModId)).toEqual(['ui-cheats'])
+    expect(report.entries.some((e) => e.knownModId === 'more-columns')).toBe(false)
+
+    // Single-mod label-only CurseForge group still keeps its one line.
+    const singleLabelGroup: ModGroup = {
+      id: 'cf:998',
+      label: 'UI Cheats Extension',
+      source: 'curseforge',
+      files: ['Custom/renamed_mod.package'],
+      bytes: 2048,
+      hasScript: false,
+      curseForge: { addonId: 998, fileId: 1001, fileDate: '2026-11-25T00:00:00.000Z' }
+    }
+    const singleFiles = [makePkgFile(singleLabelGroup.files[0]!, singleLabelGroup.id, '2026-11-25T00:00:00.000Z')]
+    const singleReport = buildLocalModStatusReport(
+      makeScan([singleLabelGroup], singleFiles, '2026-11-20T00:00:00.000Z'),
+      '2026-11-28T12:00:00.000Z'
+    )
+    expect(singleReport.entries.map((e) => e.knownModId)).toEqual(['ui-cheats'])
+  })
+
+  it('anchors short catalog patterns (mccc, lms_, snb_) so unrelated CC filenames never false-match (Ember #4 L7)', () => {
+    const unrelatedCases = [
+      { id: 'dir:hat', label: 'Hat', path: 'Hat/summer_lms_sunhat.package' },
+      { id: 'dir:palm', label: 'Palm', path: 'Palm/palms_tree.package' },
+      { id: 'dir:chair', label: 'Chair', path: 'Chair/simccc_chair.package' }
+    ]
+    for (const c of unrelatedCases) {
+      const group: ModGroup = {
+        id: c.id,
+        label: c.label,
+        source: 'folder',
+        files: [c.path],
+        bytes: 2048,
+        hasScript: false,
+        curseForge: null
+      }
+      const files = [makePkgFile(c.path, c.id, '2026-11-01T00:00:00.000Z')]
+      expect(matchKnownMod(group, files), c.path).toBeNull()
+    }
+
+    // Legitimate prefix/delimited names still match
+    const lmsGroup: ModGroup = {
+      id: 'dir:lms',
+      label: 'LMS',
+      source: 'folder',
+      files: ['LMS/lms_better_butler.package'],
+      bytes: 2048,
+      hasScript: false,
+      curseForge: null
+    }
+    expect(matchKnownMod(lmsGroup, [makePkgFile(lmsGroup.files[0]!, lmsGroup.id, '2026-11-01T00:00:00.000Z')])?.id).toBe(
+      'littlemssam'
+    )
+
+    const mcccGroup: ModGroup = {
+      id: 'dir:mccc2',
+      label: 'Scripts',
+      source: 'folder',
+      files: ['Scripts/mccc_2026.ts4script'],
+      bytes: 4096,
+      hasScript: true,
+      curseForge: null
+    }
+    expect(matchKnownMod(mcccGroup, [makeScriptFile(mcccGroup.files[0]!, mcccGroup.id, '2026-11-01T00:00:00.000Z')])?.id).toBe(
+      'mccc'
+    )
+  })
 })

@@ -110,18 +110,24 @@ function statusUnitsOf(group: ModGroup, files: readonly ModFile[]): StatusUnit[]
   const ownFileMods = KNOWN_MODS.filter((sig) => installedModFiles.some((f) => fileMatchesKnownMod(f, sig)))
   const known = [...new Set([...(primary ? [primary] : []), ...uiMods, ...ownFileMods])]
   if (known.length === 0) return [{ sig: null, files, label: group.label, split: false }]
-  const units: StatusUnit[] = known.map((sig) => ({
+  const allUnits: StatusUnit[] = known.map((sig) => ({
     sig,
     files: installedModFiles.filter((f) => fileMatchesKnownMod(f, sig)),
     label: sig.displayName,
     split: true
   }))
+  // Drop label-only split units with zero own matched files so an absent mod named in a CurseForge bundle title
+  // never emits a phantom status entry.
+  const units = allUnits.filter((u) => u.files.length > 0)
   const claimed = new Set(units.flatMap((u) => u.files))
   const otherScripts = installedModFiles.filter((f) => f.kind === 'script' && !claimed.has(f))
+  if (units.length === 0) {
+    return [{ sig: primary, files, label: group.label, split: false }]
+  }
   // One known mod is the folder's one line, unless a script no known mod claims sits beside the mod's own files: then
   // each gets a line read by its own files, so a fresh mod never takes the age of an old script beside it.
-  if (known.length === 1 && (otherScripts.length === 0 || units[0]!.files.length === 0)) {
-    return [{ sig: primary, files, label: group.label, split: false }]
+  if (units.length === 1 && otherScripts.length === 0) {
+    return [{ sig: units[0]!.sig, files, label: group.label, split: false }]
   }
   if (otherScripts.length > 0) units.push({ sig: null, files: otherScripts, label: group.label, split: true })
   return units

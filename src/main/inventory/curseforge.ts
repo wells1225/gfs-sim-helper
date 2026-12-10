@@ -1,5 +1,5 @@
-import { readFile, stat } from 'node:fs/promises'
 import type { CurseForgeAddon, CurseForgeRead } from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
 
 const SIMS4_CURSEFORGE_GAME_ID = 78062
 const MAX_CURSEFORGE_BYTES = 16 * 1024 * 1024
@@ -20,72 +20,105 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseAddon(raw: unknown, index: number): { ok: true; addon: CurseForgeAddon | null } | { ok: false; detail: string } {
-  if (!isRecord(raw)) {
-    return { ok: false, detail: `installedAddons[${index}] is not an object` }
-  }
-  if (raw.installed === false) {
-    return { ok: true, addon: null }
-  }
+function stemOfDiskPath(diskPath: string): string {
+  const normalized = diskPath.replaceAll('\\', '/').replace(/\/+$/, '')
+  const slash = normalized.lastIndexOf('/')
+  const base = slash === -1 ? normalized : normalized.slice(slash + 1)
+  const dot = base.lastIndexOf('.')
+  return (dot > 0 ? base.slice(0, dot) : base).trim()
+}
+
+function parseAddon(raw: unknown): CurseForgeAddon | null {
+  if (!isRecord(raw)) return null
+  if (raw.installed === false) return null
 
   const addonId = raw.addonID
-  if (typeof addonId !== 'number' || !Number.isFinite(addonId)) {
-    return { ok: false, detail: `installedAddons[${index}].addonID is not a finite number` }
-  }
+  if (typeof addonId !== 'number' || !Number.isFinite(addonId)) return null
 
   const installedFile = raw.installedFile
-  if (!isRecord(installedFile)) {
-    return { ok: false, detail: `installedAddons[${index}].installedFile is not an object` }
-  }
+  if (!isRecord(installedFile)) return null
 
   const fileId = installedFile.id
-  if (typeof fileId !== 'number' || !Number.isFinite(fileId)) {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.id is not a finite number` }
-  }
-
-  const name = installedFile.displayName
-  if (typeof name !== 'string' || name.trim() === '') {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.displayName is missing or empty` }
-  }
+  if (typeof fileId !== 'number' || !Number.isFinite(fileId)) return null
 
   const fileNameOnDisk = installedFile.fileNameOnDisk
-  if (typeof fileNameOnDisk !== 'string') {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.fileNameOnDisk is not a string` }
-  }
+  if (typeof fileNameOnDisk !== 'string') return null
+
+  const rawDisplayName = typeof installedFile.displayName === 'string' ? installedFile.displayName.trim() : ''
+  const name = rawDisplayName !== '' ? rawDisplayName : stemOfDiskPath(fileNameOnDisk)
+  if (name === '') return null
 
   const rawFileDate = installedFile.fileDate
-  if (typeof rawFileDate !== 'string') {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.fileDate is not a string` }
-  }
+  if (typeof rawFileDate !== 'string') return null
   const parsedDateMs = Date.parse(rawFileDate)
-  if (Number.isNaN(parsedDateMs)) {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.fileDate is not a valid date` }
-  }
-
-  const rawModules = installedFile.modules
-  if (!Array.isArray(rawModules)) {
-    return { ok: false, detail: `installedAddons[${index}].installedFile.modules is not an array` }
-  }
+  if (Number.isNaN(parsedDateMs)) return null
 
   const moduleNames: string[] = []
-  for (let m = 0; m < rawModules.length; m += 1) {
-    const mod = rawModules[m]
-    if (!isRecord(mod) || typeof mod.name !== 'string') {
-      return { ok: false, detail: `installedAddons[${index}].installedFile.modules[${m}].name is not a string` }
+  if (Array.isArray(installedFile.modules)) {
+    for (const mod of installedFile.modules) {
+      if (isRecord(mod) && typeof mod.name === 'string') {
+        moduleNames.push(mod.name)
+      }
     }
-    moduleNames.push(mod.name)
   }
 
   return {
-    ok: true,
-    addon: {
-      addonId,
-      fileId,
-      name,
-      fileNameOnDisk,
-      fileDate: new Date(parsedDateMs).toISOString(),
-      moduleNames
+    addonId,
+    fileId,
+    name,
+    fileNameOnDisk,
+    fileDate: new Date(parsedDateMs).toISOString(),
+    moduleNames
+  }
+}
+
+async function readBoundedText(
+  filePath: string,
+  maxBytes: number
+): Promise<{ status: 'ok'; text: string } | { status: 'not-found' } | { status: 'unreadable'; detail: string }> {
+  let handle
+  try {
+    handle = await openForRead(filePath)
+  } catch (err) {
+    const code = errorCode(err)
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { status: 'not-found' }
     }
+    return { status: 'unreadable', detail: formatError(err) }
+  }
+
+  try {
+    if (!handle.identity?.isFile) {
+      return { status: 'unreadable', detail: 'CurseForge instance path is not a file' }
+    }
+    if (handle.size > maxBytes) {
+      return { status: 'unreadable', detail: `CurseForge instance file is ${handle.size} bytes (limit is 16 MB)` }
+    }
+    const chunks: Buffer[] = []
+    let offset = 0
+    let nextChunkSize = Math.min(Math.max(handle.size, 4096), maxBytes + 1)
+    while (offset <= maxBytes) {
+      const want = Math.min(nextChunkSize, maxBytes + 1 - offset)
+      const buf = Buffer.allocUnsafe(want)
+      const bytesRead = await handle.read(buf, offset, want)
+      if (bytesRead === 0) break
+      offset += bytesRead
+      if (offset > maxBytes) {
+        return { status: 'unreadable', detail: 'CurseForge instance file exceeds 16 MB limit' }
+      }
+      chunks.push(bytesRead === want ? buf : buf.subarray(0, bytesRead))
+      nextChunkSize = 64 * 1024
+    }
+    const raw = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, offset)
+    return { status: 'ok', text: raw.toString('utf8') }
+  } catch (err) {
+    const code = errorCode(err)
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { status: 'not-found' }
+    }
+    return { status: 'unreadable', detail: formatError(err) }
+  } finally {
+    await handle.close()
   }
 }
 
@@ -94,34 +127,12 @@ export async function readCurseForge(instanceFile: string | null): Promise<Curse
     return { status: 'not-found' }
   }
 
-  try {
-    const info = await stat(instanceFile)
-    if (!info.isFile()) {
-      return { status: 'unreadable', detail: 'CurseForge instance path is not a file' }
-    }
-    if (info.size > MAX_CURSEFORGE_BYTES) {
-      return { status: 'unreadable', detail: `CurseForge instance file is ${info.size} bytes (limit is 16 MB)` }
-    }
-  } catch (err) {
-    const code = errorCode(err)
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return { status: 'not-found' }
-    }
-    return { status: 'unreadable', detail: formatError(err) }
+  const read = await readBoundedText(instanceFile, MAX_CURSEFORGE_BYTES)
+  if (read.status !== 'ok') {
+    return read
   }
 
-  let rawText: string
-  try {
-    rawText = await readFile(instanceFile, 'utf8')
-  } catch (err) {
-    const code = errorCode(err)
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return { status: 'not-found' }
-    }
-    return { status: 'unreadable', detail: formatError(err) }
-  }
-
-  const cleanText = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText
+  const cleanText = read.text.startsWith('\uFEFF') ? read.text.slice(1) : read.text
   let parsed: unknown
   try {
     parsed = JSON.parse(cleanText)
@@ -134,13 +145,11 @@ export async function readCurseForge(instanceFile: string | null): Promise<Curse
   }
 
   let simsInstance: Record<string, unknown> | null = null
-  for (let i = 0; i < parsed.length; i += 1) {
-    const item = parsed[i]
-    if (!isRecord(item)) {
-      return { status: 'unreadable', detail: `Entry ${i} in AddonGameInstance.json is not an object` }
-    }
-    if (item.gameID === SIMS4_CURSEFORGE_GAME_ID && simsInstance === null) {
+  for (const item of parsed) {
+    if (!isRecord(item)) continue
+    if (item.gameID === SIMS4_CURSEFORGE_GAME_ID) {
       simsInstance = item
+      break
     }
   }
 
@@ -154,13 +163,10 @@ export async function readCurseForge(instanceFile: string | null): Promise<Curse
   }
 
   const addons: CurseForgeAddon[] = []
-  for (let i = 0; i < rawAddons.length; i += 1) {
-    const result = parseAddon(rawAddons[i], i)
-    if (!result.ok) {
-      return { status: 'unreadable', detail: result.detail }
-    }
-    if (result.addon !== null) {
-      addons.push(result.addon)
+  for (const rawAddon of rawAddons) {
+    const parsedAddon = parseAddon(rawAddon)
+    if (parsedAddon !== null) {
+      addons.push(parsedAddon)
     }
   }
 

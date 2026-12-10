@@ -16,7 +16,7 @@ export const LOCALIZED_SIMS_FOLDER_NAMES = [
 ] as const
 
 const ONEDRIVE_ENV_VARS = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'] as const
-const ONEDRIVE_DIR_PATTERN = /^onedrive(\b|\s*-)/i
+const ONEDRIVE_DIR_PATTERN = /^onedrive(\b|\s*-|personal\b|business\b|consumer\b|commercial\b)/i
 
 export function normalizeSimsFolderName(name: string): string {
   return name.replaceAll('\u00a0', ' ').normalize('NFC').toLowerCase()

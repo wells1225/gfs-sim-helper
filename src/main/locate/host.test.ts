@@ -181,4 +181,27 @@ describe('Windows host', () => {
     expect(calls).toHaveLength(2)
     expect(calls[1]?.args).toEqual(['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader,nounits'])
   })
+
+  it('passes the host injected env to fileVersion (Ember #2 L4) and expands REG_EXPAND_SZ values (L9)', async () => {
+    const customEnv = { CUSTOM_MARKER: 'only-from-host', ProgramFiles: 'D:\\Apps' }
+    const { run, calls } = fakeRunner((call) => {
+      if (call.file === 'reg') {
+        return [
+          'HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Maxis\\The Sims 4',
+          '    Install Dir    REG_EXPAND_SZ    %ProgramFiles%\\EA Games\\The Sims 4\\'
+        ].join('\r\n')
+      }
+      return '1.129.39.1030\r\n'
+    })
+    const host = createWindowsHost('', customEnv, run)
+
+    expect(await host.readRegistry('HKLM\\SOFTWARE\\WOW6432Node\\Maxis\\The Sims 4', 'Install Dir')).toBe(
+      'D:\\Apps\\EA Games\\The Sims 4\\'
+    )
+
+    await host.fileVersion('D:\\Apps\\TS4_x64.exe')
+    const psCall = calls.find((c) => c.file === 'powershell.exe')!
+    expect(psCall.env?.['CUSTOM_MARKER']).toBe('only-from-host')
+    expect(psCall.env?.['PATH']).toBeUndefined()
+  })
 })

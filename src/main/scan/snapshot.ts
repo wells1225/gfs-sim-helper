@@ -442,6 +442,7 @@ function compareChangedMod(a: ChangedModItem, b: ChangedModItem): number {
 
 function groupChanged(prev: SnapshotGroup, next: SnapshotGroup): boolean {
   return (
+    prev.hasScript !== next.hasScript ||
     prev.fileCount !== next.fileCount ||
     prev.bytes !== next.bytes ||
     prev.latestModifiedAt !== next.latestModifiedAt ||

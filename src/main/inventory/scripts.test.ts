@@ -243,4 +243,28 @@ describe('listScriptEntries', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('respects a shared scan-wide CRC inflation budget (Ember #2 M3)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sims-scripts-budget-'))
+    try {
+      const payload = new TextEncoder().encode('x = 1\n'.repeat(100)) // 600 bytes
+      const zip = Buffer.from(zipSync({ 'mod/a.pyc': [payload, { level: 9 }] }))
+      // Corrupt a payload byte so CRC would fail IF checked.
+      const dataAt = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
+      zip[dataAt + 2] = zip[dataAt + 2]! ^ 0xff
+      const file = join(dir, 'damaged.ts4script')
+      await writeFile(file, zip)
+
+      // With enough budget, CRC mismatch is caught.
+      const enoughBudget = { remainingOutputBytes: 10_000, remainingInputBytes: 10_000 }
+      expect((await listScriptEntries(file, { crcBudget: enoughBudget })).status).toBe('broken')
+      expect(enoughBudget.remainingOutputBytes).toBeLessThan(10_000)
+
+      // With exhausted budget, inflation is skipped cleanly (leaves archive unchecked rather than inflating over budget).
+      const tinyBudget = { remainingOutputBytes: 100, remainingInputBytes: 100 }
+      expect(await listScriptEntries(file, { crcBudget: tinyBudget })).toEqual({ status: 'ok', entries: ['mod/a.pyc'] })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
