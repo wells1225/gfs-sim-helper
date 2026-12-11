@@ -610,6 +610,34 @@ describe('log parsers and readLogs', () => {
       }
     })
 
+    it('excludes archived BE-ExceptionReport-OLD.html and *-OLD.html reports while reading current BE reports', async () => {
+      const beDir = join(workDir, 'be-old-filter')
+      await mkdir(beDir, { recursive: true })
+
+      const makeBeHtml = (modName: string): string =>
+        `<div id="beRawLEData">&lt;report&gt;&lt;type&gt;desync&lt;/type&gt;&lt;categoryid&gt;${modName}.py:10&lt;/categoryid&gt;&lt;desyncdata&gt;Boom&amp;#13;&amp;#10;  File &quot;C:\\Mods\\${modName}\\${modName}.py&quot;, line 10, in run&lt;/desyncdata&gt;&lt;/report&gt;</div>`
+
+      const currentDefault = join(beDir, 'BE-ExceptionReport.html')
+      const currentDated = join(beDir, 'BE-ExceptionReport-2026-12-01.html')
+      const archivedUpper = join(beDir, 'BE-ExceptionReport-OLD.html')
+      const archivedLower = join(beDir, 'be-exceptionreport-prev-old.html')
+      const archivedDated = join(beDir, 'BE-ExceptionReport-2026-11-01-OLD.html')
+      const archivedUnderscore = join(beDir, 'BE-ExceptionReport_OLD.html')
+
+      await writeFile(currentDefault, makeBeHtml('current_mod'), 'utf8')
+      await writeFile(currentDated, makeBeHtml('dated_mod'), 'utf8')
+      await writeFile(archivedUpper, makeBeHtml('old_mod_upper'), 'utf8')
+      await writeFile(archivedLower, makeBeHtml('old_mod_lower'), 'utf8')
+      await writeFile(archivedDated, makeBeHtml('old_mod_dated'), 'utf8')
+      await writeFile(archivedUnderscore, makeBeHtml('old_mod_underscore'), 'utf8')
+
+      const reports = await readLogs({ folderPath: beDir })
+      const files = reports.map((r) => r.file).sort()
+
+      expect(files).toEqual(['BE-ExceptionReport-2026-12-01.html', 'BE-ExceptionReport.html'])
+      expect(reports.every((r) => r.kind === 'betterExceptions')).toBe(true)
+    })
+
     it('is strictly read-only: tree snapshot before and after readLogs is identical', async () => {
       const before = await snapshotTree(exceptionsRoot)
       expect(before.size).toBeGreaterThan(20)

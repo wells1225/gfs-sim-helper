@@ -17,6 +17,13 @@ interface DiscoveredLog {
   parser: LogParserKind
 }
 
+/** True for archived Better Exceptions reports (`BE-ExceptionReport-OLD.html` and any `*-OLD.html` / `*_OLD.html`). */
+export function isArchivedBetterExceptionsFile(name: string): boolean {
+  const normalized = name.replaceAll('\\', '/')
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase()
+  return base.startsWith('be-exceptionreport') && (base.endsWith('-old.html') || base.endsWith('_old.html'))
+}
+
 function classifyTopLevelFile(name: string): LogParserKind | null {
   const lower = name.toLowerCase()
   if (lower.endsWith('.txt')) {
@@ -30,6 +37,7 @@ function classifyTopLevelFile(name: string): LogParserKind | null {
     return null
   }
   if (lower.endsWith('.html') && lower.startsWith('be-exceptionreport')) {
+    if (isArchivedBetterExceptionsFile(lower)) return null
     return 'betterExceptions'
   }
   return null
