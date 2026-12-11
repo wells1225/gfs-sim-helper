@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 export const alertVariants = cva(
-  'relative flex w-full flex-col gap-1 rounded-xl border px-4 py-3 text-[0.9375rem] [&>svg]:size-4 [&>svg]:shrink-0',
+  'relative flex w-full flex-col gap-1 rounded-xl border px-4 py-3 text-[0.9375rem] forced-colors:border forced-colors:border-[CanvasText] [&>svg]:size-4 [&>svg]:shrink-0',
   {
     variants: {
       variant: {

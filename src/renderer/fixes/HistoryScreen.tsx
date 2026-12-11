@@ -417,7 +417,7 @@ export function HistoryScreen() {
                   key={entry.id}
                   id={`history-entry-${entry.id}`}
                   tabIndex={-1}
-                  className="gap-0 px-4 py-3.5 outline-none"
+                  className="gap-0 px-4 py-3.5 outline-hidden"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -519,7 +519,7 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-none"
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
                           >
                             <div className="flex flex-col gap-0.5">
                               <span className="font-medium text-foreground">{entry.summary}</span>
@@ -599,7 +599,7 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-none"
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
                           >
                             <div className="flex flex-col gap-0.5">
                               <span className="font-medium text-foreground">{entry.summary}</span>
@@ -687,7 +687,7 @@ export function HistoryScreen() {
                           key={entry.id}
                           id={`history-entry-${entry.id}`}
                           tabIndex={-1}
-                          className="flex flex-wrap items-center justify-between gap-2 text-sm outline-none"
+                          className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
                         >
                           <div className="flex flex-col gap-0.5">
                             <span className="font-medium text-foreground">{entry.summary}</span>
