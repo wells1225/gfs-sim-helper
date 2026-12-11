@@ -1,0 +1,263 @@
+// @vitest-environment node
+// Unit tests for fail-closed orphan-recolor grouping and skin-detail / trayUse eligibility guards (Opus #4 §3, §4.6).
+import { describe, expect, it } from 'vitest'
+import { CC_TYPES } from '../../../shared/ccinspector.ts'
+import { analyzeCcCollection, type AnalysisOutput, type PackageAnalysisInput } from '../../ccinspector/analyze.ts'
+import type { EaIndexResult } from '../../ccinspector/ea-index.ts'
+import type { DecodedPackageItem, InspectedPackage } from '../../ccinspector/package/index.ts'
+import { formatInstanceHex } from '../../ccinspector/package/reader.ts'
+import type { TrayScanResult } from '../../ccinspector/tray/index.ts'
+import {
+  analyzeOrphanRecolors,
+  evaluateCleanupEligibility,
+  isPossibleOverlayPackage
+} from './orphan-recolors.ts'
+
+const EMPTY_TRAY: TrayScanResult = {
+  status: 'ok',
+  items: [],
+  skipped: 0,
+  truncated: false
+}
+
+function makeEaIndex(geomInstances: readonly bigint[], gameVersion = '1.130.0.1000'): EaIndexResult {
+  const geom = new BigUint64Array(geomInstances.length)
+  for (let i = 0; i < geomInstances.length; i += 1) geom[i] = geomInstances[i]!
+  geom.sort()
+  return {
+    status: 'complete',
+    installPath: '/fake/install',
+    gameVersion,
+    packageCount: 1,
+    totalKeys: geom.length,
+    tables: {
+      casp: new BigUint64Array(0),
+      cobj: new BigUint64Array(0),
+      objd: new BigUint64Array(0),
+      geom,
+      modl: new BigUint64Array(0),
+      mlod: new BigUint64Array(0)
+    }
+  }
+}
+
+function makeCasItem(instance: bigint, meshInstances: readonly bigint[], fullDecode = true): DecodedPackageItem {
+  return {
+    kind: 'cas',
+    name: `Item ${instance.toString(16)}`,
+    group: 0,
+    instance,
+    instanceHex: formatInstanceHex(instance),
+    fullDecode,
+    meshRefs: meshInstances.map((m) => ({
+      type: CC_TYPES.GEOM,
+      group: 0,
+      instance: m,
+      instanceHex: formatInstanceHex(m)
+    })),
+    embeddedThumb: null
+  }
+}
+
+function makePkg(
+  relPath: string,
+  items: DecodedPackageItem[],
+  opts: {
+    suppliedMeshes?: Array<{ type: number; instance: bigint }>
+    groupHasScript?: boolean
+    read?: InspectedPackage['read']
+  } = {}
+): PackageAnalysisInput {
+  const inspected: InspectedPackage = {
+    read: opts.read ?? 'ok',
+    damaged: false,
+    itemsTruncated: false,
+    allItemsDecoded: items.length > 0 && items.every((i) => i.fullDecode),
+    resourceTypes: [CC_TYPES.CASP],
+    definedItemKeys: items.map((i) => ({
+      type: CC_TYPES.CASP,
+      group: i.group,
+      instance: i.instance,
+      instanceHex: i.instanceHex
+    })),
+    suppliedMeshes: opts.suppliedMeshes ?? [],
+    items,
+    perf: null
+  }
+  return {
+    relPath,
+    groupId: 'dir:' + relPath.split('/')[0]!.toLowerCase(),
+    groupLabel: relPath.split('/')[0]!,
+    groupFileCount: 1,
+    groupHasScript: opts.groupHasScript ?? false,
+    bytes: 4096,
+    hash: { status: 'not-needed' },
+    inspected
+  }
+}
+
+describe('analyzeOrphanRecolors & evaluateCleanupEligibility', () => {
+  it('groups missing-mesh recolors by missing mesh key and skips EA-index & Mods mesh hits', () => {
+    const eaMesh = 0x000000010000aaaan
+    const modsMesh = 0x000000010000bbbbn
+    const missingMesh = 0x000000010000ccccn
+    const eaIndex = makeEaIndex([eaMesh])
+
+    const packages: PackageAnalysisInput[] = [
+      makePkg('CreatorA/mesh-provider.package', [], {
+        suppliedMeshes: [{ type: CC_TYPES.GEOM, instance: modsMesh }]
+      }),
+      makePkg('CreatorA/recolor-ea.package', [makeCasItem(0x0000000200000001n, [eaMesh])]),
+      makePkg('CreatorA/recolor-mods.package', [makeCasItem(0x0000000200000002n, [modsMesh])]),
+      makePkg('CreatorA/orphan-1.package', [makeCasItem(0x0000000200000003n, [missingMesh])]),
+      makePkg('CreatorA/orphan-2.package', [makeCasItem(0x0000000200000004n, [missingMesh])])
+    ]
+
+    const analysis = analyzeCcCollection({
+      packages,
+      tray: EMPTY_TRAY,
+      eaIndex,
+      truncated: false
+    })
+
+    const res = analyzeOrphanRecolors({
+      packages,
+      analysis,
+      eaIndex,
+      gameVersion: '1.130.0.1000',
+      hasActiveSetAsideHistory: true,
+      packageIdByIndex: ['p0', 'p1', 'p2', 'p3', 'p4']
+    })
+
+    expect(res.meshCheck).toEqual({ state: 'on' })
+    expect(res.mayNeedSetAsideMesh).toBe(true)
+    expect(res.groups).toHaveLength(1)
+    expect(res.totalOrphanItems).toBe(2)
+    expect(res.totalOrphanPackages).toBe(2)
+
+    const group = res.groups[0]!
+    expect(group.meshInstance).toBe(missingMesh)
+    expect(group.sameCreatorFolder).toBe('CreatorA')
+    expect(group.recolorRelPaths).toEqual(['CreatorA/orphan-1.package', 'CreatorA/orphan-2.package'])
+    // Missing-mesh packages are never pre-selected.
+    expect(group.packages.every((p) => p.preselected === false && p.batchEligible === true)).toBe(true)
+  })
+
+  it('fails closed on incomplete EA index, G7 game-version mismatch, and defense-in-depth EA-index hit', () => {
+    const eaMesh = 0x000000010000aaaan
+    const missingMesh = 0x000000010000ccccn
+    const eaIndex = makeEaIndex([eaMesh], '1.130.0.1000')
+    const packages = [makePkg('CreatorA/orphan.package', [makeCasItem(0x0000000200000001n, [missingMesh])])]
+    const analysis = analyzeCcCollection({ packages, tray: EMPTY_TRAY, eaIndex, truncated: false })
+
+    // Unavailable EA index -> off
+    const unavail = analyzeOrphanRecolors({
+      packages,
+      analysis,
+      eaIndex: { status: 'unavailable', why: 'no-game-files' },
+      gameVersion: '1.130.0.1000'
+    })
+    expect(unavail.meshCheck).toEqual({ state: 'off', why: 'no-game-files' })
+    expect(unavail.groups).toEqual([])
+
+    // G7 version mismatch -> off (game-files-unreadable)
+    const mismatch = analyzeOrphanRecolors({
+      packages,
+      analysis,
+      eaIndex,
+      gameVersion: '1.131.0.1000'
+    })
+    expect(mismatch.meshCheck).toEqual({ state: 'off', why: 'game-files-unreadable' })
+    expect(mismatch.groups).toEqual([])
+
+    // Empty gameVersion -> off
+    const emptyVer = analyzeOrphanRecolors({
+      packages,
+      analysis,
+      eaIndex,
+      gameVersion: ''
+    })
+    expect(emptyVer.meshCheck).toEqual({ state: 'off', why: 'game-files-unreadable' })
+
+    // Defense-in-depth: even if a synthetic AnalysisOutput wrongly flagged an EA mesh item as missing-mesh,
+    // analyzeOrphanRecolors re-checks eaIndex.tables and skips it!
+    const eaPkg = [makePkg('CreatorA/ea-recolor.package', [makeCasItem(0x0000000200000099n, [eaMesh])])]
+    const forgedAnalysis: AnalysisOutput = {
+      packages: [{ health: ['missing-mesh'], trayUse: 'unknown' }],
+      items: [{ packageIndex: 0, itemIndexInPackage: 0, health: ['missing-mesh'], trayUse: 'unknown', usedByTrayIndices: [] }],
+      meshCheck: { state: 'on' },
+      notInTray: { state: 'off', why: 'library-unreadable' },
+      trayMatchedItemIndices: []
+    }
+    const skipped = analyzeOrphanRecolors({
+      packages: eaPkg,
+      analysis: forgedAnalysis,
+      eaIndex,
+      gameVersion: '1.130.0.1000'
+    })
+    expect(skipped.groups).toEqual([])
+    expect(skipped.skippedEaHitCount).toBe(1)
+  })
+
+  it('never marks skin-detail / overlay packages or trayUse=not-used items batch-eligible', () => {
+    const missingMesh = 0x000000010000ddddn
+    const eaIndex = makeEaIndex([0x000000010000aaaan])
+
+    // Package holds both a missing-mesh CAS item AND a skin-detail/overlay CASP (meshRefs.length === 0).
+    const overlayPkg = makePkg('CreatorB/skin-detail-combo.package', [
+      makeCasItem(0x0000000200000010n, [missingMesh]),
+      makeCasItem(0x0000000200000011n, []) // skin-detail / tattoo / makeup overlay proxy
+    ])
+    expect(isPossibleOverlayPackage(overlayPkg.inspected)).toBe(true)
+
+    const analysis = analyzeCcCollection({
+      packages: [overlayPkg],
+      tray: EMPTY_TRAY,
+      eaIndex,
+      truncated: false
+    })
+
+    const res = analyzeOrphanRecolors({
+      packages: [overlayPkg],
+      analysis,
+      eaIndex,
+      gameVersion: '1.130.0.1000'
+    })
+    expect(res.groups).toHaveLength(1)
+    expect(res.groups[0]!.hasPossibleOverlayPackage).toBe(true)
+    expect(res.groups[0]!.batchEligiblePackageCount).toBe(0)
+    expect(res.groups[0]!.packages[0]!.batchEligible).toBe(false)
+    expect(res.groups[0]!.packages[0]!.preselected).toBe(false)
+
+    // §4.6 rule 1: trayUse: 'not-used' alone (with no cleanup verdict) is NEVER batch-eligible or pre-selected.
+    const trayNotUsedOnly = {
+      trayUse: 'not-used' as const,
+      verdict: null,
+      possibleOverlay: false,
+      partOfScriptMod: false
+    }
+    const trayElig = evaluateCleanupEligibility(trayNotUsedOnly)
+    expect(trayElig.batchEligible).toBe(false)
+    expect(trayElig.preselected).toBe(false)
+    expect(trayElig.blockedReason).toBe('no-cleanup-verdict')
+
+    // Even a same-content extra that is a possible skin-detail overlay is never batch-eligible or pre-selected.
+    const overlaySameContent = evaluateCleanupEligibility({
+      verdict: 'same-content',
+      possibleOverlay: true,
+      partOfScriptMod: false
+    })
+    expect(overlaySameContent.batchEligible).toBe(false)
+    expect(overlaySameContent.preselected).toBe(false)
+    expect(overlaySameContent.blockedReason).toBe('possible-overlay')
+
+    // A script-mod package is never pre-selected even for same-content.
+    const scriptSameContent = evaluateCleanupEligibility({
+      verdict: 'same-content',
+      possibleOverlay: false,
+      partOfScriptMod: true
+    })
+    expect(scriptSameContent.batchEligible).toBe(true)
+    expect(scriptSameContent.preselected).toBe(false)
+  })
+})
