@@ -141,12 +141,12 @@ describe('UpdateBanner', () => {
     expect(screen.getByText('The update is ready. Sims Helper will close and open again to finish.')).toBeInTheDocument()
   })
 
-  it('a rejected download shows nothing and no error text', async () => {
+  it('a rejected download shows the failed-download Try again banner and no error text', async () => {
     const user = userEvent.setup()
-    const { container } = show({ 'update:check': AVAILABLE, 'update:download': reject, 'update:get': reject })
+    show({ 'update:check': AVAILABLE, 'update:download': reject, 'update:get': reject })
     await user.click(await screen.findByRole('button', { name: 'Update now' }))
-    await settle()
-    expect(container.querySelector('[aria-label="Update"]')).toBeNull()
+    expect(await screen.findByText("The update didn't download. Nothing changed.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
     expect(document.body.textContent).not.toContain('ERR_')
   })
 

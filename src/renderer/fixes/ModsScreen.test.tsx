@@ -350,4 +350,57 @@ describe('Your mods: what was there stays the same', () => {
       expect(option.textContent ?? '').not.toMatch(/[\u2013\u2014]/)
     }
   })
+
+  it('ignores toast Undo while another mod toggle is already in flight', async () => {
+    const user = userEvent.setup()
+    let resolveSecond!: (value: { status: 'done'; entry: ReturnType<typeof sampleJournalEntry> }) => void
+    let applyCount = 0
+    const fake = api({
+      'fix:apply': (req) => {
+        applyCount += 1
+        if (applyCount === 1) {
+          return {
+            status: 'done',
+            entry: sampleJournalEntry({
+              id: 'd-hair',
+              action: 'disable-group',
+              groupId: req.via === 'group' ? req.groupId : null,
+              status: 'done'
+            })
+          }
+        }
+        return new Promise((resolve) => {
+          resolveSecond = resolve
+        })
+      },
+      'journal:undo': () => ({
+        status: 'done',
+        entry: sampleJournalEntry({ id: 'd-hair', action: 'disable-group', groupId: 'dir:hair', status: 'undone' })
+      })
+    })
+    render(
+      <Harness api={fake} scan={explorerScan()}>
+        <ModsScreen />
+      </Harness>
+    )
+
+    // 1. Set aside Hair -> toast with Undo appears.
+    await user.click(await screen.findByRole('switch', { name: 'Set Hair aside' }))
+    const undoBtn = await screen.findByRole('button', { name: 'Undo' })
+
+    // 2. Start toggling a second mod (stays pending).
+    await user.click(screen.getByRole('switch', { name: 'Set BuildBuy aside' }))
+    await waitFor(() => expect(fake.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(2))
+
+    // 3. Click the still-visible toast Undo while the second toggle is running.
+    await user.click(undoBtn)
+    expect(fake.calls.filter((c) => c.channel === 'journal:undo')).toHaveLength(0)
+
+    // Cleanly finish the pending toggle.
+    resolveSecond({
+      status: 'done',
+      entry: sampleJournalEntry({ id: 'd-buildbuy', action: 'disable-group', groupId: 'dir:buildbuy', status: 'done' })
+    })
+    expect(await screen.findByRole('switch', { name: 'Turn BuildBuy back on' })).toBeInTheDocument()
+  })
 })

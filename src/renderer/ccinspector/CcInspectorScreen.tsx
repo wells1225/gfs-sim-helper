@@ -124,6 +124,20 @@ export function CcInspectorScreen() {
   const [actionBanner, setActionBanner] = useState<{ variant: 'ok' | 'warn'; text: string } | null>(null)
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set())
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const mountedRef = useRef(true)
+  const buildBusyRef = useRef(false)
+  const cancelBusyRef = useRef(false)
+  const actionBusyRef = useRef(false)
+  const itemsSeqRef = useRef(0)
+  const trayListSeqRef = useRef(0)
+  const trayDetailSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Observe visible tiles so thumbnails are fetched only for tiles on screen (plan §8).
   useEffect(() => {
@@ -217,22 +231,32 @@ export function CcInspectorScreen() {
   const loadItemsPage = useCallback(
     async (snap: CcSnapshotSummary, pageNum: number, filter: CcItemFilter, itemSort: CcItemSort) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:items', {
-        snapshotId: snap.snapshotId,
-        page: pageNum,
-        pageSize: PAGE_SIZE,
-        filter,
-        ...(itemSort !== 'default' && snap.perf.state === 'on' ? { sort: itemSort } : {})
-      })
-      if (res.status === 'ok') {
-        setItemsTotal(res.total)
-        setItems(res.items)
-        const map: Record<string, CcPackage> = {}
-        for (const p of res.packages) map[p.id] = p
-        setPackagesById(map)
-      } else if (res.status === 'stale') {
-        setSummary(null)
-        setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+      const seq = ++itemsSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:items', {
+          snapshotId: snap.snapshotId,
+          page: pageNum,
+          pageSize: PAGE_SIZE,
+          filter,
+          ...(itemSort !== 'default' && snap.perf.state === 'on' ? { sort: itemSort } : {})
+        })
+        if (!mountedRef.current || itemsSeqRef.current !== seq) return
+        if (res.status === 'ok') {
+          setItemsTotal(res.total)
+          setItems(res.items)
+          const map: Record<string, CcPackage> = {}
+          for (const p of res.packages) map[p.id] = p
+          setPackagesById(map)
+        } else if (res.status === 'stale') {
+          setSummary(null)
+          setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+        }
+      } catch {
+        if (!mountedRef.current || itemsSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load this page of custom content right now. Try refreshing in a moment.'
+        })
       }
     },
     [api]
@@ -241,11 +265,21 @@ export function CcInspectorScreen() {
   const loadTrayList = useCallback(
     async (snap: CcSnapshotSummary) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId })
-      if (res.status === 'ok' && 'trayItems' in res) {
-        setTrayItems(res.trayItems)
-      } else if (res.status === 'stale') {
-        setSummary(null)
+      const seq = ++trayListSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId })
+        if (!mountedRef.current || trayListSeqRef.current !== seq) return
+        if (res.status === 'ok' && 'trayItems' in res) {
+          setTrayItems(res.trayItems)
+        } else if (res.status === 'stale') {
+          setSummary(null)
+        }
+      } catch {
+        if (!mountedRef.current || trayListSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load your saved Library list right now. Try refreshing in a moment.'
+        })
       }
     },
     [api]
@@ -254,21 +288,31 @@ export function CcInspectorScreen() {
   const loadTrayDetail = useCallback(
     async (snap: CcSnapshotSummary, trayId: string) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId, trayId })
-      if (res.status === 'ok' && 'trayItem' in res) {
-        const map: Record<string, CcPackage> = {}
-        for (const p of res.packages) map[p.id] = p
-        setTrayDetail({
-          trayItem: res.trayItem,
-          items: res.items,
-          packages: map,
-          truncated: res.truncated
+      const seq = ++trayDetailSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId, trayId })
+        if (!mountedRef.current || trayDetailSeqRef.current !== seq) return
+        if (res.status === 'ok' && 'trayItem' in res) {
+          const map: Record<string, CcPackage> = {}
+          for (const p of res.packages) map[p.id] = p
+          setTrayDetail({
+            trayItem: res.trayItem,
+            items: res.items,
+            packages: map,
+            truncated: res.truncated
+          })
+        } else if (res.status === 'stale') {
+          setSummary(null)
+          setSelectedTrayId(null)
+          setTrayDetail(null)
+          setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+        }
+      } catch {
+        if (!mountedRef.current || trayDetailSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load the details for that Library item right now. Try again in a moment.'
         })
-      } else if (res.status === 'stale') {
-        setSummary(null)
-        setSelectedTrayId(null)
-        setTrayDetail(null)
-        setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
       }
     },
     [api]
@@ -331,7 +375,8 @@ export function CcInspectorScreen() {
   const thumbs = useVisibleThumbnails(api, summary?.snapshotId ?? null, thumbRequests)
 
   const startBuild = async (refresh: boolean) => {
-    if (!api || building) return
+    if (!api || buildBusyRef.current || building) return
+    buildBusyRef.current = true
     setBuilding(true)
     setBuildProgress(null)
     setBuildMessage(null)
@@ -339,6 +384,7 @@ export function CcInspectorScreen() {
     setActionBanner(null)
     try {
       const res = await api.invoke('ccinspector:build', { refresh })
+      if (!mountedRef.current) return
       if (res.status === 'not-ready') {
         setNotReady(true)
       } else if (res.status === 'no-scan') {
@@ -356,19 +402,34 @@ export function CcInspectorScreen() {
       } else {
         setBuildMessage('Sims Helper could not read your custom content right now. Try again in a moment.')
       }
+    } catch {
+      if (mountedRef.current) {
+        setBuildMessage('Sims Helper could not read your custom content right now. Try again in a moment.')
+      }
     } finally {
-      setBuilding(false)
-      setBuildProgress(null)
+      buildBusyRef.current = false
+      if (mountedRef.current) {
+        setBuilding(false)
+        setBuildProgress(null)
+      }
     }
   }
 
   const cancelBuild = async () => {
-    if (!api) return
-    await api.invoke('ccinspector:cancel')
+    if (!api || cancelBusyRef.current) return
+    cancelBusyRef.current = true
+    try {
+      await api.invoke('ccinspector:cancel')
+    } catch {
+      // Ignore cancel errors; the running build resolves with its own final status.
+    } finally {
+      cancelBusyRef.current = false
+    }
   }
 
   const confirmSetAsideFile = async () => {
-    if (!api || !summary || !confirmPkg || actionBusy) return
+    if (!api || !summary || !confirmPkg || actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     setActionBanner(null)
     try {
@@ -378,6 +439,7 @@ export function CcInspectorScreen() {
         snapshotId: summary.snapshotId,
         packageIds: [confirmPkg.id]
       })
+      if (!mountedRef.current) return
       if (outcome.status === 'done') {
         const name = fileNameOf(confirmPkg.relPath)
         setConfirmPkg(null)
@@ -387,6 +449,7 @@ export function CcInspectorScreen() {
           text: `Set aside "${name}". A safety copy was made first, and you can put it back anytime from History.`
         })
         const statusRes = await api.invoke('ccinspector:status')
+        if (!mountedRef.current) return
         const nextSnap = statusRes.status === 'ok' && statusRes.snapshot ? statusRes.snapshot : summary
         if (statusRes.status === 'ok' && statusRes.snapshot) {
           setSummary(statusRes.snapshot)
@@ -409,8 +472,17 @@ export function CcInspectorScreen() {
         setConfirmPkg(null)
         setActionBanner({ variant: 'warn', text: refusalMessage(outcome) })
       }
+    } catch {
+      if (mountedRef.current) {
+        setConfirmPkg(null)
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not set that file aside right now. Close The Sims 4 and try again.'
+        })
+      }
     } finally {
-      setActionBusy(false)
+      actionBusyRef.current = false
+      if (mountedRef.current) setActionBusy(false)
     }
   }
 

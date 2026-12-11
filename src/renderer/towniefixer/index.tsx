@@ -49,6 +49,15 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
   const [showAllFiles, setShowAllFiles] = useState(false)
   const [showLeftAlone, setShowLeftAlone] = useState(false)
   const lastSnapshotId = useRef<string | null>(summary?.snapshotId ?? null)
+  const mountedRef = useRef(true)
+  const actionBusyRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Ask main whether the townie fixer is ready. While not ready, the card renders nothing.
   useEffect(() => {
@@ -93,13 +102,15 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
   if (!summary && !hasVisibleOutcome) return null
 
   const handlePreview = async () => {
-    if (!summary || phase.kind === 'previewing' || phase.kind === 'applying') return
+    if (!summary || actionBusyRef.current || phase.kind === 'previewing' || phase.kind === 'applying') return
+    actionBusyRef.current = true
     setRefusal(null)
     setShowAllFiles(false)
     setShowLeftAlone(false)
     setPhase({ kind: 'previewing' })
     try {
       const res = await api.invoke('towniefix:preview', { snapshotId: summary.snapshotId })
+      if (!mountedRef.current) return
       if (res.ok) {
         setPhase({ kind: 'preview', preview: res.value })
       } else {
@@ -107,8 +118,12 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         setPhase({ kind: 'idle' })
       }
     } catch {
-      setRefusal({ why: 'busy' })
-      setPhase({ kind: 'idle' })
+      if (mountedRef.current) {
+        setRefusal({ why: 'busy' })
+        setPhase({ kind: 'idle' })
+      }
+    } finally {
+      actionBusyRef.current = false
     }
   }
 
@@ -121,7 +136,8 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
   }
 
   const handleApply = async (preview: TowniePreview) => {
-    if (phase.kind === 'applying') return
+    if (actionBusyRef.current || phase.kind === 'applying') return
+    actionBusyRef.current = true
     setRefusal(null)
     setPhase({ kind: 'applying', progress: null })
     try {
@@ -129,6 +145,7 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         snapshotId: preview.snapshotId,
         previewId: preview.previewId
       })
+      if (!mountedRef.current) return
       if (res.ok) {
         setPhase({ kind: 'result', outcome: res, undoing: false, undoWarning: null })
         try {
@@ -141,15 +158,22 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         setPhase({ kind: 'idle' })
       }
     } catch {
-      setRefusal({ why: 'fix', refusal: { why: 'not-started' } })
-      setPhase({ kind: 'idle' })
+      if (mountedRef.current) {
+        setRefusal({ why: 'fix', refusal: { why: 'not-started' } })
+        setPhase({ kind: 'idle' })
+      }
+    } finally {
+      actionBusyRef.current = false
     }
   }
 
   const handleUndo = async (outcome: DoneOutcome) => {
+    if (actionBusyRef.current) return
+    actionBusyRef.current = true
     setPhase({ kind: 'result', outcome, undoing: true, undoWarning: null })
     try {
       const res = await api.invoke('journal:undo', { entryId: outcome.entry.id })
+      if (!mountedRef.current) return
       if (res.status === 'done') {
         setPhase({ kind: 'undone' })
         try {
@@ -166,12 +190,16 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         })
       }
     } catch {
-      setPhase({
-        kind: 'result',
-        outcome,
-        undoing: false,
-        undoWarning: TOWNIE_COPY.undoFailedMessage
-      })
+      if (mountedRef.current) {
+        setPhase({
+          kind: 'result',
+          outcome,
+          undoing: false,
+          undoWarning: TOWNIE_COPY.undoFailedMessage
+        })
+      }
+    } finally {
+      actionBusyRef.current = false
     }
   }
 

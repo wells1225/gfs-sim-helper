@@ -23,6 +23,8 @@ import type { Studio3dPreviewMesh } from '../../../shared/model.ts'
 import { contactSheetViews, framing } from './framing.ts'
 
 export interface PreviewScene {
+  /** Swaps geometry and texture in place without recreating the WebGL context. */
+  setMesh(mesh: Studio3dPreviewMesh): void
   /** Puts the camera back where it started. */
   resetView(): void
   resize(width: number, height: number): void
@@ -42,6 +44,36 @@ function uint8(values: ArrayLike<number>): Uint8Array {
   return values instanceof Uint8Array ? values : Uint8Array.from(values)
 }
 
+function buildGeometry(mesh: Studio3dPreviewMesh): BufferGeometry {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
+  geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
+  geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
+  geometry.setIndex(new BufferAttribute(uint32(mesh.indices), 1))
+  return geometry
+}
+
+function buildTexture(mesh: Studio3dPreviewMesh): DataTexture | null {
+  if (mesh.texture === null) return null
+  // Row 0 is the top of her picture and UV (0, 0) is its top-left corner, so the rows go in as they are.
+  const texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
+  texture.colorSpace = SRGBColorSpace
+  texture.flipY = false
+  texture.needsUpdate = true
+  return texture
+}
+
+function sameBounds(a: Studio3dPreviewMesh['bounds'], b: Studio3dPreviewMesh['bounds']): boolean {
+  return (
+    a.min[0] === b.min[0] &&
+    a.min[1] === b.min[1] &&
+    a.min[2] === b.min[2] &&
+    a.max[0] === b.max[0] &&
+    a.max[1] === b.max[1] &&
+    a.max[2] === b.max[2]
+  )
+}
+
 /** Frees the GPU memory and gives the drawing context back now, rather than whenever the page tidies up. */
 function letGo(renderer: WebGLRenderer): void {
   renderer.dispose()
@@ -49,7 +81,7 @@ function letGo(renderer: WebGLRenderer): void {
 }
 
 /** Draws `mesh` into `canvas`, or answers null when this PC cannot draw 3D here. Renders only when the view changes. */
-export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPreviewMesh, ): PreviewScene | null {
+export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPreviewMesh): PreviewScene | null {
   let renderer: WebGLRenderer
   try {
     renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true })
@@ -68,28 +100,20 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
     sun.position.set(1.5, 3, 2.5)
     scene.add(sun)
 
-    const geometry = new BufferGeometry()
+    let geometry = buildGeometry(mesh)
     made.push(geometry)
-    geometry.setAttribute('position', new BufferAttribute(float32(mesh.positions), 3))
-    geometry.setAttribute('normal', new BufferAttribute(float32(mesh.normals), 3))
-    geometry.setAttribute('uv', new BufferAttribute(float32(mesh.uvs), 2))
-    geometry.setIndex(new BufferAttribute(uint32(mesh.indices), 1))
 
-    let texture: DataTexture | null = null
-    if (mesh.texture !== null) {
-      // Row 0 is the top of her picture and UV (0, 0) is its top-left corner, so the rows go in as they are.
-      texture = new DataTexture(uint8(mesh.texture.rgba), mesh.texture.width, mesh.texture.height, RGBAFormat, UnsignedByteType)
-      made.push(texture)
-      texture.colorSpace = SRGBColorSpace
-      texture.flipY = false
-      texture.needsUpdate = true
-    }
+    let texture = buildTexture(mesh)
+    if (texture !== null) made.push(texture)
+
     const material = new MeshStandardMaterial({ color: texture === null ? 0xcccccc : 0xffffff, map: texture, roughness: 0.85, metalness: 0 })
     made.push(material)
-    scene.add(new Mesh(geometry, material))
+    const meshObject = new Mesh(geometry, material)
+    scene.add(meshObject)
 
     const camera = new PerspectiveCamera(40, 1, 0.01, 100)
-    const view = framing(mesh.bounds)
+    let currentBounds = mesh.bounds
+    let view = framing(mesh.bounds)
     const controls = new OrbitControls(camera, canvas)
     made.push(controls)
     controls.enablePan = false
@@ -104,6 +128,30 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
     }
     controls.addEventListener('change', render)
 
+    const setMesh = (nextMesh: Studio3dPreviewMesh): void => {
+      const nextGeometry = buildGeometry(nextMesh)
+      const nextTexture = buildTexture(nextMesh)
+      const oldGeometry = geometry
+      const oldTexture = texture
+      geometry = nextGeometry
+      texture = nextTexture
+      meshObject.geometry = nextGeometry
+      material.map = nextTexture
+      material.color.setHex(nextTexture === null ? 0xcccccc : 0xffffff)
+      material.needsUpdate = true
+      oldGeometry.dispose()
+      oldTexture?.dispose()
+
+      const boundsChanged = !sameBounds(currentBounds, nextMesh.bounds)
+      currentBounds = nextMesh.bounds
+      view = framing(nextMesh.bounds)
+      if (boundsChanged) {
+        resetView()
+      } else {
+        render()
+      }
+    }
+
     const resize = (width: number, height: number): void => {
       if (width <= 0 || height <= 0) return
       renderer.setSize(width, height, false)
@@ -115,6 +163,7 @@ export function createPreviewScene(canvas: HTMLCanvasElement, mesh: Studio3dPrev
     resetView()
 
     return {
+      setMesh,
       resetView,
       resize,
       dispose() {

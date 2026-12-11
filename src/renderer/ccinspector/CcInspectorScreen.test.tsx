@@ -297,3 +297,55 @@ describe('CcInspectorScreen townie fixer seam', () => {
     expect(townie.last?.summary).toBeNull()
   })
 })
+
+describe('CcInspectorScreen list sequencing and error handling', () => {
+  it('ignores out-of-order ccinspector:items replies so an older filter never overwrites a newer one', async () => {
+    const user = userEvent.setup()
+    let resolveFirst!: (value: {
+      status: 'ok'
+      total: number
+      page: number
+      items: (typeof ITEM_1)[]
+      packages: (typeof PKG_1)[]
+    }) => void
+    const secondItem = { ...ITEM_1, id: 'item-2', name: 'Braided Crown' }
+    let calls = 0
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': (req) => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        if (req.filter?.text === 'b') {
+          return { status: 'ok', total: 1, page: 0, items: [secondItem], packages: [PKG_1] }
+        }
+        return { status: 'ok', total: 0, page: 0, items: [], packages: [] }
+      },
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+
+    renderScreen(api)
+    const search = await screen.findByRole('textbox', { name: 'Search custom content' })
+    await user.type(search, 'b')
+    expect(await screen.findByText('Braided Crown')).toBeInTheDocument()
+
+    resolveFirst({ status: 'ok', total: 1, page: 0, items: [ITEM_1], packages: [PKG_1] })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(screen.getByText('Braided Crown')).toBeInTheDocument()
+    expect(screen.queryByText('Wavy Heart Hair')).not.toBeInTheDocument()
+  })
+
+  it('handles a rejected ccinspector:items load gracefully with a calm notice', async () => {
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': () => Promise.reject(new Error('disk busy')),
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+
+    renderScreen(api)
+    expect(await screen.findByText(/could not load/i)).toBeInTheDocument()
+  })
+})

@@ -302,4 +302,26 @@ describe('AddonSetup', () => {
     expect(await screen.findByText(message)).toBeInTheDocument()
     expect(screen.getByTestId('studio3d-addon-interrupted')).toBeInTheDocument()
   })
+
+  it('prevents same-tick double clicks on Install all from firing duplicate addon-install invokes', async () => {
+    let resolveInstall!: (v: { status: 'done'; addon: ReturnType<typeof status> }) => void
+    const { api } = renderSetup({
+      'studio3d:addon-status': status(),
+      'studio3d:addon-install': () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve
+        })
+    })
+    const btn = await screen.findByRole('button', { name: 'Install all (427 MB)' })
+    btn.click()
+    btn.click()
+    expect(api.calls.filter((c) => c.channel === 'studio3d:addon-install')).toHaveLength(1)
+    resolveInstall({
+      status: 'done',
+      addon: status({
+        components: [BLENDER, SKILLS, REMESHER].map((c) => ({ ...c, installedVersion: '1.0', state: 'installed' })),
+        totalDownloadBytes: 0
+      })
+    })
+  })
 })

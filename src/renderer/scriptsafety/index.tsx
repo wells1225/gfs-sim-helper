@@ -1,5 +1,5 @@
 import { FileText, Info, Loader2, ShieldAlert } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CORE_CAPS, SCRIPT_SAFETY_READY, type RiskyScript } from '../../shared/corebundle.ts'
 import { scriptRiskStopWords, scriptSafetyPartialWords } from '../../shared/copy/scriptsafety.ts'
 import type { FixOutcome, Scan } from '../../shared/model.ts'
@@ -64,23 +64,34 @@ export function ScriptRiskStop({
   const api = useOptionalApi()
   const [busy, setBusy] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   if (!enabled || risky.length === 0) return null
 
   const shown = risky.slice(0, CORE_CAPS.maxRiskyShown)
-  const words = scriptRiskStopWords({ count: shown.length })
+  const words = scriptRiskStopWords({ count: risky.length })
 
   const handleSetAside = async () => {
-    if (!api || busy) return
+    if (!api || busyRef.current || busy) return
+    busyRef.current = true
     setBusy(true)
     setErrorText(null)
     try {
-      for (const item of shown) {
+      for (const item of risky) {
         const outcome: FixOutcome = await api.invoke('fix:apply', {
           via: 'finding',
           findingId: `risky-script:${item.relPath}`,
           fix: 'set-aside-files'
         })
+        if (!mountedRef.current) return
         if (outcome.status === 'refused') {
           const msg = refusalMessage(outcome.refusal)
           setErrorText(msg.detail || msg.title)
@@ -93,9 +104,12 @@ export function ScriptRiskStop({
       }
       onDismiss()
     } catch {
-      setErrorText('We could not set these script mods aside right now. Close The Sims 4 and try again.')
+      if (mountedRef.current) {
+        setErrorText('We could not set these script mods aside right now. Close The Sims 4 and try again.')
+      }
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -118,7 +132,7 @@ export function ScriptRiskStop({
         <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
           <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground tabular-nums">
             <FileText className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Script mods ({shown.length})
+            Script mods ({risky.length})
           </p>
           <ul className="max-h-40 space-y-1 overflow-y-auto text-sm text-foreground/90">
             {shown.map((item) => (
@@ -127,6 +141,11 @@ export function ScriptRiskStop({
               </li>
             ))}
           </ul>
+          {risky.length > shown.length && (
+            <p className="mt-1.5 text-xs text-muted-foreground tabular-nums">
+              Showing first {shown.length} of {risky.length}. Setting aside will move all {risky.length}.
+            </p>
+          )}
         </div>
 
         {errorText && (

@@ -55,4 +55,29 @@ describe('Creations', () => {
     show({ ...project('describe'), status: 'building' })
     expect(screen.queryByRole('button', { name: 'Add to my game' })).toBeNull()
   })
+
+  it('shares a busy guard across cards so installing one blocks installing another', () => {
+    let resolveInstall!: (v: { status: 'refused'; refusal: { why: 'not-started' } }) => void
+    const a = { ...project('picture'), id: 's3-a', title: 'Rug A' }
+    const b = { ...project('picture'), id: 's3-b', title: 'Rug B' }
+    const api = fakeApi({
+      'studio3d:preview-mesh': null,
+      'studio3d:install': () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve
+        })
+    })
+    render(
+      <ApiProvider value={api}>
+        <Creations projects={[a, b]} openId={null} onOpen={() => {}} onChanged={() => {}} />
+      </ApiProvider>
+    )
+
+    const buttons = screen.getAllByRole('button', { name: 'Add to my game' })
+    expect(buttons).toHaveLength(2)
+    buttons[0]!.click()
+    buttons[1]!.click()
+    expect(api.calls.filter((c) => c.channel === 'studio3d:install')).toHaveLength(1)
+    resolveInstall({ status: 'refused', refusal: { why: 'not-started' } })
+  })
 })

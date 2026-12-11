@@ -217,4 +217,24 @@ describe('HistoryScreen: an undo of folder A keeps a newer check-up of folder B 
       expect(screen.getByTestId('session-scan').textContent).toBe(expected)
     })
   })
+
+  it('guards against same-tick double clicks on single and grouped undo', async () => {
+    const pendingSingle = deferred<FixOutcome>()
+    const api = fakeApi({
+      'journal:list': runEntries,
+      'journal:undo': () => pendingSingle.promise
+    })
+    render(view(api, true))
+    fireEvent.click(await screen.findByRole('button', { name: /Show details/i }))
+    const undoBtn = screen.getAllByRole('button', { name: /^Undo$/ })[0]!
+    await act(async () => {
+      undoBtn.click()
+      undoBtn.click()
+    })
+    expect(api.calls.filter((c) => c.channel === 'journal:undo')).toHaveLength(1)
+    await act(async () => {
+      pendingSingle.resolve({ status: 'done', entry: undoneOne })
+      await pendingSingle.promise
+    })
+  })
 })

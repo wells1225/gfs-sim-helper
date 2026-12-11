@@ -1,5 +1,5 @@
 import { AlertTriangle, Info, Search, ShieldCheck } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   beforePlayLastNotice,
   EA_LOOKUP_UNKNOWN,
@@ -130,6 +130,16 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
   const [settings, setSettings] = useState<SaveSafetySettings>({ beforePlayCopy: 'on', last: null })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const savingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!enabled || !api) {
@@ -156,15 +166,20 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
   if (!enabled) return null
 
   const toggle = async (nextOn: boolean) => {
-    if (!api || saving) return
+    if (!api || savingRef.current || saving) return
+    savingRef.current = true
     setSaving(true)
+    setSaveError(null)
     try {
       const updated = await api.invoke('savesafety:set-before-play', { on: nextOn })
-      setSettings(updated)
+      if (mountedRef.current) setSettings(updated)
     } catch {
-      // Keep previous setting on failure
+      if (mountedRef.current) {
+        setSaveError('Could not update that setting right now. Try again in a moment.')
+      }
     } finally {
-      setSaving(false)
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -191,8 +206,13 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
           />
         </div>
       </CardHeader>
-      {(lastNotice !== null || (ver !== null && ver.slots > 0)) && (
+      {(saveError !== null || lastNotice !== null || (ver !== null && ver.slots > 0)) && (
         <CardContent className="flex flex-col gap-3 pt-0">
+          {saveError !== null && (
+            <Alert variant="warn" role="status">
+              <AlertDescription>{saveError}</AlertDescription>
+            </Alert>
+          )}
           {lastNotice !== null && (
             <Alert variant={lastNotice.tone} data-testid="before-play-last-notice">
               <div className="flex items-start gap-2.5">

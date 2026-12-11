@@ -6,12 +6,17 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -199,7 +204,7 @@ jobs:
 
       - name: Run live Playwright tests
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')
-        run: npx playwright test --project=live --pass-with-no-tests
+        run: npx playwright test --project=live
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

@@ -45,6 +45,14 @@ export function FiftyFiftyScreen() {
   const [asking, setAsking] = useState(false)
   const [foundCheck, setFoundCheck] = useState<FoundCheck | null>(null)
   const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!busy) {
@@ -124,26 +132,32 @@ export function FiftyFiftyScreen() {
     setNotice(null)
     try {
       const result = await call()
+      if (!mountedRef.current) return
       if (result.status === 'ok') {
         await onOk(result.state)
         return
       }
       const fresh = await reread(result.status === 'stopped-part-way' ? result.state : null)
+      if (!mountedRef.current) return
       setStep('test')
       setNotice({ text: result.status === 'refused' ? refusalWords(result.refusal) : PART_WAY, retry: retryFor(fresh) })
     } catch {
+      if (!mountedRef.current) return
       const current = view.kind === 'session' ? view.state : null
       setNotice({ text: 'Something went wrong. Please try again.', retry: retryFor(current) })
     } finally {
       busyRef.current = false
-      setProgress(null)
-      setBusy(null)
+      if (mountedRef.current) {
+        setProgress(null)
+        setBusy(null)
+      }
     }
   }
 
   /** The end card. It asks History first, so it only says every mod is back when that is so. */
   const end = async (how: EndedHow, label: string, sessionId: string | null, keep: string | null, folderPath: string | null) => {
     const back = await checkBack(api, sessionId, keep)
+    if (!mountedRef.current) return
     setView({ kind: 'ended', how, label, back, folderPath })
   }
 

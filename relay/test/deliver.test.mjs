@@ -209,4 +209,24 @@ describe('deliver', () => {
     assert.match(r.stderr, /can be read by other users/)
     assert.equal(t.rcloneCalls().length, 0)
   })
+
+  it('refuses when rclone lsjson prints non-array JSON (fail-closed)', async () => {
+    fs.writeFileSync(path.join(mod, 'Good.package'), 'x')
+    const r = await t.run(DELIVER, args(), { FAKE_RCLONE_LSJSON_RAW: '{"unexpected":true}' })
+    assert.equal(r.code, 2)
+    assert.match(r.stderr, /not a list/)
+    assert.ok(!fs.existsSync(path.join(out(), 'ready.json')))
+  })
+
+  it('refuses to overlap while another live deliver run holds the lock', async () => {
+    fs.writeFileSync(path.join(mod, 'Good.package'), 'x')
+    const deliverLock = path.join(path.dirname(t.lockFile), 'deliver.lock')
+    fs.mkdirSync(path.dirname(deliverLock), { recursive: true })
+    fs.writeFileSync(deliverLock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    const r = await t.run(DELIVER, args())
+    assert.equal(r.code, 2)
+    assert.match(r.stderr, /Another delivery/)
+    assert.equal(t.rcloneCalls().length, 0)
+    assert.ok(fs.existsSync(deliverLock), 'the other run keeps its lock')
+  })
 })
