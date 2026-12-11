@@ -66,14 +66,24 @@ export function getEnvValue(env: Record<string, string | undefined>, name: strin
   return undefined
 }
 
-export function parseRegQueryOutput(stdout: string, valueName: string): string | undefined {
+function expandEnvVars(value: string, env: Record<string, string | undefined>): string {
+  return value.replace(/%([^%]+)%/g, (match, name: string) => getEnvValue(env, name) ?? match)
+}
+
+export function parseRegQueryOutput(
+  stdout: string,
+  valueName: string,
+  env?: Record<string, string | undefined>
+): string | undefined {
   const escaped = valueName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`^\\s*${escaped}\\s+REG_\\w+\\s+(.*)$`, 'i')
+  const pattern = new RegExp(`^\\s*${escaped}\\s+(REG_\\w+)\\s+(.*)$`, 'i')
   for (const line of stdout.split(/\r?\n/)) {
     const match = line.match(pattern)
     if (match) {
-      const value = match[1]?.trim()
-      return value ? value : undefined
+      const regType = match[1]?.toUpperCase()
+      const raw = match[2]?.trim()
+      if (!raw) return undefined
+      return regType === 'REG_EXPAND_SZ' && env ? expandEnvVars(raw, env) : raw
     }
   }
   return undefined
@@ -147,7 +157,7 @@ export function createWindowsHost(
           timeout: COMMAND_TIMEOUT_MS,
           windowsHide: true
         })
-        return parseRegQueryOutput(stdout, value)
+        return parseRegQueryOutput(stdout, value, env)
       } catch {
         return undefined
       }
@@ -173,7 +183,7 @@ export function createWindowsHost(
             timeout: COMMAND_TIMEOUT_MS,
             windowsHide: true,
             env: {
-              ...process.env,
+              ...env,
               SIMS_HELPER_VERSION_PATH: filePath
             }
           }

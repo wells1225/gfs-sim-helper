@@ -2,7 +2,14 @@
 import * as words from '../../shared/copy/findings.ts'
 import type { FindingWords } from '../../shared/copy/findings.ts'
 import type { Certainty, Finding, LogKind, ModFile, ModGroup, RelPath, RuleId, Scan, Severity } from '../../shared/model.ts'
-import { isLibraryScriptFile, KNOWN_MODS, type KnownModSignature, matchKnownMod, matchKnownUiMods } from '../modstatus/catalog.ts'
+import {
+  isLibraryScriptFile,
+  KNOWN_MODS,
+  type KnownModSignature,
+  matchKnownMod,
+  matchKnownUiMods,
+  patternMatchesText
+} from '../modstatus/catalog.ts'
 import { buildEntryIndex, type EntryOwner, matchHint } from './hints.ts'
 import { culpritPackage } from './v09/culprit.ts'
 import { cloudOnlyFiles, eaLaunchError } from './v09/savesafety.ts'
@@ -396,10 +403,14 @@ export function fileMatchesKnownMod(file: ModFile, sig: KnownModSignature): bool
   // A core library is only ever its own script: a snippet .package named after it is a mod that needs it.
   if (sig.category === 'core-library') return isLibraryScriptFile(file, sig)
   const name = baseNameOf(file.relPath)
-  if (sig.patterns.some((pat) => name.includes(pat))) return true
+  if (sig.patterns.some((pat) => patternMatchesText(name, pat))) return true
   if (file.kind === 'script' && file.script.status === 'ok' && sig.scriptEntryPatterns) {
     const entries = file.script.entries
-    if (sig.scriptEntryPatterns.some((pat) => entries.some((entry) => entry.toLowerCase().replaceAll('\\', '/').includes(pat)))) {
+    if (
+      sig.scriptEntryPatterns.some((pat) =>
+        entries.some((entry) => patternMatchesText(entry.toLowerCase().replaceAll('\\', '/'), pat))
+      )
+    ) {
       return true
     }
   }
@@ -430,10 +441,17 @@ export const knownUiMod: Rule = (scan) => {
     const files = byGroup.get(group.id) ?? []
     const modFiles = files.filter(isMod)
     // Every known UI mod in the group gets its own check: fresh UI Cheats never hides an old More Columns beside it.
-    for (const sig of matchKnownUiMods(group, files)) {
-      const matchedFiles = modFiles.filter((f) => fileMatchesKnownMod(f, sig))
+    const matchedUiSigs = matchKnownUiMods(group, files)
+    const matchedEntries = matchedUiSigs.map((sig) => ({
+      sig,
+      matchedFiles: modFiles.filter((f) => fileMatchesKnownMod(f, sig))
+    }))
+    const hasOwnFileUiMatch = matchedEntries.some((entry) => entry.matchedFiles.length > 0)
+    for (const { sig, matchedFiles } of matchedEntries) {
       // A folder with no file named like the mod: nothing says which files are the mod, so nothing is offered.
       if (group.source === 'folder' && matchedFiles.length === 0) continue
+      // Drop label-only split UI matches with zero own files when another UI mod in the group owns installed files.
+      if (hasOwnFileUiMatch && matchedFiles.length === 0) continue
       // Mixed when anything in the folder is not this mod, archives and other files too: moving the folder moves them.
       const matchedPaths = new Set(matchedFiles.map((f) => f.relPath.toLowerCase()))
       const allGroupPaths = new Set([...group.files.map((p) => p.toLowerCase()), ...files.map((f) => f.relPath.toLowerCase())])
@@ -469,7 +487,7 @@ export const knownUiMod: Rule = (scan) => {
             ? 'She said menus or buttons look broken'
             : reason === 'ui-log'
               ? `UI error log: ${scan.logs.filter((l) => l.kind === 'uiException').map((l) => l.file).join(', ')}`
-              : `Game updated ${scan.facts.gameUpdatedAt}; newest file of this mod is older`
+              : `Game updated ${scan.facts.gameUpdatedAt}; a file of this mod is older`
         ],
         files: targetRelPaths,
         groupIds: [group.id],

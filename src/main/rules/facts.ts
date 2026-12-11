@@ -1,7 +1,10 @@
 // Reads the few facts about her Sims folder that the rules need. Reads only; changes nothing.
-import { readFile, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FolderFacts, GameInstall, ModSwitch, OptionsRead } from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
+
+export const MAX_OPTIONS_INI_BYTES = 1024 * 1024
 
 function decode(bytes: Buffer): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le')
@@ -36,15 +39,46 @@ function errorCode(error: unknown): string | undefined {
 }
 
 async function readOptions(folderPath: string): Promise<OptionsRead> {
-  let bytes: Buffer
+  let handle
   try {
-    bytes = await readFile(join(folderPath, 'Options.ini'))
+    handle = await openForRead(join(folderPath, 'Options.ini'))
   } catch (error) {
     const code = errorCode(error)
     if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' }
     return { status: 'unreadable', detail: code ?? (error instanceof Error ? error.message : String(error)) }
   }
-  return { status: 'ok', ...parseOptionsIni(decode(bytes)) }
+
+  try {
+    if (!handle.identity?.isFile) {
+      return { status: 'unreadable', detail: 'Options.ini is not a regular file' }
+    }
+    if (handle.size > MAX_OPTIONS_INI_BYTES) {
+      return { status: 'unreadable', detail: `Options.ini is ${handle.size} bytes (limit is 1 MB)` }
+    }
+    const chunks: Buffer[] = []
+    let offset = 0
+    let nextChunkSize = Math.min(Math.max(handle.size, 4096), MAX_OPTIONS_INI_BYTES + 1)
+    while (offset <= MAX_OPTIONS_INI_BYTES) {
+      const want = Math.min(nextChunkSize, MAX_OPTIONS_INI_BYTES + 1 - offset)
+      const buf = Buffer.allocUnsafe(want)
+      const bytesRead = await handle.read(buf, offset, want)
+      if (bytesRead === 0) break
+      offset += bytesRead
+      if (offset > MAX_OPTIONS_INI_BYTES) {
+        return { status: 'unreadable', detail: 'Options.ini is over the 1 MB limit' }
+      }
+      chunks.push(bytesRead === want ? buf : buf.subarray(0, bytesRead))
+      nextChunkSize = 64 * 1024
+    }
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, offset)
+    return { status: 'ok', ...parseOptionsIni(decode(bytes)) }
+  } catch (error) {
+    const code = errorCode(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' }
+    return { status: 'unreadable', detail: code ?? (error instanceof Error ? error.message : String(error)) }
+  } finally {
+    await handle.close()
+  }
 }
 
 async function modifiedAt(file: string): Promise<string | null> {

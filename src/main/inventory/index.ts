@@ -8,7 +8,7 @@ import { readDbpfIndex, readDbpfSummary } from './dbpf.ts'
 import { assignGroups } from './groups.ts'
 import type { UngroupedModFile } from './groups.ts'
 import { readResourceCfg } from './resource-cfg.ts'
-import { listScriptEntries } from './scripts.ts'
+import { listScriptEntries, type ScriptCheckBudget } from './scripts.ts'
 
 export { readCurseForge } from './curseforge.ts'
 export { readDbpfIndex } from './dbpf.ts'
@@ -16,6 +16,8 @@ export { readResourceCfg } from './resource-cfg.ts'
 export { listScriptEntries } from './scripts.ts'
 
 const MAX_CONCURRENCY = 8
+const MAX_SCRIPT_CONCURRENCY = 2
+const MAX_SCAN_SCRIPT_CHECK_BYTES = 256 * 1024 * 1024
 const PROGRESS_INTERVAL_MS = 100
 const ARCHIVE_EXTENSIONS = new Set(['.zip', '.rar', '.7z'])
 
@@ -224,6 +226,9 @@ export async function buildInventory(input: {
           skipped.push({ relPath, detail: formatError(err) })
           continue
         }
+        if (!info.isFile()) {
+          continue
+        }
 
         discovered.push({
           fullPath,
@@ -267,6 +272,27 @@ export async function buildInventory(input: {
     onProgress({ task: 'scan', stage: 'mods', done: doneCount, total })
   }
 
+  const scriptCrcBudget: ScriptCheckBudget = {
+    remainingOutputBytes: MAX_SCAN_SCRIPT_CHECK_BYTES,
+    remainingInputBytes: MAX_SCAN_SCRIPT_CHECK_BYTES
+  }
+  let activeScripts = 0
+  const scriptWaiters: (() => void)[] = []
+  async function withScriptSlot<T>(task: () => Promise<T>): Promise<T> {
+    if (activeScripts >= MAX_SCRIPT_CONCURRENCY) {
+      await new Promise<void>((resolve) => {
+        scriptWaiters.push(resolve)
+      })
+    }
+    activeScripts += 1
+    try {
+      return await task()
+    } finally {
+      activeScripts -= 1
+      scriptWaiters.shift()?.()
+    }
+  }
+
   const workerCount = Math.min(MAX_CONCURRENCY, total)
   async function worker(): Promise<void> {
     while (true) {
@@ -291,7 +317,7 @@ export async function buildInventory(input: {
           dbpf
         }
       } else if (item.kind === 'script') {
-        const script = await listScriptEntries(item.fullPath)
+        const script = await withScriptSlot(() => listScriptEntries(item.fullPath, { crcBudget: scriptCrcBudget }))
         const hash = await maybeHash(item.fullPath, needsHash)
         base = {
           relPath: item.relPath,

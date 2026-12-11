@@ -84,10 +84,12 @@ export function classifyExceptionVerdict(scan: VerdictInput): ExceptionVerdict |
     logFiles
   })
 
-  // 1. A log names a mod, or a known UI mod sits beside a UI error log.
+  // 1. A log names a mod, Crash-to-Culprit pinpointed a holding file, or a known UI mod sits beside a UI error log.
   const named = scan.findings.filter((f) => f.rule === 'log-names-mod').flatMap((f) => f.groupIds)
+  const culpritFindings = scan.findings.filter((f) => f.rule === 'culprit-package')
+  const culprit = culpritFindings.flatMap((f) => f.groupIds)
   const ui = uiLog ? scan.findings.filter((f) => f.rule === 'known-ui-mod').flatMap((f) => f.groupIds) : []
-  const suspects = [...new Set([...named, ...ui])].filter((id) => groups.has(id))
+  const suspects = [...new Set([...named, ...culprit, ...ui])].filter((id) => groups.has(id))
   if (suspects.length > 0) {
     const labels = labelsOf(suspects, groups)
     return verdict(
@@ -108,7 +110,7 @@ export function classifyExceptionVerdict(scan: VerdictInput): ExceptionVerdict |
     )
   }
 
-  // 3. No mods at all, or every non-crash/non-UI error mentions only the game's own code.
+  // 3. No mods at all, or every non-crash/non-UI error mentions only the game's own code (and no culprit hit).
   if (!hasMods) {
     return verdict(
       'likely-game-bug',
@@ -119,6 +121,7 @@ export function classifyExceptionVerdict(scan: VerdictInput): ExceptionVerdict |
   if (
     crashes.length === 0 &&
     !uiLog &&
+    culpritFindings.length === 0 &&
     scan.symptom !== 'broken-ui' &&
     scan.symptom !== 'world-select-loop' &&
     errors.length > 0 &&

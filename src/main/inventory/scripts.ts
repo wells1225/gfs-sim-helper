@@ -7,14 +7,23 @@ import type { ScriptRead } from '../../shared/model.ts'
 // A read cap for the scan, not a rule of the game: a bigger script is left unchecked, never called broken.
 const MAX_SCRIPT_BYTES = 64 * 1024 * 1024
 const CENTRAL_ENTRY_MIN_BYTES = 46
-// The most an archive may inflate to while its CRCs are checked. An entry past it is left unchecked.
-const MAX_CHECKED_BYTES = 256 * 1024 * 1024
+// The most one archive may inflate to while its CRCs are checked. An entry past it is left unchecked.
+const MAX_CHECKED_BYTES = 64 * 1024 * 1024
+
+export interface ScriptCheckBudget {
+  remainingOutputBytes: number
+  remainingInputBytes: number
+}
+
+export interface ListScriptEntriesOptions {
+  crcBudget?: ScriptCheckBudget
+}
 
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-export async function listScriptEntries(file: string): Promise<ScriptRead> {
+export async function listScriptEntries(file: string, options?: ListScriptEntriesOptions): Promise<ScriptRead> {
   let fh: ReadOnlyFile
   try {
     fh = await openForRead(file)
@@ -67,7 +76,7 @@ export async function listScriptEntries(file: string): Promise<ScriptRead> {
     return { status: 'broken', detail: formatError(err) }
   }
 
-  const damaged = findCrcMismatch(data)
+  const damaged = findCrcMismatch(data, options?.crcBudget)
   if (damaged !== null) return { status: 'broken', detail: damaged }
 
   return { status: 'ok', entries }
@@ -95,7 +104,7 @@ function findEndRecord(buf: Buffer): number {
  * directory, so the structure is already sound. An entry it cannot check (zip64, encrypted, another method, or
  * over the size cap) is skipped: that is not proof of damage. Returns why the archive is damaged, or null.
  */
-function findCrcMismatch(data: Uint8Array): string | null {
+function findCrcMismatch(data: Uint8Array, sharedBudget?: ScriptCheckBudget): string | null {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
   const eocd = findEndRecord(buf)
   if (eocd < 0) return null
@@ -108,7 +117,9 @@ function findCrcMismatch(data: Uint8Array): string | null {
   let inputBudget = MAX_CHECKED_BYTES
   const checked = new Set<number>()
   for (let i = 0; i < count; i += 1) {
-    if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50) return null
+    if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50) {
+      return 'Script archive has a damaged central directory'
+    }
     const flags = buf.readUInt16LE(at + 8)
     const method = buf.readUInt16LE(at + 10)
     const expectedCrc = buf.readUInt32LE(at + 16)
@@ -123,9 +134,19 @@ function findCrcMismatch(data: Uint8Array): string | null {
     const encrypted = (flags & 0x01) !== 0
     if (zip64 || encrypted || (method !== STORED && method !== DEFLATED)) continue
     if (checked.has(localAt) || size > budget || storedSize > inputBudget) continue
+    if (
+      sharedBudget !== undefined &&
+      (size > sharedBudget.remainingOutputBytes || storedSize > sharedBudget.remainingInputBytes)
+    ) {
+      continue
+    }
     checked.add(localAt)
     budget -= size
     inputBudget -= storedSize
+    if (sharedBudget !== undefined) {
+      sharedBudget.remainingOutputBytes -= size
+      sharedBudget.remainingInputBytes -= storedSize
+    }
 
     if (localAt + 30 > buf.length || buf.readUInt32LE(localAt) !== 0x04034b50) {
       return `Script archive entry ${name} has no local header`

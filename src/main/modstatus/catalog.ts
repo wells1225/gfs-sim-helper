@@ -253,6 +253,29 @@ export function isAllowedStatusUrl(raw: unknown): string | null {
   return safe.url
 }
 
+const ALPHA_NUM = /[a-z0-9]/
+const PREFIX_BOUNDARY = /[\s/-]/
+
+/**
+ * Matches a catalog pattern against a lower-cased filename, label, or zip entry path.
+ * Short patterns (<= 4 chars, e.g. 'mccc', 'lms_', 'snb_') need delimiters so unrelated CC filenames like
+ * 'summer_lms_sunhat.package', 'palms_tree.package', or 'simccc_chair.package' do not false-match.
+ */
+export function patternMatchesText(text: string, pat: string): boolean {
+  if (pat.length > 4) return text.includes(pat)
+  const isPrefix = pat.endsWith('_')
+  let idx = text.indexOf(pat)
+  while (idx !== -1) {
+    const before = idx === 0 ? '' : text[idx - 1]!
+    const after = idx + pat.length >= text.length ? '' : text[idx + pat.length]!
+    const startOk = idx === 0 || (isPrefix ? PREFIX_BOUNDARY.test(before) : !ALPHA_NUM.test(before))
+    const endOk = isPrefix || after === '' || !ALPHA_NUM.test(after)
+    if (startOk && endOk) return true
+    idx = text.indexOf(pat, idx + 1)
+  }
+  return false
+}
+
 function normalizedText(text: string): string {
   return text.toLowerCase().replaceAll('\\', '/')
 }
@@ -331,8 +354,8 @@ function matchingSignatures(group: ModGroup, groupFiles: readonly ModFile[]): Kn
       return groupFiles.length > 0 ? groupFiles.some((f) => isLibraryScriptFile(f, sig)) : installedPaths.some((p) => isLibraryScriptPath(p, sig))
     }
     return (
-      sig.patterns.some((pat) => haystacks.some((h) => h.includes(pat))) ||
-      (sig.scriptEntryPatterns?.some((pat) => scriptEntries.some((entry) => entry.includes(pat))) ?? false)
+      sig.patterns.some((pat) => haystacks.some((h) => patternMatchesText(h, pat))) ||
+      (sig.scriptEntryPatterns?.some((pat) => scriptEntries.some((entry) => patternMatchesText(entry, pat))) ?? false)
     )
   })
 }

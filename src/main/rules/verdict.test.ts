@@ -196,4 +196,37 @@ describe('classifyExceptionVerdict', () => {
       logFiles: ['lastCrash.txt', 'lastCrash_2.txt']
     })
   })
+
+  it('set-aside: a culprit-package hit overrides likely-game-bug on game-only frames (Ember #3 M6)', () => {
+    const files = [pkg('Tuning/bad_tuning.package', { modifiedAt: FRESH })]
+    const scan = cleanScan({
+      files,
+      logs: [log({ frames: GAME_FRAMES, count: 2 })],
+      culprit: {
+        status: 'done',
+        hits: [
+          {
+            relPath: 'Tuning/bad_tuning.package',
+            groupId: 'dir:tuning',
+            match: 'holds-resource',
+            clues: [{ kind: 'tuning-name', text: 'sims4.tuning.instances.bad_buff', logFile: 'lastException_63887259912.txt', logKind: 'exception' }],
+            logFileModifiedAt: new Date('2026-11-20T20:00:00.000Z')
+          }
+        ],
+        ambiguous: 0,
+        cluesSeen: 1,
+        lookup: 'done',
+        packagesRead: 1,
+        packagesSkipped: 0,
+        tookMs: 2
+      }
+    })
+    const verdict = verdictOf(scan)
+    expect(verdict).toMatchObject({
+      kind: 'set-aside',
+      headline: 'We spotted a mod that may be behind these errors',
+      suspectGroupIds: ['dir:tuning'],
+      suspectLabels: ['Tuning']
+    })
+  })
 })

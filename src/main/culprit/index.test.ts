@@ -178,6 +178,12 @@ describe('never a false alarm (§5.1.3)', () => {
     expect(report.ambiguous).toBe(1)
   })
 
+  it('rule 1: single-word prose suffix never blames an unrelated file when the intended multi-word file is absent (Ember #3 M1)', async () => {
+    const inventory = await inventoryOf([{ relPath: 'sofa.package' }])
+    const report = done(await run(inventory, [logReport('a.txt')], { 'a.txt': 'Error loading Cozy Sofa.package failed' }))
+    expect(report.hits).toEqual([])
+  })
+
   it('rule 1: a key held by packages in two groups raises nothing and counts as ambiguous', async () => {
     const inventory = await inventoryOf([
       { relPath: 'A/one.package', groupId: 'dir:a', keys: [{ type: KEY_TYPE, instance: INSTANCE }] },

@@ -619,5 +619,79 @@ describe('log parsers and readLogs', () => {
 
       expect(await snapshotTree(exceptionsRoot)).toEqual(before)
     })
+
+    it('refuses file symlinks and directory symlinks escaping the Sims folder (Ember #3 M5)', async () => {
+      if (process.platform === 'win32') return
+      const testRoot = await realpath(await mkdtemp(join(tmpdir(), 'sims-logs-symlink-')))
+      try {
+        const simsDir = join(testRoot, 'Sims')
+        const outsideDir = join(testRoot, 'Outside')
+        await mkdir(join(simsDir, 'Mods'), { recursive: true })
+        await mkdir(outsideDir, { recursive: true })
+
+        const outsideLe = join(outsideDir, 'secret_le.txt')
+        await writeFile(
+          outsideLe,
+          '<root><report><type>2</type><desyncdata>File "C:/Mods/evil/mod.py", line 1</desyncdata></report></root>',
+          'utf8'
+        )
+        const outsideMccc = join(outsideDir, 'mc_lastexception.html')
+        await writeFile(
+          outsideMccc,
+          '<html><body><p>File "C:/Mods/evil/mccc.py", line 1</p></body></html>',
+          'utf8'
+        )
+        await writeFile(
+          join(simsDir, 'lastException_legit.txt'),
+          '<root><report><type>2</type><desyncdata>File "T:/InGame/a.py", line 1</desyncdata></report></root>',
+          'utf8'
+        )
+
+        await symlink(outsideLe, join(simsDir, 'lastException_escape.txt'))
+        await symlink(outsideDir, join(simsDir, 'Mods', 'EscapedMccc'), 'dir')
+
+        const reports = await readLogs({ folderPath: simsDir })
+        expect(reports.map((r) => r.file)).toEqual(['lastException_legit.txt'])
+      } finally {
+        await rm(testRoot, { recursive: true, force: true })
+      }
+    })
+
+    it('caps total log files to the newest MAX_LOG_FILES and caps aggregate bytes read (Ember #3 M2)', async () => {
+      const testRoot = await realpath(await mkdtemp(join(tmpdir(), 'sims-logs-caps-')))
+      try {
+        const simsDir = join(testRoot, 'ManyFiles')
+        await mkdir(simsDir, { recursive: true })
+        const xml = '<root><report><type>2</type><categoryid>a.py:1</categoryid><desyncdata>Err</desyncdata></report></root>'
+        for (let i = 0; i < 80; i += 1) {
+          const p = join(simsDir, `lastException_${String(i).padStart(3, '0')}.txt`)
+          await writeFile(p, xml, 'utf8')
+          const t = new Date(Date.UTC(2026, 10, 1, 0, i, 0))
+          await utimes(p, t, t)
+        }
+        const reports = await readLogs({ folderPath: simsDir })
+        expect(reports).toHaveLength(64)
+        // Newest (079) kept, oldest (000) dropped
+        expect(reports[0]?.file).toBe('lastException_079.txt')
+        expect(reports.some((r) => r.file === 'lastException_000.txt')).toBe(false)
+
+        // Aggregate byte cap (32 MB): 6 x 7 MB files -> stops once 32 MB budget is spent
+        const bytesDir = join(testRoot, 'ManyBytes')
+        await mkdir(bytesDir, { recursive: true })
+        const bigChunk = `${xml}${' '.repeat(7 * 1024 * 1024)}`
+        for (let i = 0; i < 6; i += 1) {
+          const p = join(bytesDir, `lastException_big_${i}.txt`)
+          await writeFile(p, bigChunk, 'utf8')
+          const t = new Date(Date.UTC(2026, 10, 2, 0, i, 0))
+          await utimes(p, t, t)
+        }
+        const bigReports = await readLogs({ folderPath: bytesDir })
+        // 4 full 7 MB files (28 MB) + 1 truncated 4 MB file (32 MB total), 6th file skipped
+        expect(bigReports.length).toBeLessThanOrEqual(5)
+        expect(bigReports.some((r) => r.file === 'lastException_big_0.txt')).toBe(false)
+      } finally {
+        await rm(testRoot, { recursive: true, force: true })
+      }
+    })
   })
 })
