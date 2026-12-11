@@ -6,7 +6,7 @@ import { access, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { CC_PERF_READY } from '../../../src/shared/ccv2.ts'
-import { launchApp } from '../support/app.ts'
+import { launchApp, openScreen } from '../support/app.ts'
 
 interface FileSnapshot {
   relPath: string
@@ -78,10 +78,10 @@ async function runCheckUp(page: Page): Promise<void> {
 }
 
 async function undoAllInHistory(page: Page, expectedCount: number): Promise<void> {
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'History', exact: true }).click()
+  await openScreen(page, 'History')
   await expect(page.getByRole('heading', { name: 'History', exact: true })).toBeVisible()
 
-  const mainUndoButtons = page.locator('main').getByRole('button', { name: 'Undo' })
+  const mainUndoButtons = page.locator('main').getByRole('button', { name: 'Undo', exact: true })
   await expect(mainUndoButtons).toHaveCount(expectedCount, { timeout: 15_000 })
 
   for (let remaining = expectedCount; remaining > 0; remaining -= 1) {
@@ -152,7 +152,7 @@ test.describe('live CC performance check on Windows (L-P7)', () => {
 
       await runCheckUp(page)
 
-      await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Custom content', exact: true }).click()
+      await openScreen(page, 'Custom content')
       await page.getByRole('button', { name: 'Look at my custom content', exact: true }).click()
 
       // Chips count files: heavy includes very heavy (6), very heavy alone (3).

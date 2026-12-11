@@ -8,7 +8,7 @@ import { crc32 } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseHexUint32, parseHexUint64, writeDbpf } from './dbpf.ts'
 import type { ResourceKey } from './dbpf.ts'
-import { generateFixture, loadSpec } from './make-fixture.ts'
+import { appStateRelPath, generateFixture, loadSpec } from './make-fixture.ts'
 import { writeMinimalVersionPe } from './pe.ts'
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url))
@@ -611,6 +611,34 @@ describe('fixture generator', () => {
     )
     expect(staleVersion.some((byte) => byte < 0x09)).toBe(true)
     expect(staleVersion.toString('latin1').match(/\d+\.\d+\.\d+\.\d+/)?.[0]).toBe('1.125.12.1030')
+  })
+
+  it('builds v011-patch-day with an older game version in the app state folder (builder G1)', async () => {
+    const spec = await loadSpec(join(SPECS_DIR, 'v011-patch-day.json'))
+    const dir = join(workDir, 'verify-v011-patch-day')
+    await generateFixture(spec, dir)
+    expect(spec.gameInstall.version).toBe('1.131.15.1020')
+    const stateFile = join(dir, 'Users/Player/AppData/Local/SimsHelper/state/game-version.json')
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual({ format: 1, version: '1.130.60.1030', seenAt: '2026-11-20T18:00:00.000Z' })
+    expect((await stat(stateFile)).mtime.toISOString()).toBe('2026-11-20T18:00:00.000Z')
+    const mods = await listFilesRecursive(join(dir, spec.userFolders[0]!.relPath, 'Mods'))
+    expect(mods.filter((p) => p.endsWith('.ts4script'))).toHaveLength(5)
+    expect(mods.filter((p) => p.endsWith('.package'))).toHaveLength(4)
+    for (const pkg of mods.filter((p) => p.endsWith('.package'))) expect(checkDbpf21(await readFile(pkg)).ok, pkg).toBe(true)
+    const cf = JSON.parse(await readFile(join(dir, spec.curseForge!.relPath), 'utf8')) as Array<{ installedAddons: unknown[] }>
+    expect(cf[0]!.installedAddons).toHaveLength(3)
+  })
+
+  it('refuses an app-state path outside state/ (builder G1)', async () => {
+    expect(appStateRelPath('state/game-version.json')).toBe('Users/Player/AppData/Local/SimsHelper/state/game-version.json')
+    for (const bad of ['', 'settings.json', 'state', 'state/', '../state/x.json', 'state/../x.json', 'state/./x.json', '/state/x.json', 'C:/state/x.json', 'state\\x.json', 'state//x.json']) {
+      expect(() => appStateRelPath(bad), bad).toThrow(/appState/)
+    }
+    const base = await loadSpec(join(SPECS_DIR, 'v011-patch-day.json'))
+    await expect(generateFixture({ ...base, appState: [{ relPath: 'state/x.json' }] }, join(workDir, 'bad-app-state'))).rejects.toThrow(/exactly one/)
+    await expect(
+      generateFixture({ ...base, appState: [{ relPath: 'state/x.json', json: {}, text: 'x' }] }, join(workDir, 'bad-app-state-2'))
+    ).rejects.toThrow(/exactly one/)
   })
 
   it('names no real mod creator or developer in generated paths and logs', async () => {

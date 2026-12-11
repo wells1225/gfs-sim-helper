@@ -4,8 +4,10 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+import { _electron as electron, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import type { IpcInvoke } from '../../../src/shared/ipc.ts'
+import type { Settings } from '../../../src/shared/model.ts'
+import { HUBS_READY } from '../../../src/shared/patchday.ts'
 
 const execFileAsync = promisify(execFile)
 const MAKE_FIXTURE_SCRIPT = resolve(process.cwd(), 'scripts/fixtures/make-fixture.ts')
@@ -241,4 +243,92 @@ async function nextFrame(page: Page): Promise<void> {
         g.requestAnimationFrame(() => g.requestAnimationFrame(() => done()))
       })
   )
+}
+
+// ── Navigation helpers (v0.11.0 Contract PR). Specs name the old destination labels; these helpers find them
+// in the flat Primary nav today and in hub → Section nav once HUBS_READY flips. The flip changes only this block.
+
+export const HUB = {
+  home: 'Home',
+  patchDay: 'Patch Day',
+  modsCc: 'Mods & CC',
+  saves: 'Saves',
+  create: 'Create',
+  history: 'History'
+} as const
+export type HubLabel = (typeof HUB)[keyof typeof HUB]
+
+export const primaryNav = (page: Page): Locator => page.getByRole('navigation', { name: 'Primary' })
+export const sectionNav = (page: Page): Locator => page.getByRole('navigation', { name: 'Section' })
+
+/** Old destination label → where it lives in the hub shell. Kept in step with src/renderer/shell/hubs.ts. */
+const PLACE = {
+  'Check-up': { hub: HUB.home, tab: 'Check-up' },
+  'Your mods': { hub: HUB.modsCc, tab: 'Your mods' },
+  'Custom content': { hub: HUB.modsCc, tab: 'Custom content' },
+  'Play sets': { hub: HUB.modsCc, tab: 'Play sets' },
+  'Save copies': { hub: HUB.saves, tab: 'Save copies' },
+  'Make a mod': { hub: HUB.create, tab: 'Make a mod' },
+  'Make furniture': { hub: HUB.create, tab: 'Make furniture' },
+  'Theme Packs': { hub: HUB.create, tab: 'Theme Packs' },
+  'Ask Tyler for a mod': { hub: HUB.create, tab: 'Ask Tyler for a mod' },
+  History: { hub: HUB.history },
+  'Patch Day': { hub: HUB.patchDay }
+} as const satisfies Record<string, { hub: HubLabel; tab?: string }>
+export type NavLabel = keyof typeof PLACE
+
+function placeOf(label: NavLabel): { hub: HubLabel; tab?: string } {
+  return PLACE[label]
+}
+
+/** Go to a destination by its old nav label. Always exact, so `Create` never matches `Create it`. */
+export async function openScreen(page: Page, label: NavLabel): Promise<void> {
+  if (!HUBS_READY) {
+    await primaryNav(page).getByRole('button', { name: label, exact: true }).click()
+    return
+  }
+  const { hub, tab } = placeOf(label)
+  await primaryNav(page).getByRole('button', { name: hub, exact: true }).click()
+  if (tab) {
+    const entry = sectionNav(page).getByRole('button', { name: tab, exact: true })
+    if ((await entry.getAttribute('aria-current')) !== 'page') await entry.click()
+  }
+}
+
+/** The button that offers a destination, for "is it offered?" counts. Opens the hub first once hubs are on. */
+export async function navEntry(page: Page, label: NavLabel): Promise<Locator> {
+  if (!HUBS_READY) return primaryNav(page).getByRole('button', { name: label, exact: true })
+  const { hub, tab } = placeOf(label)
+  const hubButton = primaryNav(page).getByRole('button', { name: hub, exact: true })
+  if (!tab) return hubButton
+  if ((await hubButton.count()) === 1) await hubButton.click()
+  return sectionNav(page).getByRole('button', { name: tab, exact: true })
+}
+
+/** The button that shows a destination is the current one (`aria-current="page"`). */
+export async function currentEntry(page: Page, label: NavLabel): Promise<Locator> {
+  if (!HUBS_READY) return primaryNav(page).getByRole('button', { name: label, exact: true })
+  const { hub, tab } = placeOf(label)
+  if (!tab) return primaryNav(page).getByRole('button', { name: hub, exact: true })
+  return sectionNav(page).getByRole('button', { name: tab, exact: true })
+}
+
+/** About sits in the header before and after the flip. */
+export async function openAbout(page: Page): Promise<void> {
+  await page.getByRole('banner').getByRole('button', { name: 'About', exact: true }).click()
+}
+
+/** A `settings:get` stub for a player who has seen the welcome screen. */
+export function seenSettings(folderPath: string | null): Settings {
+  return { welcome: 'seen', folderPath }
+}
+
+/**
+ * Start a check-up from the first screen: Welcome's "Let's take a look" when it shows, then the symptom. The landing
+ * move (wave B) changes only this helper.
+ */
+export async function startCheckUp(page: Page, symptom: RegExp): Promise<void> {
+  const start = page.getByRole('button', { name: "Let's take a look", exact: true })
+  if ((await start.count()) > 0) await start.click()
+  await page.getByRole('button', { name: symptom }).click()
 }

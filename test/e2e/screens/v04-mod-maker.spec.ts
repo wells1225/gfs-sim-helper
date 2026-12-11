@@ -6,7 +6,7 @@ import type {
   MakerStatus
 } from '../../../src/shared/model.ts'
 import { sampleFinding, sampleScan } from '../../../src/shared/testing/sample.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { currentEntry, launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'v04-mod-maker'
 
@@ -187,8 +187,8 @@ const FIX_PREVIEW: MakerFixPreview = {
 
 async function openModMaker(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Make a mod', exact: true }).click()
-  await expect(running.page.getByRole('button', { name: 'Make a mod', exact: true })).toHaveAttribute(
+  await openScreen(running.page, 'Make a mod')
+  await expect(await currentEntry(running.page, 'Make a mod')).toHaveAttribute(
     'aria-current',
     'page'
   )

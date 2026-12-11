@@ -1,0 +1,118 @@
+{
+  "name": "v011-patch-day",
+  "description": "v0.11.0 Patch Day: the game updated to 1.131 since the app last saw 1.130 (state/game-version.json), with UI, script, core-library, unknown-script and CAS mods, three CurseForge add-ons (one updated since the patch, one not, one missing on disk) and an old thumbnail cache.",
+  "seed": 1101,
+  "baseTime": "2026-12-02T18:00:00.000Z",
+  "gameInstall": {
+    "relPath": "Program Files/EA Games/The Sims 4",
+    "version": "1.131.15.1020",
+    "packs": ["EP01", "GP02"]
+  },
+  "userFolders": [
+    {
+      "relPath": "Users/Player/Documents/Electronic Arts/The Sims 4",
+      "gameVersion": "1.131.15.1020",
+      "gameVersionMtime": "2026-12-02T18:00:00.000Z",
+      "options": {
+        "modsdisabled": 0,
+        "scriptmodsenabled": 1,
+        "showmodliststartup": 1
+      },
+      "resourceCfgDepth": 5,
+      "thumbCacheMtime": "2026-11-20T10:00:00.000Z",
+      "packages": [
+        {
+          "relPath": "UI_Cheats/ui_cheats_extension.package",
+          "mtime": "2026-11-10T12:00:00.000Z",
+          "keys": [{ "type": "0x03B33DDF", "group": "0x00000000", "instance": "0x0011000000000001" }]
+        },
+        {
+          "relPath": "Gameplay/more_columns.package",
+          "mtime": "2026-11-10T12:05:00.000Z",
+          "keys": [{ "type": "0x03B33DDF", "group": "0x00000000", "instance": "0x0011000000000002" }]
+        },
+        {
+          "relPath": "CAS/cozy_sweater.package",
+          "mtime": "2026-10-25T10:00:00.000Z",
+          "keys": [{ "type": "0x034AEECB", "group": "0x00000000", "instance": "0x0011000000000003" }]
+        },
+        {
+          "relPath": "CAS/soft_waves_hair.package",
+          "mtime": "2026-10-25T10:05:00.000Z",
+          "keys": [{ "type": "0x034AEECB", "group": "0x00000000", "instance": "0x0011000000000004" }]
+        }
+      ],
+      "scripts": [
+        {
+          "relPath": "UI_Cheats/ui_cheats_extension.ts4script",
+          "mtime": "2026-11-10T12:00:00.000Z",
+          "entries": ["ui_cheats/__init__.pyc", "ui_cheats/cheats.pyc"]
+        },
+        {
+          "relPath": "MCCC/mc_cmd_center.ts4script",
+          "mtime": "2026-12-03T09:00:00.000Z",
+          "entries": ["mc_cmd_center/__init__.pyc"]
+        },
+        {
+          "relPath": "BetterExceptions/betterexceptions.ts4script",
+          "mtime": "2026-11-10T12:10:00.000Z",
+          "entries": ["betterexceptions/__init__.pyc"]
+        },
+        {
+          "relPath": "XmlInjector/xmlinjector_script.ts4script",
+          "mtime": "2026-11-10T12:15:00.000Z",
+          "entries": ["xmlinjector/__init__.pyc"]
+        },
+        {
+          "relPath": "MysteryCreator/odd_mod.ts4script",
+          "mtime": "2026-11-10T12:20:00.000Z",
+          "entries": ["odd_mod/__init__.pyc"]
+        }
+      ]
+    }
+  ],
+  "curseForge": {
+    "relPath": "Users/Player/AppData/Roaming/CurseForge/agent/GameInstances/AddonGameInstance.json",
+    "gameInstanceGuid": "11010000-0000-4000-8000-000000001101",
+    "installPath": "C:\\Users\\Player\\Documents\\Electronic Arts\\The Sims 4\\Mods",
+    "installedAddons": [
+      {
+        "addonID": 110101,
+        "fileId": 6001,
+        "displayName": "Command Script Mod",
+        "fileNameOnDisk": "MCCC/mc_cmd_center.ts4script",
+        "fileDate": "2026-12-03T08:00:00.000Z",
+        "releaseType": 1,
+        "downloadUrl": "https://edge.forgecdn.net/files/6001/mc_cmd_center.ts4script",
+        "modules": [{ "name": "mc_cmd_center.ts4script", "fingerprint": 11010101 }]
+      },
+      {
+        "addonID": 110102,
+        "fileId": 6002,
+        "displayName": "Error Helper Script Mod",
+        "fileNameOnDisk": "BetterExceptions/betterexceptions.ts4script",
+        "fileDate": "2026-11-10T11:00:00.000Z",
+        "releaseType": 1,
+        "downloadUrl": "https://edge.forgecdn.net/files/6002/betterexceptions.ts4script",
+        "modules": [{ "name": "betterexceptions.ts4script", "fingerprint": 11010201 }]
+      },
+      {
+        "addonID": 110103,
+        "fileId": 6003,
+        "displayName": "Missing Script Mod",
+        "fileNameOnDisk": "GoneMod/gone_mod.ts4script",
+        "fileDate": "2026-11-05T11:00:00.000Z",
+        "releaseType": 1,
+        "downloadUrl": "https://edge.forgecdn.net/files/6003/gone_mod.ts4script",
+        "modules": [{ "name": "gone_mod.ts4script", "fingerprint": 11010301 }]
+      }
+    ]
+  },
+  "appState": [
+    {
+      "relPath": "state/game-version.json",
+      "json": { "format": 1, "version": "1.130.60.1030", "seenAt": "2026-11-20T18:00:00.000Z" },
+      "mtime": "2026-11-20T18:00:00.000Z"
+    }
+  ]
+}

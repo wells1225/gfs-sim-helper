@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { THEMEPACK_READY, type MakerBudgetSummary, type ThemePackPreview, type ThemePackStatus, type ThemePackView } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, navEntry, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'tp-6-themepack'
 
@@ -88,7 +88,7 @@ const PACKS: ThemePackView[] = [
 
 async function openThemePacks(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Theme Packs', exact: true }).click()
+  await openScreen(running.page, 'Theme Packs')
   await expect(running.page.getByRole('heading', { name: 'Theme Packs', exact: true })).toBeVisible()
 }
 
@@ -96,7 +96,7 @@ test('Theme Packs are in the nav only once THEMEPACK_READY', async () => {
   const running = await launchApp()
   try {
     await expect(running.page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'Theme Packs', exact: true })).toHaveCount(THEMEPACK_READY ? 1 : 0)
+    await expect(await navEntry(running.page, 'Theme Packs')).toHaveCount(THEMEPACK_READY ? 1 : 0)
     expect(running.consoleErrors).toEqual([])
   } finally {
     await running.close()

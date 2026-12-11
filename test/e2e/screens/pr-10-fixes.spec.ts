@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { DisabledGroup, JournalEntry, StartupRecovery } from '../../../src/shared/model.ts'
 import { SAMPLE_SHA_A, SAMPLE_SHA_B, sampleJournalEntry, sampleScan } from '../../../src/shared/testing/sample.ts'
-import { launchApp, shoot, stubIpc, type StubIpcMap } from '../support/app.ts'
+import { launchApp, openScreen, shoot, stubIpc, type StubIpcMap } from '../support/app.ts'
 
 const PR_SLUG = 'pr-10-fixes'
 
@@ -152,7 +152,7 @@ test('branch shot: history', async () => {
       'backup:summary': NO_BACKUPS_SUMMARY
     })
 
-    await running.page.getByRole('button', { name: 'History' }).click()
+    await openScreen(running.page, 'History')
     await expect(running.page.getByText('Set aside 3 zip files from Mods')).toBeVisible()
     await expect(running.page.getByText("Can't be undone")).toBeVisible()
     await expect(running.page.getByText('50/50 test')).toBeVisible()
@@ -185,7 +185,7 @@ test('branch shot: history-safety-copies', async () => {
       }
     })
 
-    await running.page.getByRole('button', { name: 'History' }).click()
+    await openScreen(running.page, 'History')
     await expect(running.page.getByText('Safety copies', { exact: true })).toBeVisible()
     await expect(running.page.getByText('Free 45.2 MB from 2 older safety copies')).toBeVisible()
     await expect(running.page.getByRole('button', { name: 'Clear old safety copies' })).toBeVisible()
@@ -216,10 +216,10 @@ test('branch shot: history-undone', async () => {
       'backup:summary': NO_BACKUPS_SUMMARY
     })
 
-    await running.page.getByRole('button', { name: 'History' }).click()
+    await openScreen(running.page, 'History')
     await expect(running.page.getByText('Set aside 3 zip files from Mods')).toBeVisible()
 
-    await running.page.getByRole('button', { name: 'Undo' }).click()
+    await running.page.getByRole('button', { name: 'Undo', exact: true }).click()
     await expect(running.page.getByText('Undone', { exact: true }).first()).toBeVisible()
 
     expect(running.consoleErrors).toEqual([])
@@ -324,7 +324,7 @@ test('branch shot: mods-no-check-up', async () => {
       'groups:disabled': disabled
     })
 
-    await running.page.getByRole('button', { name: 'Your mods' }).click()
+    await openScreen(running.page, 'Your mods')
     await expect(running.page.getByText('Run a check-up to see all your mods')).toBeVisible()
     await expect(running.page.getByText('Wicked Wardrobe')).toBeVisible()
     await expect(running.page.getByText('BuildBuy')).toBeVisible()
@@ -401,7 +401,7 @@ test('after-main shot: fix-done', async () => {
     await expect(
       running.page.locator('main').getByText('Turned mods and script mods back on', { exact: true })
     ).toBeVisible()
-    await expect(running.page.locator('main').getByRole('button', { name: 'Undo' })).toBeVisible()
+    await expect(running.page.locator('main').getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
 
     expect(running.consoleErrors).toEqual([])
     await shoot(running.page, PR_SLUG, 'fix-done')
@@ -456,7 +456,7 @@ test('after-main shot: mods-list', async () => {
     ]
   })
   try {
-    await running.page.getByRole('button', { name: 'Your mods' }).click()
+    await openScreen(running.page, 'Your mods')
     await expect(running.page.getByRole('searchbox', { name: 'Search your mods' })).toBeVisible()
     await expect(running.page.getByText('Wicked Wardrobe')).toBeVisible()
     await expect(running.page.getByText('Hair')).toBeVisible()

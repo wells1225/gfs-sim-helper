@@ -4,7 +4,7 @@ import { TOWNIE_FIXER_READY, type TownieOutcome, type TowniePreview } from '../.
 import { TOWNIE_COPY } from '../../../src/shared/copy/towniefixer.ts'
 import { CC_INSPECTOR_READY } from '../../../src/shared/model.ts'
 import { sampleJournalEntry } from '../../../src/shared/testing/sample.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'v010-ccv2'
 const READY_NOTE = 'Townie fixer card stays hidden until Tyler completes the live-PC §9 checklist (TOWNIE_FIXER_READY is false)'
@@ -94,7 +94,7 @@ const DONE_OUTCOME: TownieOutcome = {
 
 async function openCcInspector(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Custom content', exact: true }).click()
+  await openScreen(running.page, 'Custom content')
   await expect(running.page.getByRole('heading', { name: 'Custom content & Library', exact: true })).toBeVisible()
 }
 

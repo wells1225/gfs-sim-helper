@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { ModRequest } from '../../../src/shared/model.ts'
 import { sampleJournalEntry } from '../../../src/shared/testing/sample.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { currentEntry, launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'p17-ask-tyler'
 const MOD_FOLDER = 'G:\\My Drive\\Sims Helper Mods'
@@ -19,8 +19,8 @@ const NO_TRANSITIONS = `(() => {
 
 async function openAskTyler(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Ask Tyler for a mod', exact: true }).click()
-  await expect(running.page.getByRole('button', { name: 'Ask Tyler for a mod', exact: true })).toHaveAttribute(
+  await openScreen(running.page, 'Ask Tyler for a mod')
+  await expect(await currentEntry(running.page, 'Ask Tyler for a mod')).toHaveAttribute(
     'aria-current',
     'page'
   )

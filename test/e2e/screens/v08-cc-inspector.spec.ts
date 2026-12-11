@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { CcItem, CcPackage, CcSnapshotSummary, CcTrayItem } from '../../../src/shared/ccinspector.ts'
 import { CC_INSPECTOR_READY } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, navEntry, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'v08-cc-inspector'
 const READY_NOTE = 'Custom content screen stays hidden until Tyler completes the live-PC §9 checklist (CC_INSPECTOR_READY is false)'
@@ -74,7 +74,7 @@ const TRAY: CcTrayItem = {
 
 async function openCcInspector(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Custom content', exact: true }).click()
+  await openScreen(running.page, 'Custom content')
   await expect(running.page.getByRole('heading', { name: 'Custom content & Library', exact: true })).toBeVisible()
 }
 
@@ -82,7 +82,7 @@ test('Custom content screen is in the nav only once CC_INSPECTOR_READY', async (
   const running = await launchApp()
   try {
     await expect(running.page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'Custom content', exact: true })).toHaveCount(
+    await expect(await navEntry(running.page, 'Custom content')).toHaveCount(
       CC_INSPECTOR_READY ? 1 : 0
     )
     expect(running.consoleErrors).toEqual([])

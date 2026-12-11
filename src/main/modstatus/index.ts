@@ -155,9 +155,10 @@ export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModSt
   const rank: Record<ModPatchStatus, number> = {
     broken: 0,
     'update-needed': 1,
-    unknown: 2,
-    updated: 3,
-    cleared: 4
+    'not-checked': 2,
+    unknown: 3,
+    updated: 4,
+    cleared: 5
   }
   entries.sort((a, b) => rank[a.status] - rank[b.status] || a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }))
 
@@ -167,7 +168,9 @@ export function buildLocalModStatusReport(scan: Scan, checkedAt: IsoTime): ModSt
     source: 'local-only',
     onlineStatus: 'idle',
     entries,
-    unknownCount: entries.filter((e) => e.status === 'unknown').length
+    unknownCount: entries.filter((e) => e.status === 'unknown').length,
+    updateNote: null,
+    catalogCheckedFor: null
   }
 }
 
@@ -211,7 +214,8 @@ function localEntry(
     status,
     source: 'local-rules',
     note,
-    checkUrl: sig?.checkUrl ?? SCARLETS_REALM_URL
+    checkUrl: sig?.checkUrl ?? SCARLETS_REALM_URL,
+    patch: null
   }
 }
 

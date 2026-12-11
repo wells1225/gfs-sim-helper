@@ -11,7 +11,8 @@ const STATUS_BADGE: Record<ModPatchStatus, { label: string; variant: 'destructiv
   'update-needed': { label: 'Check for update', variant: 'warn' },
   unknown: { label: 'Unknown', variant: 'secondary' },
   updated: { label: 'Updated after patch', variant: 'ok' },
-  cleared: { label: 'Cleared', variant: 'ok' }
+  cleared: { label: 'Cleared', variant: 'ok' },
+  'not-checked': { label: 'Not checked for this update yet', variant: 'secondary' }
 }
 
 /** Scarlet's Realm keeps its list behind its own site, so it opens in her browser. */

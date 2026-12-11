@@ -1,4 +1,5 @@
 import type { IpcInvoke, SimsHelperApi } from '../../shared/ipc.ts'
+import { notReadyPatchDayState } from '../../shared/patchday.ts'
 import type {
   BackupSummary,
   GameVersionWatch,
@@ -276,7 +277,9 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
     source: 'local-only',
     onlineStatus: 'idle',
     entries: [],
-    unknownCount: 0
+    unknownCount: 0,
+    updateNote: null,
+    catalogCheckedFor: null
   },
   'modstatus:open-link': 'opened',
   'studio3d:pc-status': { lastCheck: null },
@@ -333,7 +336,13 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
   'towniefix:state': { ready: false, busy: false, lastEntryId: null },
   'towniefix:preview': { ok: false, refusal: { why: 'not-ready' } },
   'towniefix:apply': { ok: false, refusal: { why: 'not-ready' } },
-  'towniefix:cancel': { status: 'not-ready' }
+  'towniefix:cancel': { status: 'not-ready' },
+  // v0.11.0 Patch Day: not-ready answers while PATCH_DAY_READY is false
+  'patchday:state': notReadyPatchDayState(),
+  'patchday:ack': { ok: false, refusal: { why: 'not-ready' } },
+  'patchday:set-aside-preview': { ok: false, refusal: { why: 'not-ready' } },
+  'patchday:set-aside': { ok: false, refusal: { why: 'not-ready' } },
+  'patchday:open-page': 'not-ready'
 }
 
 export function fakeApi(given: FakeApiAnswers = {}): FakeApi {

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { SAVE_SAFETY_READY, type SaveSafetySettings } from '../../../src/shared/corebundle.ts'
 import type { GameVersionWatch, SaveCopy, StartupRecovery } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc } from '../support/app.ts'
+import { launchApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'v09-save-safety'
 const READY_NOTE =
@@ -41,7 +41,7 @@ test('SaveSafetyControls is shown on Save copies only once SAVE_SAFETY_READY', a
       'savecopies:list': [BEFORE_PLAY_COPY],
       'savesafety:settings': SETTINGS
     })
-    await running.page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Save copies' }).click()
+    await openScreen(running.page, 'Save copies')
     await expect(running.page.getByTestId('save-safety-controls')).toHaveCount(SAVE_SAFETY_READY ? 1 : 0)
     expect(running.consoleErrors).toEqual([])
   } finally {
@@ -62,10 +62,7 @@ test.describe('shots', () => {
         'savecopies:list': [BEFORE_PLAY_COPY],
         'savesafety:settings': SETTINGS
       })
-      await running.page
-        .getByRole('navigation', { name: 'Primary' })
-        .getByRole('button', { name: 'Save copies' })
-        .click()
+      await openScreen(running.page, 'Save copies')
       await expect(running.page.getByTestId('save-safety-controls')).toBeVisible()
       await shoot(running.page, PR_SLUG, 'save-safety-controls')
       expect(running.consoleErrors).toEqual([])

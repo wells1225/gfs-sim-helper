@@ -6,7 +6,7 @@ import type { ResourceKey } from './dbpf.ts'
 import { writeMinimalVersionPe } from './pe.ts'
 import { createRng } from './prng.ts'
 import { resourceEntryFromSpec } from './resources.ts'
-import type { FixtureSpec, GameInstallSpec, UserFolderSpec } from './spec-types.ts'
+import type { AppStateFileSpec, FixtureSpec, GameInstallSpec, UserFolderSpec } from './spec-types.ts'
 import {
   renderBetterExceptionsHtml,
   renderConfigLog,
@@ -686,6 +686,36 @@ async function writePlannedFiles(
   }
 }
 
+/** Where the app keeps its own data inside a fixture (LOCALAPPDATA is Users/Player/AppData/Local in launchApp). */
+export const APP_DATA_REL = 'Users/Player/AppData/Local/SimsHelper'
+
+/** Builder G1: the relPath under APP_DATA_REL for one app-state file, or an error for a path outside state/. */
+export function appStateRelPath(relPath: string): string {
+  if (typeof relPath !== 'string' || relPath.length === 0) throw new Error('appState: relPath must be a non-empty string')
+  if (relPath.includes('\\') || relPath.startsWith('/') || /^[A-Za-z]:/.test(relPath)) {
+    throw new Error(`appState: ${relPath} must be a relative path with forward slashes`)
+  }
+  const parts = relPath.split('/')
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
+    throw new Error(`appState: ${relPath} must not hold empty, '.' or '..' parts`)
+  }
+  if (parts[0] !== 'state' || parts.length < 2) throw new Error(`appState: ${relPath} must sit under state/`)
+  return joinPosix(APP_DATA_REL, relPath)
+}
+
+function planAppState(entries: readonly AppStateFileSpec[], baseDate: Date, files: PlannedFile[]): void {
+  for (const entry of entries) {
+    const hasJson = Object.hasOwn(entry, 'json')
+    const hasText = typeof entry.text === 'string'
+    if (hasJson === hasText) throw new Error(`appState: ${entry.relPath} needs exactly one of json or text`)
+    files.push({
+      relPath: appStateRelPath(entry.relPath),
+      data: Buffer.from(hasJson ? `${JSON.stringify(entry.json, null, 2)}\n` : (entry.text as string), 'utf8'),
+      mtime: entry.mtime ? parseUtcDate(entry.mtime) : baseDate
+    })
+  }
+}
+
 export async function loadSpec(specPath: string): Promise<FixtureSpec> {
   const raw = await readFile(specPath, 'utf8')
   return JSON.parse(raw) as FixtureSpec
@@ -714,6 +744,10 @@ export async function generateFixture(spec: FixtureSpec, outDir: string): Promis
       data: Buffer.from(renderCurseForgeAddonGameInstance(spec.curseForge), 'utf8'),
       mtime: baseDate
     })
+  }
+
+  if (spec.appState) {
+    planAppState(spec.appState, baseDate, files)
   }
 
   const dirDates = spec.userFolders.map((folder) => ({
