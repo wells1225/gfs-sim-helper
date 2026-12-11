@@ -1,0 +1,241 @@
+import { ChevronLeft, ChevronRight, Search, Shirt, Sofa } from 'lucide-react'
+import {
+  CC_CAPS,
+  type CcHealthKind,
+  type CcItem,
+  type CcItemKind,
+  type CcPackage,
+  type CcSnapshotSummary
+} from '../../../shared/ccinspector.ts'
+import type { CcItemSort } from '../../../shared/ccv2.ts'
+import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.tsx'
+import { Badge } from '../../components/ui/badge.tsx'
+import { Button } from '../../components/ui/button.tsx'
+import { Card, CardContent } from '../../components/ui/card.tsx'
+import { Input } from '../../components/ui/input.tsx'
+import { fileNameOf, healthLabel, NOT_IN_TRAY_LABEL, NOT_IN_TRAY_NOTICE } from '../copy.ts'
+import { PerfBadge, PerfControls, type CcWeightFilter } from '../perf/index.tsx'
+import { PAGE_SIZE } from '../thumb-plan.ts'
+import { ItemDetailCard } from './ItemDetailCard.tsx'
+
+export interface ItemTileProps {
+  item: CcItem
+  pkg: CcPackage | undefined
+  thumbUrl: string | null
+  isSelected: boolean
+  onSelect: (item: CcItem) => void
+}
+
+export function ItemTile({ item, pkg, thumbUrl, isSelected, onSelect }: ItemTileProps) {
+  const label = item.name ?? (pkg ? fileNameOf(pkg.relPath) : 'Custom item')
+  return (
+    <button
+      data-thumb-key={`item:${item.id}`}
+      type="button"
+      onClick={() => onSelect(item)}
+      className={`flex flex-col overflow-hidden rounded-xl border text-left transition-colors cursor-pointer ${
+        isSelected ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card hover:bg-accent/40'
+      }`}
+    >
+      <div className="flex aspect-square w-full items-center justify-center bg-muted/40">
+        {thumbUrl ? (
+          <img src={thumbUrl} alt={label} className="size-full object-cover" />
+        ) : item.kind === 'cas' ? (
+          <Shirt className="size-8 text-muted-foreground/60" />
+        ) : (
+          <Sofa className="size-8 text-muted-foreground/60" />
+        )}
+      </div>
+      <div className="flex flex-col gap-1 p-2.5">
+        <span className="line-clamp-2 text-xs font-medium leading-snug">{label}</span>
+        <div className="flex flex-wrap gap-1">
+          {item.health.map((h) => (
+            <Badge key={h} variant={h === 'shared-key' ? 'secondary' : 'destructive'} className="text-[10px]">
+              {healthLabel(h)}
+            </Badge>
+          ))}
+          {item.trayUse === 'used' && (
+            <Badge variant="outline" className="text-[10px]">
+              In Library
+            </Badge>
+          )}
+          <PerfBadge item={item} pkg={pkg} />
+        </div>
+      </div>
+    </button>
+  )
+}
+
+export interface ItemsTabProps {
+  summary: CcSnapshotSummary
+  searchText: string
+  kindFilter: CcItemKind | undefined
+  healthFilter: CcHealthKind | undefined
+  notInTrayOnly: boolean
+  weightFilter: CcWeightFilter | undefined
+  sort: CcItemSort
+  onSearch: (text: string) => void
+  onKind: (kind: CcItemKind | undefined) => void
+  onToggleHealth: (health: CcHealthKind) => void
+  onToggleNotInTray: () => void
+  onWeight: (weight: CcWeightFilter | undefined) => void
+  onSort: (sort: CcItemSort) => void
+  items: readonly CcItem[]
+  itemsTotal: number
+  page: number
+  totalPages: number
+  onPrev: () => void
+  onNext: () => void
+  packagesById: Readonly<Record<string, CcPackage>>
+  thumbs: Readonly<Record<string, string | null>>
+  selectedItem: CcItem | null
+  onSelect: (item: CcItem) => void
+  onCloseDetail: () => void
+  onSetAside: (pkg: CcPackage) => void
+}
+
+export function ItemsTab({
+  summary,
+  searchText,
+  kindFilter,
+  healthFilter,
+  notInTrayOnly,
+  weightFilter,
+  sort,
+  onSearch,
+  onKind,
+  onToggleHealth,
+  onToggleNotInTray,
+  onWeight,
+  onSort,
+  items,
+  itemsTotal,
+  page,
+  totalPages,
+  onPrev,
+  onNext,
+  packagesById,
+  thumbs,
+  selectedItem,
+  onSelect,
+  onCloseDetail,
+  onSetAside
+}: ItemsTabProps) {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+          <Input
+            aria-label="Search custom content"
+            placeholder="Search by item name, file name, or folder..."
+            className="pl-9"
+            maxLength={CC_CAPS.maxFilterTextChars}
+            value={searchText}
+            onChange={(e) => onSearch(e.target.value)}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant={kindFilter === undefined ? 'secondary' : 'ghost'} onClick={() => onKind(undefined)}>
+            All types
+          </Button>
+          <Button size="sm" variant={kindFilter === 'cas' ? 'secondary' : 'ghost'} onClick={() => onKind('cas')}>
+            <Shirt className="mr-1 size-3.5" />
+            Create-a-Sim
+          </Button>
+          <Button size="sm" variant={kindFilter === 'object' ? 'secondary' : 'ghost'} onClick={() => onKind('object')}>
+            <Sofa className="mr-1 size-3.5" />
+            Build &amp; Buy
+          </Button>
+
+          <span className="mx-1 text-muted-foreground">·</span>
+
+          <Button
+            size="sm"
+            variant={healthFilter === 'broken-package' ? 'secondary' : 'ghost'}
+            onClick={() => onToggleHealth('broken-package')}
+          >
+            Broken file ({summary.health['broken-package']})
+          </Button>
+          <Button
+            size="sm"
+            variant={healthFilter === 'missing-mesh' ? 'secondary' : 'ghost'}
+            onClick={() => onToggleHealth('missing-mesh')}
+          >
+            Missing base shape ({summary.health['missing-mesh']})
+          </Button>
+          <Button
+            size="sm"
+            variant={healthFilter === 'shared-key' ? 'secondary' : 'ghost'}
+            onClick={() => onToggleHealth('shared-key')}
+          >
+            Shared item ({summary.health['shared-key']})
+          </Button>
+
+          {summary.notInTray.state === 'on' && (
+            <Button size="sm" variant={notInTrayOnly ? 'default' : 'outline'} onClick={onToggleNotInTray}>
+              {NOT_IN_TRAY_LABEL} ({summary.notInTrayPackages})
+            </Button>
+          )}
+        </div>
+
+        {summary.notInTray.state === 'on' && (
+          <Alert variant={notInTrayOnly ? 'warn' : 'info'}>
+            <AlertTitle>{NOT_IN_TRAY_LABEL}</AlertTitle>
+            <AlertDescription>{NOT_IN_TRAY_NOTICE}</AlertDescription>
+          </Alert>
+        )}
+
+        <PerfControls summary={summary} weight={weightFilter} sort={sort} onWeight={onWeight} onSort={onSort} />
+      </div>
+
+      {items.length === 0 ? (
+        <Card>
+          <CardContent className="py-8 text-center text-sm text-muted-foreground">
+            No custom content matched your filters.
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+          {items.map((item) => (
+            <ItemTile
+              key={item.id}
+              item={item}
+              pkg={packagesById[item.packageId]}
+              thumbUrl={thumbs[`item:${item.id}`] ?? null}
+              isSelected={selectedItem?.id === item.id}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      )}
+
+      {itemsTotal > PAGE_SIZE && (
+        <div className="flex items-center justify-between pt-1">
+          <Button size="sm" variant="outline" disabled={page <= 0} onClick={onPrev}>
+            <ChevronLeft className="mr-1 size-4" />
+            Previous
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            Page {page + 1} of {totalPages}
+          </span>
+          <Button size="sm" variant="outline" disabled={page + 1 >= totalPages} onClick={onNext}>
+            Next
+            <ChevronRight className="ml-1 size-4" />
+          </Button>
+        </div>
+      )}
+
+      {selectedItem && packagesById[selectedItem.packageId] && (
+        <ItemDetailCard
+          item={selectedItem}
+          pkg={packagesById[selectedItem.packageId]!}
+          thumbUrl={thumbs[`item:${selectedItem.id}`] ?? null}
+          onClose={onCloseDetail}
+          onSetAside={onSetAside}
+        />
+      )}
+    </div>
+  )
+}
