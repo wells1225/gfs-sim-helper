@@ -141,7 +141,7 @@ describe('riskyNow (§5.2.5)', () => {
     expect(await riskyNow(ctx, { enabled: true })).toEqual([])
   })
 
-  it('caps stat checks at CORE_CAPS.maxRiskyShown', async () => {
+  it('caps returned results at CORE_CAPS.maxRiskyShown', async () => {
     const root = await makeTempDir('sims-playstop-')
     const simsDir = join(root, 'Sims4')
     await mkdir(join(simsDir, 'Mods'), { recursive: true })
@@ -163,6 +163,49 @@ describe('riskyNow (§5.2.5)', () => {
 
     const result = await riskyNow(ctx, { enabled: true })
     expect(result).toHaveLength(CORE_CAPS.maxRiskyShown)
+  })
+
+  it('filters out already-set-aside scripts BEFORE capping at CORE_CAPS.maxRiskyShown', async () => {
+    const root = await makeTempDir('sims-playstop-')
+    const simsDir = join(root, 'Sims4')
+    await mkdir(join(simsDir, 'Mods'), { recursive: true })
+
+    // First 20 risky scripts are already set aside (not on disk); the next 5 are still in Mods/.
+    const risky: RiskyScript[] = []
+    for (let i = 0; i < CORE_CAPS.maxRiskyShown; i += 1) {
+      const relPath = `set_aside_${i}.ts4script`
+      risky.push({ relPath, groupId: `file:${relPath}`, indicators: ['shell-launch'], entry: 'a.py' })
+    }
+    const stillActive: RiskyScript[] = []
+    for (let i = 0; i < 5; i += 1) {
+      const relPath = `still_here_${i}.ts4script`
+      await writeFile(join(simsDir, 'Mods', relPath), 'zip')
+      const item: RiskyScript = { relPath, groupId: `file:${relPath}`, indicators: ['download-and-run'], entry: 'b.py' }
+      risky.push(item)
+      stillActive.push(item)
+    }
+
+    const ctx = await makeCtx(root)
+    const scan = sampleScan()
+    ctx.session.scan = {
+      ...scan,
+      folder: { ...scan.folder, path: simsDir },
+      scriptSafety: { status: 'done', risky, watch: [], scriptsChecked: risky.length, scriptsSkipped: 0, tookMs: 2 }
+    }
+
+    const result = await riskyNow(ctx, { enabled: true })
+    expect(result).toEqual(stillActive)
+
+    // When >20 scripts remain present after already-set-aside ones, returns the first 20 present ones.
+    for (let i = 5; i < CORE_CAPS.maxRiskyShown + 3; i += 1) {
+      const relPath = `still_here_${i}.ts4script`
+      await writeFile(join(simsDir, 'Mods', relPath), 'zip')
+      const item: RiskyScript = { relPath, groupId: `file:${relPath}`, indicators: ['download-and-run'], entry: 'b.py' }
+      risky.push(item)
+      stillActive.push(item)
+    }
+    const capped = await riskyNow(ctx, { enabled: true })
+    expect(capped).toEqual(stillActive.slice(0, CORE_CAPS.maxRiskyShown))
   })
 
   it('fails open to [] on any error', async () => {

@@ -464,7 +464,7 @@ export class TownieFixerService {
       return { ok: false, refusal: { why: 'nothing-to-do' } }
     }
 
-    // Step 1 (early read-only checks): game state, free space, GPU job / busy.
+    // Step 1 (early read-only checks): game state, GPU job / busy.
     let game: 'running' | 'not-running' | 'unknown'
     try {
       const g = await this.ctx.gameState()
@@ -474,12 +474,6 @@ export class TownieFixerService {
     }
     if (game === 'running') return { ok: false, refusal: { why: 'game-running' } }
     if (game !== 'not-running') return { ok: false, refusal: { why: 'game-state-unknown' } }
-
-    const neededBytes = TOWNIE_CAPS.spaceFactor * held.totalBytes
-    const availableBytes = await this.getFreeBytes(this.ctx.paths.holdingDir)
-    if (availableBytes === null || availableBytes < neededBytes) {
-      return { ok: false, refusal: { why: 'no-space' } }
-    }
 
     let gpuRunning = true
     try {
@@ -503,8 +497,22 @@ export class TownieFixerService {
 
     await beginFolderWrite(this.ctx, folderPath)
     try {
-      // Step 2: clear old staging, then write state/towniefix.json { pendingEntryId }.
+      // Step 2 (Amendment 5): clear old staging first so an undone run frees room BEFORE checking free space,
+      // then check free space, then write state/towniefix.json { pendingEntryId }.
       await clearOldStaging(this.ctx)
+      if (controller.signal.aborted) {
+        return { ok: false, refusal: { why: 'cancelled' } }
+      }
+
+      const neededBytes = TOWNIE_CAPS.spaceFactor * held.totalBytes
+      const availableBytes = await this.getFreeBytes(this.ctx.paths.holdingDir)
+      if (controller.signal.aborted) {
+        return { ok: false, refusal: { why: 'cancelled' } }
+      }
+      if (availableBytes === null || availableBytes < neededBytes) {
+        return { ok: false, refusal: { why: 'no-space' } }
+      }
+
       const entryId = this.ctx.newId()
       const noted = await writePendingEntryId(this.ctx, entryId)
       if (noted.status === 'refused') {

@@ -35,8 +35,8 @@ async function readActiveFolderPath(stateDir: string): Promise<string | null> {
 
 /**
  * Pillar 2 Play stop check (§5.2.5).
- * Reads `ctx.session.scan?.scriptSafety`, verifies the active folder matches, and `stat`s up to
- * `CORE_CAPS.maxRiskyShown` listed files to keep those still present in `Mods/`.
+ * Reads `ctx.session.scan?.scriptSafety`, verifies the active folder matches, and `stat`s listed files
+ * to keep those still present in `Mods/`, stopping once `CORE_CAPS.maxRiskyShown` present files are found.
  * Never rescans and always fails open (`[]`) on any error.
  */
 export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): Promise<RiskyScript[]> {
@@ -54,11 +54,11 @@ export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): 
       return []
     }
 
-    const candidates = report.risky.slice(0, CORE_CAPS.maxRiskyShown)
     const modsDir = join(scan.folder.path, 'Mods')
     const stillPresent: RiskyScript[] = []
 
-    for (const item of candidates) {
+    for (const item of report.risky) {
+      if (stillPresent.length >= CORE_CAPS.maxRiskyShown) break
       if (!isSafeRelPath(item.relPath)) continue
       const info = await stat(join(modsDir, item.relPath)).catch(() => null)
       if (info?.isFile()) {
