@@ -50,6 +50,8 @@ const VALID_SORTS = new Set(['default', 'heaviest'])
 export interface CcInspectorServiceOptions {
   /** Override for fast unit tests (defaults to CC_CAPS.minEaGeomKeys). */
   minEaGeomKeys?: number
+  /** Optional global item cap override for fast unit tests (defaults to CC_CAPS.maxItems). */
+  maxItems?: number
   /** Optional Tray scanner override for deterministic unit tests (defaults to scanTrayFolder). */
   scanTray?: typeof scanTrayFolder
   /** Optional EA key index cache override for deterministic unit tests. */
@@ -165,6 +167,8 @@ export class CcInspectorService {
       // v0.10.0: the performance check measures each file while it is open; with the check off nothing is measured.
       const perfRun = (this.options.perfEnabled ?? CC_PERF_READY) ? startPerfRun(signal) : null
       const fileStage = perfRun ? 'measuring' : 'mods'
+      const maxGlobalItems = Math.max(0, this.options.maxItems ?? CC_CAPS.maxItems)
+      let remainingItemBudget = maxGlobalItems
       let doneMods = 0
       const packageFullPaths: string[] = []
       const packageInputs: PackageAnalysisInput[] = []
@@ -193,7 +197,12 @@ export class CcInspectorService {
             return { skippedLink: true as const }
           }
 
-          const inspected = await inspectPackageFile(fullPath, perfRun ? { measure: perfRun.measure } : {})
+          const perPkgAllowance = Math.min(CC_CAPS.maxItemsPerPackage, Math.max(0, remainingItemBudget))
+          const inspected = await inspectPackageFile(fullPath, {
+            maxItems: perPkgAllowance,
+            ...(perfRun ? { measure: perfRun.measure } : {})
+          })
+          remainingItemBudget = Math.max(0, remainingItemBudget - inspected.items.length)
           doneMods += 1
           this.ctx.emit({ task: 'cc-inspector', stage: fileStage, done: doneMods, total: limitedPackages.length })
           return { skippedLink: false as const, fullPath, file, inspected }
@@ -203,12 +212,27 @@ export class CcInspectorService {
 
       if (signal.aborted) return { status: 'cancelled' }
 
+      let keptItems = 0
       for (const entry of inspectedList) {
         if (!entry) return { status: 'cancelled' }
         if (entry.skippedLink) {
           skipped += 1
           continue
         }
+        const inspected = entry.inspected
+        if (inspected.itemsTruncated) {
+          truncated = true
+        }
+        if (keptItems + inspected.items.length > maxGlobalItems) {
+          const allow = Math.max(0, maxGlobalItems - keptItems)
+          skipped += inspected.items.length - allow
+          inspected.items.length = allow
+          inspected.itemsTruncated = true
+          inspected.allItemsDecoded = false
+          truncated = true
+        }
+        keptItems += inspected.items.length
+
         const group = groupById.get(entry.file.groupId)
         packageFullPaths.push(entry.fullPath)
         packageInputs.push({
@@ -219,7 +243,7 @@ export class CcInspectorService {
           groupHasScript: group?.hasScript ?? false,
           bytes: entry.file.bytes,
           hash: entry.file.hash,
-          inspected: entry.inspected
+          inspected
         })
       }
 
@@ -238,7 +262,8 @@ export class CcInspectorService {
         packages: packageInputs,
         tray,
         eaIndex,
-        truncated
+        truncated,
+        maxItems: maxGlobalItems
       })
 
       const nextSnapshot = assembleSnapshot({
@@ -253,7 +278,8 @@ export class CcInspectorService {
         skippedCount: skipped + tray.skipped,
         truncated,
         perf: perfRun ? perfRun.state() : PERF_OFF,
-        eaIndex
+        eaIndex,
+        maxItems: maxGlobalItems
       })
 
       // Ensure the session scan did not change while building.

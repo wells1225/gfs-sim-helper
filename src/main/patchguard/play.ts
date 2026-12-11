@@ -44,6 +44,9 @@ export async function playGame(
   if (state === 'running') {
     return { kind: 'refused', why: 'already-running' }
   }
+  if (state !== 'not-running') {
+    return { kind: 'refused', why: 'error' }
+  }
 
   const install = await locateCurrentInstall(ctx)
   const watch = await checkGameVersionReadOnly(ctx, install)

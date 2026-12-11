@@ -476,6 +476,42 @@ describe('patchguard waiting and clear-holding', () => {
     expect((await stat(entry.heldFile)).isFile()).toBe(true)
   })
 
+  it('does not treat a same-basename file in an unrelated folder as back-in-mods even when CurseForge has a newer fileDate', async () => {
+    const { ctx, paths, addSetAsideEntry, putInMods } = await makeWaitingHarness()
+
+    // Addon 160102 has a newer CurseForge fileDate (2026-11-25) and fileNameOnDisk = UpdatedMod/updated_mod.ts4script.
+    const entry = await addSetAsideEntry({
+      id: '20261122-120002-cb01',
+      at: '2026-11-22T12:00:02.000Z',
+      groupId: 'cf:160102',
+      label: 'Updated Script Mod',
+      relPath: 'UpdatedMod/updated_mod.ts4script'
+    })
+
+    // An unrelated mod installs a file with the same basename in a different folder.
+    await putInMods('UnrelatedMod/updated_mod.ts4script', '2026-11-26T15:00:00.000Z')
+
+    const list = await listWaitingOnMods(ctx)
+    expect(list).toHaveLength(1)
+    expect(list[0]!.state).toBe('updated')
+    expect(await clearHoldingEntry(ctx, entry.entry.id)).toEqual({ kind: 'refused', why: 'not-back-in-mods' })
+    expect((await stat(entry.heldFile)).isFile()).toBe(true)
+
+    // When CurseForge itself records the new folder path in fileNameOnDisk and that file exists newer than setAsideAt,
+    // then it genuinely counts as back-in-mods.
+    const cfFile = paths.curseForgeInstanceFile!
+    const raw = JSON.parse(await readFile(cfFile, 'utf8')) as Array<{
+      installedAddons: Array<{ addonID: number; installedFile: { fileNameOnDisk: string } }>
+    }>
+    const addon = raw[0]!.installedAddons.find((a) => a.addonID === 160102)!
+    addon.installedFile.fileNameOnDisk = 'UpdatedModV2/updated_mod.ts4script'
+    await writeFile(cfFile, JSON.stringify(raw, null, 2), 'utf8')
+    await putInMods('UpdatedModV2/updated_mod.ts4script', '2026-11-26T15:00:00.000Z')
+
+    const relocated = await listWaitingOnMods(ctx)
+    expect(relocated[0]!.state).toBe('back-in-mods')
+  })
+
   it('clear-holding settles the journal entry BEFORE removing the holding folder', async () => {
     const { ctx, paths, addSetAsideEntry } = await makeWaitingHarness()
 

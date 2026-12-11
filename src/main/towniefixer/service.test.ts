@@ -14,6 +14,7 @@ import { backupStatus, createBackup, listJournal, recover, runAction, undo } fro
 import { snapshotTree } from '../safety/testing/harness.ts'
 import type { EaCheck, StagedReport, TownieEngine, TownieFileFacts, TownieFlagTable } from './engine-api.ts'
 import { townieFixerHandlers, type TownieFixerHandlerOptions } from './handlers.ts'
+import { TownieFixerService } from './service.ts'
 import { patchedRoot, readPendingEntryId, stagePatchedFile, writePendingEntryId } from './store.ts'
 
 const SPECS = join(dirname(fileURLToPath(import.meta.url)), '../../../scripts/fixtures/specs')
@@ -944,5 +945,99 @@ describe('towniefixer service & handlers (PR-3)', () => {
     expect(await exists(join(env.modsDir, 'CAS', 'Tops', 'ZlibSweater.package'))).toBe(true)
     expect(await exists(join(env.modsDir, 'Sims Helper - Gift', 'HelperDress.package'))).toBe(true)
     expect(await exists(join(env.modsDir, 'From Tyler - Gift', 'TylerHat.package'))).toBe(true)
+  })
+
+  it('does not wedge busy when beginFolderWrite throws, and returns a typed refusal', async () => {
+    const env = await createTestEnv({ withBackup: true })
+    await env.setCasFile('p0', 'CAS/a.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+    const h = makeHandlers(env)
+    const prev = await h['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev.ok).toBe(true)
+    if (!prev.ok) return
+
+    const origDescriptor = Object.getOwnPropertyDescriptor(env.ctx.session, 'activeSnapshotCommits')
+    Object.defineProperty(env.ctx.session, 'activeSnapshotCommits', {
+      configurable: true,
+      get() {
+        throw new Error('session state broken')
+      }
+    })
+    try {
+      const res = await h['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev.value.previewId })
+      expect(res).toEqual({ ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } })
+    } finally {
+      if (origDescriptor) {
+        Object.defineProperty(env.ctx.session, 'activeSnapshotCommits', origDescriptor)
+      } else {
+        delete (env.ctx.session as Record<string, unknown>).activeSnapshotCommits
+      }
+    }
+
+    // Service must NOT be wedged busy afterwards.
+    expect((await h['towniefix:state'](undefined)).busy).toBe(false)
+    expect((await h['towniefix:preview']({ snapshotId: env.snapshotId })).ok).toBe(true)
+  })
+
+  it('catches emit and copyBeforeChange throws cleanly into typed refusals with staging cleanup', async () => {
+    const env = await createTestEnv({ withBackup: true })
+    await env.setCasFile('p0', 'CAS/a.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+
+    // Case 1: ctx.emit throws during staging
+    env.ctx.emit = () => {
+      throw new Error('ipc listener boom')
+    }
+    const hEmit = makeHandlers(env)
+    const prev1 = await hEmit['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev1.ok).toBe(true)
+    if (!prev1.ok) return
+    const res1 = await hEmit['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev1.value.previewId })
+    expect(res1).toEqual({ ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } })
+    expect((await hEmit['towniefix:state'](undefined)).busy).toBe(false)
+    expect(await readPendingEntryId(env.paths.stateDir)).toBeNull()
+
+    // Case 2: copyBeforeChange throws after staging -> settles staging & clears pending note
+    env.ctx.emit = () => {}
+    const svcCopy = new TownieFixerService(env.ctx, {
+      enabled: true,
+      engine: makeFakeEngine(),
+      table: TEST_TABLE,
+      freeBytes: async () => 10_000_000_000,
+      copyBeforeChange: async () => {
+        throw new Error('save copy exploded')
+      }
+    })
+    const prev2 = await svcCopy.preview({ snapshotId: env.snapshotId })
+    expect(prev2.ok).toBe(true)
+    if (!prev2.ok) return
+    const res2 = await svcCopy.apply({ snapshotId: env.snapshotId, previewId: prev2.value.previewId })
+    expect(res2).toEqual({ ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } })
+    expect((await svcCopy.state()).busy).toBe(false)
+    expect(await readPendingEntryId(env.paths.stateDir)).toBeNull()
+  })
+
+  it('retries clearing the pending note once if the first clear fails after apply succeeds', async () => {
+    const env = await createTestEnv({ withBackup: true })
+    await env.setCasFile('p0', 'CAS/a.package', makeTestPkg({ parts: [{ flagByte: 0x44 }] }))
+    const h = makeHandlers(env)
+    const prev = await h['towniefix:preview']({ snapshotId: env.snapshotId })
+    expect(prev.ok).toBe(true)
+    if (!prev.ok) return
+
+    let clearAttempts = 0
+    env.gateInterceptor.beforeRun = async (req) => {
+      const writeOp = req.ops.find((op) => op.op === 'write' && op.path.endsWith('towniefix.json'))
+      if (writeOp && writeOp.op === 'write' && typeof writeOp.data === 'string' && writeOp.data.includes('null')) {
+        clearAttempts += 1
+        if (clearAttempts === 1) {
+          return { status: 'failed', opsDone: 0, detail: 'transient write error' }
+        }
+      }
+      return null
+    }
+
+    const res = await h['towniefix:apply']({ snapshotId: env.snapshotId, previewId: prev.value.previewId })
+    expect(res.ok).toBe(true)
+    expect(clearAttempts).toBe(2)
+    expect(await readPendingEntryId(env.paths.stateDir)).toBeNull()
   })
 })

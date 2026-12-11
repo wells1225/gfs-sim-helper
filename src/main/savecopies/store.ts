@@ -19,6 +19,8 @@ export interface SaveCopyDeps {
 
 /** Written last into each copy's folder: a folder without it is a copy that never finished, and is not listed. */
 export const COPY_FILE = 'copy.json'
+/** Internal folder-origin metadata written beside copy.json so before-play / before-change scoping stays per-folder. */
+export const COPY_META_FILE = 'meta.json'
 /** A saved game in saves/: Slot_ and 8 hex digits, in any letter case (Windows). Its .ver0 to .ver4 files are not. */
 export const SAVE_NAME = /^Slot_[0-9a-f]{8}\.save$/i
 
@@ -68,6 +70,19 @@ export async function readSaveCopy(paths: AppPaths, id: string): Promise<SaveCop
   if (!isSafeId(id)) return null
   try {
     return readCopyRecord(await readFile(join(paths.saveCopiesDir, id, COPY_FILE), 'utf8'), id)
+  } catch {
+    return null
+  }
+}
+
+/** Reads the Sims folder path recorded for a save copy in meta.json, or null when absent/unreadable. */
+export async function readCopyFolderPath(paths: AppPaths, id: string): Promise<string | null> {
+  if (!isSafeId(id)) return null
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(paths.saveCopiesDir, id, COPY_META_FILE), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const folderPath = (parsed as { folderPath?: unknown }).folderPath
+    return typeof folderPath === 'string' && folderPath.length > 0 ? folderPath : null
   } catch {
     return null
   }

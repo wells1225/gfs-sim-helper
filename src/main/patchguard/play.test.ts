@@ -114,6 +114,32 @@ describe('patchguard play', () => {
     expect(opened).toEqual([])
   })
 
+  it('refuses safely without launching the game or skipping save copy when gameState is unknown or throws', async () => {
+    const { ctx, opened } = await makePlayHarness({})
+    let copyCalled = false
+    ctx.gameState = async () => 'unknown'
+    expect(
+      await playGame(
+        ctx,
+        { ignoreUpdate: false },
+        {
+          beforePlayCopy: async () => {
+            copyCalled = true
+            return { kind: 'made', copyId: 'c1' }
+          }
+        }
+      )
+    ).toEqual({ kind: 'refused', why: 'error' })
+    expect(opened).toEqual([])
+    expect(copyCalled).toBe(false)
+
+    ctx.gameState = async () => {
+      throw new Error('process list failed')
+    }
+    expect(await playGame(ctx, { ignoreUpdate: false })).toEqual({ kind: 'refused', why: 'error' })
+    expect(opened).toEqual([])
+  })
+
   it('stops with game-updated when version changed and ignoreUpdate is false', async () => {
     const { ctx, opened } = await makePlayHarness({
       version: '1.130.12.1020',

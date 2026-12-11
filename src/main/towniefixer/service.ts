@@ -62,6 +62,8 @@ export interface TownieFixerServiceOptions {
   table?: TownieFlagTable
   /** Optional free-space override for deterministic unit tests (defaults to freeBytesOn). */
   freeBytes?: (dir: string) => Promise<number | null>
+  /** Optional before-change save-copy override for deterministic unit tests (defaults to copyBeforeChange). */
+  copyBeforeChange?: (ctx: AppContext, folderPath: string | null) => Promise<void>
   /** Optional cap overrides for fast unit tests (defaults to TOWNIE_CAPS). */
   caps?: Partial<TownieFixerCaps>
 }
@@ -185,6 +187,7 @@ export class TownieFixerService {
   readonly engine: TownieEngine
   readonly table: TownieFlagTable
   private readonly getFreeBytes: (dir: string) => Promise<number | null>
+  private readonly runCopyBeforeChange: (ctx: AppContext, folderPath: string | null) => Promise<void>
   private readonly caps: TownieFixerCaps
   private held: HeldPreview | null = null
   private busy = false
@@ -196,6 +199,7 @@ export class TownieFixerService {
     this.engine = options.engine ?? townieEngine
     this.table = options.table ?? SHIPPED_TOWNIE_FLAGS
     this.getFreeBytes = options.freeBytes ?? freeBytesOn
+    this.runCopyBeforeChange = options.copyBeforeChange ?? copyBeforeChange
     this.caps = {
       maxPackagesPerRun: options.caps?.maxPackagesPerRun ?? TOWNIE_CAPS.maxPackagesPerRun,
       maxPackageBytes: options.caps?.maxPackageBytes ?? TOWNIE_CAPS.maxPackageBytes,
@@ -440,6 +444,14 @@ export class TownieFixerService {
     }
   }
 
+  /** Clears `state/towniefix.json` and retries once on a non-done gate result so a transient failure does not stick. */
+  private async clearPendingNote(): Promise<boolean> {
+    const first = await writePendingEntryId(this.ctx, null)
+    if (first.status === 'done') return true
+    const retry = await writePendingEntryId(this.ctx, null)
+    return retry.status === 'done'
+  }
+
   /**
    * Clears this run's staged copies, then the pending note. The note stays when cleanup failed, so the next run's
    * clearOldStaging retries it instead of leaving an orphaned patched/ folder behind.
@@ -447,7 +459,7 @@ export class TownieFixerService {
   private async settleStaging(entryId: string): Promise<void> {
     const cleared = await clearStagedIfAllowed(this.ctx, entryId)
     if (cleared || !(await patchedDirExists(this.ctx.paths.holdingDir, entryId))) {
-      await writePendingEntryId(this.ctx, null)
+      await this.clearPendingNote()
     }
   }
 
@@ -498,11 +510,15 @@ export class TownieFixerService {
     const controller = new AbortController()
     this.busy = true
     this.activeCancel = controller
+    let folderWriteStarted = false
+    let pendingEntryId: string | null = null
     let changedDisk = false
     let dropScan = false
 
-    await beginFolderWrite(this.ctx, folderPath)
     try {
+      await beginFolderWrite(this.ctx, folderPath)
+      folderWriteStarted = true
+
       // Step 2: clear old staging, then write state/towniefix.json { pendingEntryId }.
       await clearOldStaging(this.ctx)
       const entryId = this.ctx.newId()
@@ -513,6 +529,7 @@ export class TownieFixerService {
       if (noted.status !== 'done') {
         return { ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } }
       }
+      pendingEntryId = entryId
 
       // Step 3: one file at a time — re-read, hash, facts, mayPatch, patch, stage, read back, verify, acceptStaged.
       const staged: StagedFile[] = []
@@ -626,7 +643,7 @@ export class TownieFixerService {
 
       // Step 5: runAction is no longer cancellable (§3.3).
       this.activeCancel = null
-      await copyBeforeChange(this.ctx, folderPath)
+      await this.runCopyBeforeChange(this.ctx, folderPath)
 
       const steps: PlannedStep[] = []
       for (const f of staged) {
@@ -668,7 +685,7 @@ export class TownieFixerService {
 
       if (outcome.status === 'done') {
         // The journal entry now owns the holding folder; remove nothing from holding.
-        await writePendingEntryId(this.ctx, null)
+        await this.clearPendingNote()
         this.held = null
         changedDisk = true
         dropScan = true
@@ -697,7 +714,7 @@ export class TownieFixerService {
         return { ok: false, refusal: { why: 'stopped-put-back' } }
       }
 
-      await writePendingEntryId(this.ctx, null)
+      await this.clearPendingNote()
       dropScan = true
       const attentionEntry =
         undoOutcome && (undoOutcome.status === 'done' || undoOutcome.status === 'stopped-part-way')
@@ -711,10 +728,17 @@ export class TownieFixerService {
         items: totalItems,
         leftAlone
       }
+    } catch {
+      if (pendingEntryId !== null && !changedDisk) {
+        await this.settleStaging(pendingEntryId).catch(() => {})
+      }
+      return { ok: false, refusal: { why: 'fix', refusal: { why: 'not-started' } } }
     } finally {
       if (this.activeCancel === controller) this.activeCancel = null
       this.busy = false
-      endFolderWrite(this.ctx, folderPath, changedDisk)
+      if (folderWriteStarted) {
+        endFolderWrite(this.ctx, folderPath, changedDisk)
+      }
       if (dropScan) {
         const current = this.ctx.session.scan
         if (current && sameFolder(current.folder.path, folderPath)) {
