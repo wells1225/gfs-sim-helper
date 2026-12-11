@@ -1661,7 +1661,7 @@ export function decodeDst(bytes: Uint8Array): DecodedDst {
     dwCaps: u32(108)
   }
   const { dwWidth: width, dwHeight: height } = header
-  if (width === 0 || height === 0 || width > 0x8000 || height > 0x8000) fail(`DST: size ${width}×${height} is not valid`)
+  if (width === 0 || height === 0 || width > 0x1000 || height > 0x1000) fail(`DST: size ${width}×${height} is not valid`)
   if (header.dwMipMapCount > 16) fail(`DST: ${header.dwMipMapCount} mip levels is over 16`)
   const levels = Math.max(1, header.dwMipMapCount)
   const blockCount = dstBlockCount(width, height, levels)

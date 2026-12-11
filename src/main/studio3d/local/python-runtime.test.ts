@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -139,5 +140,81 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
     expect(src).toContain('"os.truncate"')
     expect(src).toContain('"shutil.rmtree"')
     expect(src).toContain('os.path.commonpath')
+  })
+
+  it('enforces hardened audit hook rules on real Python (os.open, shutil.copytree/move, os.replace, ctypes, mmap, exec, bare fd)', async () => {
+    const probe = spawnSync('python3', ['--version'], { encoding: 'utf8' })
+    if (probe.status !== 0) return
+
+    const dir = await mkdtemp(join(tmpdir(), 'sims-py-audit-'))
+    dirs.push(dir)
+    const workDir = join(dir, 'work')
+    const outsideDir = join(dir, 'outside')
+    await mkdir(workDir, { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+    const outsideRead = join(outsideDir, 'read.txt')
+    await writeFile(outsideRead, 'hello')
+
+    const runner = [
+      'import ctypes, json, mmap, os, shutil, sys',
+      buildPythonAuditHookSource(),
+      'work_dir, outside_dir, outside_read = sys.argv[1], sys.argv[2], sys.argv[3]',
+      'inside_file = os.path.join(work_dir, "ok.txt")',
+      'inside_sub = os.path.join(work_dir, "sub")',
+      'os.makedirs(inside_sub, exist_ok=True)',
+      'with open(os.path.join(inside_sub, "f.txt"), "w") as h: h.write("x")',
+      'outside_fd = os.open(outside_read, os.O_RDONLY)',
+      '_install_simshelper_audit_hook(work_dir)',
+      'results = {}',
+      'def check(name, fn):',
+      '    try:',
+      '        fn()',
+      '        results[name] = "allowed"',
+      '    except PermissionError:',
+      '        results[name] = "blocked"',
+      '    except Exception as e:',
+      '        results[name] = f"other:{type(e).__name__}:{e}"',
+      // 1. os.open read with mode=0o666 must NOT false-positive block!
+      'check("os_open_rdonly_0666", lambda: os.close(os.open(outside_read, os.O_RDONLY, 0o666)))',
+      // 2. os.open write outside must block; inside must allow
+      'check("os_open_write_outside", lambda: os.close(os.open(os.path.join(outside_dir, "w.txt"), os.O_WRONLY | os.O_CREAT, 0o600)))',
+      'check("os_open_write_inside", lambda: os.close(os.open(inside_file, os.O_WRONLY | os.O_CREAT, 0o600)))',
+      // 3. shutil.copytree / shutil.move / os.replace outside must block
+      'check("shutil_copytree_outside", lambda: shutil.copytree(inside_sub, os.path.join(outside_dir, "copied")))',
+      'check("shutil_move_outside", lambda: shutil.move(inside_file, os.path.join(outside_dir, "moved.txt")))',
+      'check("os_replace_outside", lambda: os.replace(inside_file, os.path.join(outside_dir, "replaced.txt")))',
+      // 4. ctypes / mmap / dynamic exec must block
+      'check("ctypes_dlopen", lambda: ctypes.CDLL("kernel32.dll" if sys.platform == "win32" else None))',
+      'check("mmap_new", lambda: mmap.mmap(-1, 4096))',
+      'check("dynamic_exec", lambda: exec("x = 1"))',
+      // 5. bare integer fd write must block (works on both Windows and POSIX)
+      'check("bare_fd_write", lambda: open(outside_fd, "wb", closefd=False))',
+      // 6. normal stdlib import after hook still works
+      'def _try_import():',
+      '    import hashlib',
+      '    assert hashlib.sha256(b"ok").hexdigest()',
+      'check("normal_import", _try_import)',
+      'os.close(outside_fd)',
+      'print(json.dumps(results))'
+    ].join('\n')
+
+    const scriptPath = join(dir, 'check_hook.py')
+    await writeFile(scriptPath, runner)
+    const run = spawnSync('python3', [scriptPath, workDir, outsideDir, outsideRead], { encoding: 'utf8' })
+    expect(run.status, run.stderr).toBe(0)
+    const results = JSON.parse(run.stdout.trim()) as Record<string, string>
+    expect(results).toEqual({
+      os_open_rdonly_0666: 'allowed',
+      os_open_write_outside: 'blocked',
+      os_open_write_inside: 'allowed',
+      shutil_copytree_outside: 'blocked',
+      shutil_move_outside: 'blocked',
+      os_replace_outside: 'blocked',
+      ctypes_dlopen: 'blocked',
+      mmap_new: 'blocked',
+      dynamic_exec: 'blocked',
+      bare_fd_write: 'blocked',
+      normal_import: 'allowed'
+    })
   })
 })

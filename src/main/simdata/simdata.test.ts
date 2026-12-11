@@ -669,6 +669,51 @@ describe('decodeSimData', () => {
       view(bytes).setUint32(4, 0x100, true)
       expect(() => decodeSimData(bytes)).toThrow(/VARIANT requires/)
     })
+
+    it('refuses non-null SchemaColumn +16 word, non-null empty VECTOR offset, non-zero header reserved bytes, and overlapping header/schema sections', () => {
+      // Non-null SchemaColumn +16 word
+      const badCol = golden()
+      view(badCol).setInt32(0x78 + 16, 0, true)
+      expect(() => decodeSimData(badCol)).toThrow(/schema offset must be null/)
+
+      // Non-zero v0x101 header reserved bytes (offset 28)
+      const badPad = golden()
+      view(badPad).setUint32(28, 1, true)
+      expect(() => decodeSimData(badPad)).toThrow(/reserved/)
+
+      // Non-null offset on an empty VECTOR (count === 0)
+      const every = encodeSimData(everyTypeDocument())
+      const ev = view(every)
+      const rowPos = 32 + 20 + ev.getInt32(32 + 20, true)
+      const emptyCol = layoutSchema('EveryType', everyTypeDocument().schemas[0]!.columns).columns.find((c) => c.name === 'empty')!
+      ev.setInt32(rowPos + emptyCol.offset, 4, true)
+      expect(() => decodeSimData(every)).toThrow(/0 elements.*non-null/)
+
+      // Table rows overlapping the header
+      const rawDoc: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [{ kind: 'raw', name: null, type: DataType.UINT8, rows: [1, 2, 3, 4] }]
+      }
+      const overlap = encodeSimData(rawDoc)
+      view(overlap).setInt32(32 + 20, 0 - (32 + 20), true) // points table 0 rows at byte 0 (header)
+      expect(() => decodeSimData(overlap)).toThrow(/overlap/)
+    })
+
+    it('encodeSimData rejects lone surrogates in string values instead of rewriting to U+FFFD', () => {
+      const badHigh: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [{ kind: 'raw', name: null, type: DataType.STRING8, rows: ['\ud800'] }]
+      }
+      const badLow: SimDataDocument = {
+        pack: 0,
+        schemas: [],
+        tables: [{ kind: 'raw', name: null, type: DataType.STRING8, rows: ['\udc00'] }]
+      }
+      expect(() => encodeSimData(badHigh)).toThrow(SimDataError)
+      expect(() => encodeSimData(badLow)).toThrow(SimDataError)
+    })
   })
 })
 

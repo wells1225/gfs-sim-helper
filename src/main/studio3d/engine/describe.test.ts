@@ -280,6 +280,27 @@ describe('Describe it engine', () => {
     expect(w.holds.released).toBe(0)
   })
 
+  it('answers nothing-running for a wrong jobId even while a real cancel is in progress', async () => {
+    const w = await makeWorld()
+    let releaseCall!: () => void
+    const held = new Promise<void>((r) => (releaseCall = r))
+    let markStarted!: () => void
+    const started = new Promise<void>((r) => (markStarted = r))
+    const preview = await w.engine.preview({ mode: 'describe', archetype: 'tabletop-decor', prompt: 'A vase' })
+    const origGenerate = w.ctx.keyStore.generate
+    w.ctx.keyStore.generate = async (msg) => {
+      markStarted()
+      await held
+      return await origGenerate(msg)
+    }
+    const pending = w.engine.create(preview.id)
+    await started
+    expect(await w.engine.cancel(preview.id)).toEqual({ status: 'cancelled' })
+    expect(await w.engine.cancel('s3d-wrong-id')).toEqual({ status: 'nothing-running' })
+    releaseCall()
+    await pending
+  })
+
   it('stays off and sends nothing when the safety box is off', async () => {
     const w = await makeWorld()
     w.sandbox = { kind: 'sandbox-off' }

@@ -12,7 +12,7 @@ export interface GeneratedHarnessFile {
 }
 
 export const HARNESS_ENTRY = "harness.py" as const
-export const HARNESS_BUNDLE_SHA256: Sha256 = "5cd05c1f908029b077014e44e9b5ed2747a4dd03ac74a201e118a47663d4fdbe"
+export const HARNESS_BUNDLE_SHA256: Sha256 = "3330246754521440a2fa533b949111b46d04dc2a2c415301dba36be4a5c8fcc0"
 
 export const HARNESS_FILES: readonly GeneratedHarnessFile[] = [
   {
@@ -626,8 +626,8 @@ export const HARNESS_FILES: readonly GeneratedHarnessFile[] = [
   },
   {
     name: "harness.py",
-    bytes: 9605,
-    sha256: "34a86f1fba9f6065494528e79ba1b2f4b72aadcecd62ff2f5bd5a0469995c5c0",
+    bytes: 9725,
+    sha256: "5a6008e3b0d9f2188131150ffcf71e7ecbddb13ae47986d60e9a3d429b2dcdeb",
     source: [
       "\"\"\"Headless Blender geometry pipeline entry point (PR 3D-7).\"\"\"",
       "",
@@ -685,10 +685,10 @@ export const HARNESS_FILES: readonly GeneratedHarnessFile[] = [
       "        raise RuntimeError(f\"Unsupported input mesh extension: {ext}\")",
       "",
       "",
-      "def _install_optional_guard(input_dir, guard_name, work_dir):",
-      "    \"\"\"Loads pinned in-process audit guard module (PR 3D-8) and fails closed if install() is missing.\"\"\"",
-      "    if not guard_name:",
-      "        return",
+      "def _install_guard(input_dir, guard_name, work_dir):",
+      "    \"\"\"Loads pinned in-process audit guard module and fails closed if missing or install() is absent.\"\"\"",
+      "    if not guard_name or not isinstance(guard_name, str) or os.path.basename(guard_name) != guard_name:",
+      "        raise RuntimeError(\"bpy-script requires a pinned guardModule.\")",
       "    guard_path = os.path.join(input_dir, guard_name)",
       "    spec = importlib.util.spec_from_file_location(\"studio3d_guard\", guard_path)",
       "    if spec is None or spec.loader is None:",
@@ -702,12 +702,12 @@ export const HARNESS_FILES: readonly GeneratedHarnessFile[] = [
       "",
       "",
       "def _run_bpy_script(input_dir, script_name, guard_name, work_dir):",
-      "    \"\"\"Reads user bpy script, installs optional audit guard, then runs script in isolated globals.\"\"\"",
+      "    \"\"\"Reads user bpy script, installs required audit guard, then runs script in isolated globals.\"\"\"",
       "    script_path = os.path.join(input_dir, script_name)",
       "    with open(script_path, \"r\", encoding=\"utf-8\") as handle:",
       "        source = handle.read()",
       "    code = compile(source, script_name, \"exec\")",
-      "    _install_optional_guard(input_dir, guard_name, work_dir)",
+      "    _install_guard(input_dir, guard_name, work_dir)",
       "    ns = {\"__name__\": \"__main__\", \"__file__\": script_path}",
       "    exec(code, ns, ns)",
       "",

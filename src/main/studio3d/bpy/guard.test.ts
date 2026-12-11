@@ -46,9 +46,9 @@ const pythonPath = (entry: string): string => entry.slice(entry.indexOf('=') + 1
 // The two harness functions below are copied from 3D-7's harness.py, so the guard is installed and the
 // script is started in exactly its order: compile, then install, then one exec.
 const HARNESS_LINES = [
-  'def _install_optional_guard(input_dir, guard_name, work_dir):',
-  '    if not guard_name:',
-  '        return',
+  'def _install_guard(input_dir, guard_name, work_dir):',
+  '    if not guard_name or not isinstance(guard_name, str) or os.path.basename(guard_name) != guard_name:',
+  '        raise RuntimeError("bpy-script requires a pinned guardModule.")',
   '    guard_path = os.path.join(input_dir, guard_name)',
   '    spec = importlib.util.spec_from_file_location("studio3d_guard", guard_path)',
   '    if spec is None or spec.loader is None:',
@@ -66,7 +66,7 @@ const HARNESS_LINES = [
   '    with open(script_path, "r", encoding="utf-8") as handle:',
   '        source = handle.read()',
   '    code = compile(source, script_name, "exec")',
-  '    _install_optional_guard(input_dir, guard_name, work_dir)',
+  '    _install_guard(input_dir, guard_name, work_dir)',
   '    ns = {"__name__": "__main__", "__file__": script_path}',
   '    exec(code, ns, ns)'
 ]
@@ -468,7 +468,7 @@ describe('the guard module handed to the Blender pipeline', () => {
       if (line.trim() !== '') expect(text, line).toContain(line)
     }
     const compileAt = text.indexOf('    code = compile(source, script_name, "exec")')
-    const installAt = text.indexOf('    _install_optional_guard(input_dir, guard_name, work_dir)', compileAt)
+    const installAt = text.indexOf('    _install_guard(input_dir, guard_name, work_dir)', compileAt)
     const execAt = text.indexOf('    exec(code, ns, ns)', installAt)
     expect(compileAt).toBeGreaterThan(0)
     expect(installAt).toBeGreaterThan(compileAt)

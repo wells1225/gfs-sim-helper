@@ -274,4 +274,37 @@ describe('job manager', () => {
     expect(await createJobManager(w.deps).cleanup(JOB)).toBe(true)
     expect(w.launches[0]!.args).toEqual(['cleanup', '--job', JOB, '--work-root', paths.workDir])
   })
+
+  it('does not wedge busy forever when holdGpuJob throws', async () => {
+    const w = world()
+    let failHold = true
+    const manager = createJobManager({
+      ...w.deps,
+      holdGpuJob: () => {
+        if (failHold) throw new Error('hold failed')
+        return () => undefined
+      }
+    })
+    await expect(manager.start(request('gpu-tool'))).rejects.toThrow('hold failed')
+    expect(manager.running()).toBe(false)
+    failHold = false
+    expect((await manager.start(request())).status).toBe('done')
+  })
+
+  it('fails closed and cleans up work when an exited answer reports an ACL grant revocation failure', async () => {
+    const w = world({
+      launch: {
+        status: 'answered',
+        stdout: JSON.stringify({
+          status: 'exited',
+          boundary: 'appcontainer+job',
+          exitCode: 0,
+          detail: 'note: a job folder grant could not be removed (UnauthorizedAccessException)'
+        })
+      }
+    })
+    const outcome = await createJobManager(w.deps).start(request())
+    expect(outcome).toMatchObject({ status: 'failed', why: 'launcher' })
+    expect(w.launches.map((l) => l.args[0])).toEqual(['run', 'cleanup'])
+  })
 })

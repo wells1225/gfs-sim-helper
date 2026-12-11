@@ -1291,6 +1291,7 @@ describe('DST image (§6)', () => {
     expect(() => decodeDst(mutate(84, 0x33545344))).toThrow(/FourCC/)
     expect(() => decodeDst(mutate(28, 17))).toThrow(/over 16/)
     expect(() => decodeDst(mutate(16, 0))).toThrow(/not valid/)
+    expect(() => decodeDst(mutate(16, 8192))).toThrow(/not valid/)
     expect(() => decodeDst(good.subarray(0, good.length - 1))).toThrow(/short/)
     expect(() => decodeDst(good.subarray(0, 100))).toThrow(/truncated/)
   })

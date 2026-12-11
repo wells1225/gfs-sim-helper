@@ -379,6 +379,26 @@ describe('plan: failures settle every reservation', () => {
     expect(result).toMatchObject({ status: 'failed', why: 'safety-blocked', stage: 'script', spentCents: 5 * USAGE_CENTS })
     expect((await ledger()).pending).toEqual([])
   })
+
+  it('matches the budget ledger spentCents when settling a reservation fails to save', async () => {
+    const realGate = fakeGate()
+    let writeCount = 0
+    const flakyGate: typeof realGate = {
+      async run(plan) {
+        writeCount += 1
+        // First write is reserveBudget (allow); second write is settleBudget (fail so pending stays billed in full).
+        if (writeCount === 2) return { status: 'refused', why: 'gate' } as unknown as Awaited<ReturnType<typeof realGate.run>>
+        return await realGate.run(plan)
+      }
+    }
+    const result = await planner(() => text('not valid json'), { gate: flakyGate }).plan({ packId: PACK, idea: IDEA })
+    expect(result.status).toBe('failed')
+    if (result.status !== 'failed') return
+    const after = await ledger()
+    expect(after.pending).toHaveLength(1)
+    expect(result.spentCents).toBe(after.pending[0]!.reservedCents)
+    expect(result.spentCents).toBeGreaterThan(USAGE_CENTS)
+  })
 })
 
 describe('plan: a tuning that does not compile', () => {

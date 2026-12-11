@@ -93,7 +93,7 @@ describe('Blender pipeline orchestrator', () => {
     ).toBeNull()
   })
 
-  it('prepareBlenderJob pins all harness scripts + optional guardModule and rejects bad inputs', () => {
+  it('prepareBlenderJob pins all harness scripts + required guardModule and rejects bad or missing inputs', () => {
     const guardSource = 'def install(input_dir, work_dir):\n    pass\n'
     const guardPin = {
       name: 'guard.py',
@@ -124,6 +124,17 @@ describe('Blender pipeline orchestrator', () => {
     expect(harnessNames).toContain('guard.py')
     expect(prepared.inputs.some((i) => i.name === JOB_CONFIG_FILE)).toBe(true)
 
+    // Fails closed when bpy-script omits guardModule (runtime guard against untyped callers).
+    expect(() =>
+      prepareBlenderJob(
+        {
+          archetype: 'tabletop-decor',
+          input: { kind: 'bpy-script', script: 'import bpy\n' } as unknown as Parameters<typeof prepareBlenderJob>[0]['input']
+        },
+        BLENDER_ARCHETYPES['tabletop-decor']
+      )
+    ).toThrow(/guardModule/i)
+
     // Rejects unsupported mesh extension and reserved filename collision.
     expect(() =>
       prepareBlenderJob(
@@ -146,6 +157,7 @@ describe('Blender pipeline orchestrator', () => {
           input: {
             kind: 'bpy-script',
             script: 'import bpy\n',
+            guardModule: guardPin,
             extraFiles: [{ name: 'fnmatch.py', data: 'x = 1\n' }]
           }
         },
@@ -156,13 +168,13 @@ describe('Blender pipeline orchestrator', () => {
     // Rejects out-of-range memoryMb and timeSec.
     expect(() =>
       prepareBlenderJob(
-        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n' }, memoryMb: 16 },
+        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin }, memoryMb: 16 },
         BLENDER_ARCHETYPES['tabletop-decor']
       )
     ).toThrow(/memoryMb/)
     expect(() =>
       prepareBlenderJob(
-        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n' }, timeSec: 99999 },
+        { archetype: 'tabletop-decor', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin }, timeSec: 99999 },
         BLENDER_ARCHETYPES['tabletop-decor']
       )
     ).toThrow(/timeSec/)
@@ -289,8 +301,15 @@ describe('Blender pipeline orchestrator', () => {
       return { status: 'done', jobId: 'job-nofit', exitCode: 0, workDir }
     })
 
+    const guardSource = 'def install(input_dir, work_dir):\n    pass\n'
+    const guardPin = {
+      name: 'guard.py',
+      source: guardSource,
+      bytes: Buffer.byteLength(guardSource, 'utf8'),
+      sha256: createHash('sha256').update(guardSource, 'utf8').digest('hex')
+    }
     const res = await runBlenderPipeline(
-      { archetype: 'dining-chair', input: { kind: 'bpy-script', script: 'import bpy\n' } },
+      { archetype: 'dining-chair', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin } },
       { jobs: fake.jobs, blenderToolDir: 'C:\\tools\\blender', blenderExe: FAKE_BLENDER_EXE }
     )
 
@@ -303,6 +322,13 @@ describe('Blender pipeline orchestrator', () => {
   })
 
   it('maps sandbox, cancellation, and timeout failures to Studio3dCreateFailure codes', async () => {
+    const guardSource = 'def install(input_dir, work_dir):\n    pass\n'
+    const guardPin = {
+      name: 'guard.py',
+      source: guardSource,
+      bytes: Buffer.byteLength(guardSource, 'utf8'),
+      sha256: createHash('sha256').update(guardSource, 'utf8').digest('hex')
+    }
     const sandboxRefused = fakeJobManager(async () => ({
       status: 'failed',
       why: 'sandbox-refused',
@@ -311,7 +337,7 @@ describe('Blender pipeline orchestrator', () => {
       message: "The 3D tools couldn't start on this PC. Nothing was changed."
     }))
     const r1 = await runBlenderPipeline(
-      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n' } },
+      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin } },
       { jobs: sandboxRefused.jobs, blenderToolDir: 'C:\\tools\\blender', blenderExe: FAKE_BLENDER_EXE }
     )
     expect(r1.status).toBe('failed')
@@ -324,7 +350,7 @@ describe('Blender pipeline orchestrator', () => {
       message: 'Stopped. Nothing was changed.'
     }))
     const r2 = await runBlenderPipeline(
-      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n' } },
+      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin } },
       { jobs: cancelled.jobs, blenderToolDir: 'C:\\tools\\blender', blenderExe: FAKE_BLENDER_EXE }
     )
     expect(r2.status).toBe('failed')
@@ -338,7 +364,7 @@ describe('Blender pipeline orchestrator', () => {
       message: 'The 3D job took too long, so it was stopped. Nothing was changed.'
     }))
     const r3 = await runBlenderPipeline(
-      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n' } },
+      { archetype: 'lamp', input: { kind: 'bpy-script', script: 'import bpy\n', guardModule: guardPin } },
       { jobs: timeout.jobs, blenderToolDir: 'C:\\tools\\blender', blenderExe: FAKE_BLENDER_EXE }
     )
     expect(r3.status).toBe('failed')

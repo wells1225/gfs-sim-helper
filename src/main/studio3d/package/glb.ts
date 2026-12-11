@@ -403,8 +403,14 @@ export function parseGlb(bytes: Uint8Array): ParsedGlbMesh {
   for (const inst of instances) {
     const mesh = meshes[inst.meshIndex]
     if (mesh === undefined) throw new Error(`GLB mesh ${inst.meshIndex} not found`)
+    if (!Array.isArray(mesh.primitives)) {
+      throw new Error(`GLB mesh ${inst.meshIndex} is missing primitives`)
+    }
     const m = inst.transform
     for (const prim of mesh.primitives) {
+      if (typeof prim !== 'object' || prim === null || typeof prim.attributes !== 'object' || prim.attributes === null) {
+        throw new Error('GLB primitive is missing attributes')
+      }
       if (prim.mode !== undefined && prim.mode !== 4) {
         throw new Error(`Unsupported GLB primitive mode ${prim.mode} (only TRIANGLES=4 is supported)`)
       }

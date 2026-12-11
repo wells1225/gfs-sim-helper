@@ -17,7 +17,7 @@ export interface SandboxRunSpec {
 }
 
 export type SandboxOutcome =
-  | { status: 'exited'; exitCode: number; boundary: string }
+  | { status: 'exited'; exitCode: number; boundary: string; detail?: string }
   | { status: 'timeout'; boundary: string }
   | { status: 'memory'; boundary: string }
   | { status: 'refused'; detail: string }
@@ -91,7 +91,7 @@ export function parseRunAnswer(stdout: string): SandboxOutcome {
   const boundary = text(line.boundary)
   const detail = text(line.detail) ?? ''
   if (status === 'exited' && boundary !== null && typeof line.exitCode === 'number' && Number.isInteger(line.exitCode)) {
-    return { status: 'exited', exitCode: line.exitCode, boundary }
+    return detail === '' ? { status: 'exited', exitCode: line.exitCode, boundary } : { status: 'exited', exitCode: line.exitCode, boundary, detail }
   }
   if ((status === 'timeout' || status === 'memory') && boundary !== null) return { status, boundary }
   if (status === 'refused') return { status: 'refused', detail }

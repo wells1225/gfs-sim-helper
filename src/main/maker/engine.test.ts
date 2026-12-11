@@ -730,4 +730,65 @@ describe('the projects store', () => {
     await link(file, join(w.root, 'alias.ts4script'))
     expect((await store(w).readArtifacts(id, 1, got.stored.project.files)).ok).toBe(false)
   })
+
+  it('surfaces dropped or skipped SimData tunables in the project summary and saved store record', async () => {
+    const w = await makeWorld()
+    const traitXml = [
+      '<I c="Trait" i="trait" m="traits.traits" n="sims_helper_cozy_trait">',
+      '  <L n="ages"><E>YOUNGADULT</E></L>',
+      '  <T n="trait_type">PERSONALITY</T>',
+      '</I>'
+    ].join('\n')
+    const text = modReply({
+      title: 'Cozy Trait',
+      summary: 'Adds a cozy personality trait.',
+      kind: 'tuning',
+      slug: 'cozy_trait',
+      pythonFiles: [],
+      tuningFiles: [{ path: 'sims_helper_cozy_trait.xml', xml: traitXml, resourceType: 'trait' }],
+      stblStrings: []
+    })
+    const result = await buildWith(w, { status: 'text', text, usage: usage(500, 300) })
+    expect(result).toMatchObject({ status: 'ready' })
+    if (result.status !== 'ready') return
+    expect(result.project.summary).toContain('Adds a cozy personality trait.')
+    expect(result.project.summary).toMatch(/could not be included/i)
+    const got = await store(w).get(result.project.id)
+    expect(got.ok).toBe(true)
+    if (!got.ok || got.stored === null) throw new Error('no project')
+    expect(got.stored.simDataWarnings).toBeDefined()
+    expect(got.stored.simDataWarnings!.some((w) => w.includes('ages'))).toBe(true)
+  })
+
+  it('serializes writeArtifacts on the store task line alongside update', async () => {
+    const { w, id } = await builtWorld()
+    const events: string[] = []
+    let releaseUpdate!: () => void
+    let markUpdateStarted!: () => void
+    const updateStarted = new Promise<void>((resolve) => (markUpdateStarted = resolve))
+    const gate = w.ctx.gate
+    const wrappedGate: typeof gate = {
+      run: async (plan) => {
+        const isProjectsWrite = plan.ops.some((op) => op.op === 'write' && op.path.endsWith('maker-projects.json'))
+        if (isProjectsWrite && events.length === 0) {
+          events.push('update-start')
+          markUpdateStarted()
+          await new Promise<void>((r) => (releaseUpdate = r))
+          events.push('update-end')
+        } else if (plan.ops.some((op) => op.op === 'write' && op.path.includes('maker-artifacts'))) {
+          events.push('artifact-write')
+        }
+        return await gate.run(plan)
+      }
+    }
+    const s = createMakerStore({ gate: wrappedGate, paths: w.ctx.paths })
+    const p1 = s.update(id, (cur) => cur)
+    await updateStarted
+    const p2 = s.writeArtifacts(id, 2, [{ name: 'sims_helper_fast_homework.ts4script', bytes: new Uint8Array([1, 2, 3]) }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(events).toEqual(['update-start'])
+    releaseUpdate()
+    await Promise.all([p1, p2])
+    expect(events).toEqual(['update-start', 'update-end', 'artifact-write'])
+  })
 })
