@@ -10,8 +10,9 @@ cd packages/local
 npm pack
 ```
 
-Copy the archive here, along with the root license and the unchanged
-`examples/paste-perfect/electron/credential-encryption.ts`. The sign-in button in
+Copy the archive and root license here, and place the unchanged
+`examples/paste-perfect/electron/credential-encryption.ts` at
+`src/main/assist/credential-encryption.ts`. The sign-in button in
 `src/renderer/assist` comes from upstream `assets/readme`. OpenAI branding remains
 subject to its brand guidelines. The SDK and adapter are for noncommercial use.
 Electron packages the SDK as a production dependency with its license and notices.
