@@ -1,3 +1,4 @@
+import { SaveTimeline } from '../recovery/Slots.tsx'
 import {
   AlertTriangle,
   ArchiveRestore,
@@ -423,6 +424,10 @@ export function SaveCopiesScreen() {
         </Card>
       ) : (
         <div className="flex flex-col gap-3">
+          {!loadFailed && !loading && <SaveTimeline copies={copies} busy={busy} pick={copy => {
+            setNotice(null)
+            setPicking(copy)
+          }} />}
           {copies.map((copy) => (
             <CopyCard
               key={copy.id}

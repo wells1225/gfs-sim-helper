@@ -78,7 +78,8 @@ const SYMPTOM_OPTIONS: readonly SymptomOption[] = [
 
 export function WhatHappened() {
   const { go } = useNav()
-  const { setSymptom, setScan } = useSession()
+  const { scan, setSymptom, setScan } = useSession()
+  const priority = scan?.findings.find(f => f.severity === 'stop') ?? scan?.findings.find(f => f.severity === 'warn')
 
   function handleChoose(symptom: Symptom) {
     setSymptom(symptom)
@@ -88,6 +89,20 @@ export function WhatHappened() {
 
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-4">
+      <section className="grid gap-2 rounded-xl border bg-card p-4" aria-label="Your next step">
+        <p className="font-semibold">{scan ? 'Your last check-up' : 'Welcome, Lila'}</p>
+        <p className="text-sm text-muted-foreground">
+          {scan ? priority?.title ?? 'No urgent findings in this check-up. Some issues can go undetected.'
+            : 'Start with a check-up. After a good session, remember your working setup so you can compare it later.'}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => scan ? go({screen: 'check-up'}) : handleChoose('not-sure')}>
+            {scan ? 'Review results' : 'Check my game'}
+          </Button>
+          <Button variant="outline" onClick={() => go({screen:'save-copies'})}>Protect my saves</Button>
+          <Button variant="outline" onClick={() => go({screen:'mods'})}>Manage my mods</Button>
+        </div>
+      </section>
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">What happened?</h1>
         <p className="text-muted-foreground">

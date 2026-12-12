@@ -1,3 +1,4 @@
+import { Attempts } from '../recovery/Attempts.tsx'
 import { ArrowLeft, CheckCircle2, FileArchive, FolderOpen, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import type { ReportResult } from '../../shared/model.ts'
@@ -111,6 +112,9 @@ export function SendToTyler() {
             </div>
           </div>
 
+          {scan && (!reportFolderPath || sameFolder(scan.folder.path, reportFolderPath)) && (
+            <Attempts key={scan.id} scan={scan} />
+          )}
           {!canBuild && (
             <Alert variant="info">
               <AlertTitle>Run a check-up first</AlertTitle>
