@@ -33,6 +33,7 @@ import { PlaySetsHomeCard } from '../playsets/index.tsx'
 import { EaErrorLookup } from '../savesafety/index.tsx'
 import { ScriptSafetySlot } from '../scriptsafety/index.tsx'
 import { useSession } from '../session.tsx'
+import { PerformanceCard } from '../recovery/PerformanceCard.tsx'
 import { WorkingCard } from '../recovery/WorkingCard.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
 import { CoverageNotice } from './CoverageNotice.tsx'
@@ -445,6 +446,7 @@ export function CheckUp() {
 
       <ChangesCard changes={scan.changes} />
       <WorkingCard key={scan.id} scan={scan} />
+      <PerformanceCard scan={scan} />
 
       {groupedFindings.map((group) => {
         const GroupIcon = group.icon

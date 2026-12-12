@@ -258,6 +258,7 @@ export interface Scan {
   inventory: Inventory
   logs: LogReport[]
   findings: Finding[]
+  modsFreeBytes?: number
   changes?: ScanChanges | null
   exceptionVerdict?: ExceptionVerdict | null
   culprit?: CulpritReport
