@@ -43,7 +43,10 @@ import {
   trayFallbackTitle,
   trayKindLabel
 } from './copy.ts'
+import { CollectionEditor, CollectionShelf, useCollections, type Collections } from './Collections.tsx'
+import { FileImpact, impactMessage } from './FileImpact.tsx'
 import { PerfBadge, PerfControls, PerfDetail, type CcWeightFilter } from './perf/index.tsx'
+import { rememberPicture, SimilarPictures } from './SimilarPictures.tsx'
 import { useVisibleThumbnails, type ThumbRequest } from './thumb-queue.ts'
 
 const PAGE_SIZE = 24
@@ -95,6 +98,7 @@ export function CcInspectorScreen() {
   const [needsScan, setNeedsScan] = useState(false)
   const [summary, setSummary] = useState<CcSnapshotSummary | null>(null)
 
+  const saved = useCollections()
   const [tab, setTab] = useState<ActiveTab>('items')
   const [page, setPage] = useState(0)
   const [searchText, setSearchText] = useState('')
@@ -567,6 +571,15 @@ export function CcInspectorScreen() {
           {tab === 'items' && (
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
+                <CollectionShelf saved={saved} onFind={(file) => {
+                  setSearchText(file.slice(0, CC_CAPS.maxFilterTextChars))
+                  setKindFilter(undefined)
+                  setHealthFilter(undefined)
+                  setWeightFilter(undefined)
+                  setNotInTrayOnly(false)
+                  setPage(0)
+                  setSelectedItem(null)
+                }} />
                 <div className="relative">
                   <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
                   <Input
@@ -710,7 +723,7 @@ export function CcInspectorScreen() {
                       >
                         <div className="flex aspect-square w-full items-center justify-center bg-muted/40">
                           {thumbUrl ? (
-                            <img src={thumbUrl} alt={label} className="size-full object-cover" />
+                            <img src={thumbUrl} alt={label} onLoad={(e) => rememberPicture(item, e.currentTarget)} className="size-full object-cover" />
                           ) : item.kind === 'cas' ? (
                             <Shirt className="size-8 text-muted-foreground/60" />
                           ) : (
@@ -720,6 +733,11 @@ export function CcInspectorScreen() {
                         <div className="flex flex-col gap-1 p-2.5">
                           <span className="line-clamp-2 text-xs font-medium leading-snug">{label}</span>
                           <div className="flex flex-wrap gap-1">
+                            {pkg && saved.listsFor(item, pkg).map((name) => (
+                              <Badge key={name} variant="secondary" className="max-w-full truncate text-[10px]">
+                                {name === 'Favorites' ? '♥ Favorites' : name}
+                              </Badge>
+                            ))}
                             {item.health.map((h) => (
                               <Badge key={h} variant={h === 'shared-key' ? 'secondary' : 'destructive'} className="text-[10px]">
                                 {healthLabel(h)}
@@ -760,8 +778,12 @@ export function CcInspectorScreen() {
                 </div>
               )}
 
-              {selectedItem && packagesById[selectedItem.packageId] && (
+              {selectedItem && items.includes(selectedItem) && packagesById[selectedItem.packageId] && (
                 <ItemDetailCard
+                  key={summary.snapshotId + ':' + selectedItem.id}
+                  saved={saved}
+                  related={<SimilarPictures item={selectedItem} page={items} packages={packagesById} onPick={setSelectedItem} />}
+                  summary={summary}
                   item={selectedItem}
                   pkg={packagesById[selectedItem.packageId]!}
                   thumbUrl={thumbs[`item:${selectedItem.id}`] ?? null}
@@ -940,6 +962,7 @@ export function CcInspectorScreen() {
                         confirmPkg.itemCount - 1 === 1 ? '' : 's'
                       }. `
                     : 'This is the only item in this file. '}
+                  {impactMessage(confirmPkg)}{' '}
                   A safety copy is made first, and you can put it back anytime from History.
                 </>
               )}
@@ -960,12 +983,18 @@ export function CcInspectorScreen() {
 }
 
 function ItemDetailCard({
+  related,
+  saved,
+  summary,
   item,
   pkg,
   thumbUrl,
   onClose,
   onSetAside
 }: {
+  related: React.ReactNode
+  saved: Collections
+  summary: CcSnapshotSummary
   item: CcItem
   pkg: CcPackage
   thumbUrl: string | null
@@ -1023,7 +1052,10 @@ function ItemDetailCard({
           </p>
         </div>
 
+        <CollectionEditor item={item} pkg={pkg} saved={saved} />
+        {related}
         <PerfDetail item={item} pkg={pkg} />
+        <FileImpact pkg={pkg} summary={summary} />
 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => onSetAside(pkg)}>
