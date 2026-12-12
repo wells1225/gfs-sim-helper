@@ -1,6 +1,6 @@
 import { ArrowLeft, Lightbulb, LoaderCircle, RefreshCw, Send } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AssistPreview } from '../../shared/model.ts'
+import type { AssistPreview, AssistProvider } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -20,15 +20,19 @@ export function AskScreen() {
   const api = useApi()
   const { go } = useNav()
   const [state, setState] = useState<Step>({ step: 'loading' })
+  const [provider, setProvider] = useState<AssistProvider>('claude')
+  const [question, setQuestion] = useState('')
+  const [reviewedQuestion, setReviewedQuestion] = useState('')
   const live = useRef(true)
   const reqId = useRef(0)
 
-  const loadPreview = useCallback(() => {
+  const loadPreview = useCallback((destination: AssistProvider = 'claude', draft = '') => {
     const id = ++reqId.current
     setState({ step: 'loading' })
-    api.invoke('assist:preview').then(
+    api.invoke('assist:preview', { provider: destination, question: draft }).then(
       (preview) => {
         if (!live.current || reqId.current !== id) return
+        setReviewedQuestion(draft)
         setState(preview === null ? { step: 'no-scan' } : { step: 'preview', preview, sending: false })
       },
       () => {
@@ -46,7 +50,10 @@ export function AskScreen() {
     }
   }, [loadPreview])
 
+  const needsReview = state.step === 'preview' &&
+    (question !== reviewedQuestion || provider !== (state.preview.provider ?? 'claude'))
   const send = (preview: AssistPreview) => {
+    if (needsReview) return
     const id = ++reqId.current
     setState({ step: 'preview', preview, sending: true })
     api.invoke('assist:send', { previewId: preview.id }).then(
@@ -88,22 +95,42 @@ export function AskScreen() {
           <CardHeader>
             <CardTitle>Here is exactly what will be sent</CardTitle>
             <CardDescription>
-              Only the text below is sent: your game version, your newest error logs and your mod names. Your saves
-              and Tray files stay on this PC. It goes to Claude, an AI helper, only when you click Send.
+              Your game version, recent error details, mod names and optional question go to{' '}
+              {provider === 'muse' ? 'Meta (Muse Ember 1.1)' : 'Claude (Anthropic)'} only when you click Send.
+              Your saves and Tray files stay on this PC.
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <pre
+          <CardContent className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1">
+              AI helper
+              <select className="rounded border bg-background p-2" value={provider} disabled={state.sending}
+                onChange={(event) => setProvider(event.target.value === 'muse' ? 'muse' : 'claude')}>
+                <option value="claude">Claude</option>
+                <option value="muse" disabled={!state.preview.museAvailable}>
+                  Muse Ember 1.1{state.preview.museAvailable ? '' : ' (not set up)'}
+                </option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Your question (optional)
+              <textarea className="rounded border bg-background p-2" value={question} maxLength={500}
+                disabled={state.sending} onChange={(event) => setQuestion(event.target.value)}
+                placeholder="Why does my household keep sending me back to the map?" />
+            </label>
+            <p className="text-sm text-muted-foreground">Leave out personal details and review the summary before sending.</p>
+            {needsReview ? (
+              <Button variant="outline" onClick={() => loadPreview(provider, question)}>Review updated summary</Button>
+            ) : <pre
               data-testid="assist-preview"
               aria-label="What will be sent"
               tabIndex={0}
               className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/60 p-3 font-mono text-sm text-foreground/90"
             >
               {state.preview.text}
-            </pre>
+            </pre>}
           </CardContent>
           <CardFooter className="gap-2">
-            <Button onClick={() => send(state.preview)} disabled={state.sending}>
+            <Button onClick={() => send(state.preview)} disabled={state.sending || needsReview}>
               {state.sending ? (
                 <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
               ) : (
@@ -155,7 +182,7 @@ export function AskScreen() {
             </Alert>
             <div className="flex gap-2">
               {copy.canRetry && (
-                <Button onClick={loadPreview}>
+                <Button onClick={() => loadPreview(provider, question)}>
                   <RefreshCw className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Try again
                 </Button>

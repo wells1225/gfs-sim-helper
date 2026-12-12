@@ -18,6 +18,7 @@ import type { CcItemSort, TownieAnswer, TownieOutcome, TowniePreview, TownieStat
 import type {
   AssistAnswer,
   AssistPreview,
+  AssistProvider,
   AssistStatus,
   AutoFixIssue,
   AutoFixPlanPreview,
@@ -118,7 +119,7 @@ export interface IpcInvoke {
   'fifty:finish': { req: { keep: 'keep-set-aside' | 'put-back' }; res: FiftyResult }
   // PR 12 owns this block
   'assist:status': { req: void; res: AssistStatus }
-  'assist:preview': { req: void; res: AssistPreview | null }
+  'assist:preview': { req: void | { provider: AssistProvider; question: string }; res: AssistPreview | null }
   'assist:send': { req: { previewId: string }; res: AssistAnswer }
   'assist:set-key': { req: { key: string }; res: KeySetResult } // the only message that carries the key
   'assist:clear-key': { req: void; res: KeyStatus }
