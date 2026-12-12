@@ -111,11 +111,86 @@ describe('parseVramAnswer', () => {
     }
   })
 
+  it('accepts system-wide usage telemetry from a busy RTX 5070 Ti and returns its real free VRAM', () => {
+    const mib = 1024 ** 2
+    const rtx = {
+      name: 'NVIDIA GeForce RTX 5070 Ti',
+      vendorId: 0x10de,
+      luid: '0x00000000_0x00013245',
+      dedicatedBytes: 16303 * mib,
+      budgetBytes: 14848 * mib,
+      usageBytes: 15635 * mib, // 14,028 MiB Python + desktop/driver overhead
+      processUsageBytes: 0,
+      freeBytes: 668 * mib
+    }
+    const amd = {
+      name: 'AMD Radeon(TM) Graphics',
+      vendorId: 0x1002,
+      luid: '0x00000000_0x00013890',
+      dedicatedBytes: 512 * mib,
+      budgetBytes: 16000 * mib,
+      usageBytes: 120 * mib,
+      processUsageBytes: 0,
+      freeBytes: 392 * mib
+    }
+    const report = parseVramAnswer(JSON.stringify({ status: 'ok', adapters: [amd, rtx] }))
+    expect(report.status).toBe('ok')
+    expect(mostFreeVram(report)).toBe(668 * mib)
+  })
+
+  it('accepts zero freeBytes when system-wide usage meets or exceeds dedicated VRAM', () => {
+    const stdout = JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 1000, budgetBytes: 900, usageBytes: 1200, processUsageBytes: 0, freeBytes: 0 }]
+    })
+    const report = parseVramAnswer(stdout)
+    expect(report.status).toBe('ok')
+    expect(mostFreeVram(report)).toBe(0)
+  })
+
   it.each([
     '{"status":"unknown","reason":"no hardware GPU"}',
     '{"status":"ok","adapters":[]}',
     '{"status":"ok","adapters":[{"name":"x","vendorId":1,"dedicatedBytes":1}]}',
     '{"status":"ok","adapters":[{"name":"x","vendorId":1,"dedicatedBytes":1,"freeBytes":-5}]}',
+    // Regression: calling-process-only freeBytes (14.5 GiB) conflicts with system-wide dedicated usage (15.27 GiB on 15.92 GiB GPU).
+    JSON.stringify({
+      status: 'ok',
+      adapters: [
+        {
+          name: 'NVIDIA GeForce RTX 5070 Ti',
+          vendorId: 0x10de,
+          dedicatedBytes: 17_094_934_528,
+          budgetBytes: 15_569_256_448,
+          usageBytes: 16_394_485_760,
+          processUsageBytes: 0,
+          freeBytes: 15_569_256_448
+        }
+      ]
+    }),
+    // freeBytes exceeds per-process budget headroom.
+    JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 16000, budgetBytes: 10000, usageBytes: 1000, processUsageBytes: 2000, freeBytes: 9000 }]
+    }),
+    // Overcommitted dedicated VRAM cannot still claim positive freeBytes.
+    JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 1000, budgetBytes: 900, usageBytes: 1200, processUsageBytes: 0, freeBytes: 1 }]
+    }),
+    // Invalid optional memory counters fail closed as unknown.
+    JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 1000, usageBytes: -1, freeBytes: 500 }]
+    }),
+    JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 1000, budgetBytes: null, freeBytes: 500 }]
+    }),
+    JSON.stringify({
+      status: 'ok',
+      adapters: [{ name: 'RTX', vendorId: 0x10de, dedicatedBytes: 1000, processUsageBytes: '0', freeBytes: 500 }]
+    }),
     'garbage'
   ])('reads %j as unknown, which never counts as enough', (stdout) => {
     const report = parseVramAnswer(stdout)

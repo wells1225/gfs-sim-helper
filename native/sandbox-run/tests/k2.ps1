@@ -48,8 +48,26 @@ $version = Launch @('--version')
 if ($version.status -eq 'ok') { Pass "version $($version.version)" } else { Fail 'version did not answer ok' }
 $vram = Launch @('probe-vram')
 $summary.vram = $vram
-if ($vram.status -eq 'ok' -or ($vram.status -eq 'unknown' -and $vram.reason)) { Pass "probe-vram answered $($vram.status)" }
-else { Fail "probe-vram answered $($vram | ConvertTo-Json -Compress)" }
+if ($vram.status -eq 'ok') {
+  $vramOk = ($null -ne $vram.adapters -and @($vram.adapters).Count -gt 0)
+  foreach ($a in @($vram.adapters)) {
+    if ($null -eq $a.luid -or $null -eq $a.dedicatedBytes -or $null -eq $a.budgetBytes -or $null -eq $a.usageBytes -or $null -eq $a.processUsageBytes -or $null -eq $a.freeBytes) {
+      $vramOk = $false
+      continue
+    }
+    $sysFree = [math]::Max([int64]0, [int64]$a.dedicatedBytes - [int64]$a.usageBytes)
+    $budgetFree = [math]::Max([int64]0, [int64]$a.budgetBytes - [int64]$a.processUsageBytes)
+    if ([int64]$a.freeBytes -lt 0 -or [int64]$a.freeBytes -gt $sysFree -or [int64]$a.freeBytes -gt $budgetFree) {
+      $vramOk = $false
+    }
+  }
+  if ($vramOk) { Pass "probe-vram answered ok with consistent system-wide adapter readings" }
+  else { Fail "probe-vram returned inconsistent adapter readings: $($vram | ConvertTo-Json -Compress)" }
+} elseif ($vram.status -eq 'unknown' -and $vram.reason) {
+  Pass "probe-vram answered unknown ($($vram.reason))"
+} else {
+  Fail "probe-vram answered $($vram | ConvertTo-Json -Compress)"
+}
 
 # 2. The launcher refuses an exe outside the tool folder.
 $refused = Launch @('run', '--job', 'k2-refuse', '--tool-dir', $blenderTool, '--exe', (Join-Path $env:WINDIR 'System32\cmd.exe'),
