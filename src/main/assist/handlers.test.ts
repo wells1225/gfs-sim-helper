@@ -277,3 +277,88 @@ describe('provider-bound questions', () => {
     }
   })
 })
+
+describe('ChatGPT plan', () => {
+  function setup() {
+    const { store, sent } = fakeKeyStore('not-set')
+    const client = {
+      getSession: vi.fn(async () => ({ status: 'connected' as const, sharing: true, identity: { email: 'private' } })),
+      listModels: vi.fn(async () => [{ slug: 'plan-model', displayName: 'Plan model' }]),
+      streamResponse: vi.fn(async () => ({ text: 'A completed answer' })),
+      signIn: vi.fn(), disconnect: vi.fn(), cancelSignIn: vi.fn()
+    }
+    const usage = vi.fn()
+    const handlers = assistHandlers(makeCtx(store, sampleScan({ findings: [] })), undefined, { client, usage })
+    return { handlers, client, sent, usage }
+  }
+
+  it('offers plan help without a key, only sends the redacted preview once and never exposes account data', async () => {
+    const { handlers, client, sent } = setup()
+    expect(await handlers['assist:status']()).toMatchObject({ offer: 'offer', plan: 'ready' })
+    expect(client.listModels).not.toHaveBeenCalled()
+    const preview = await handlers['assist:preview']({ provider: 'chatgpt', question: 'C:\\Users\\Lila\\Mods' })
+    expect(preview?.model).toBe('plan-model')
+    expect(JSON.stringify(preview)).not.toMatch(/Lila|private/)
+    expect(client.streamResponse).not.toHaveBeenCalled()
+    const req = { previewId: preview!.id }
+    expect(await handlers['assist:send'](req)).toEqual({ status: 'answered', text: 'A completed answer' })
+    expect(client.streamResponse).toHaveBeenCalledWith(expect.objectContaining({ model: preview!.model, input: preview!.text }))
+    expect(await handlers['assist:send'](req)).toMatchObject({ why: 'preview-expired' })
+    expect(sent).toEqual([])
+  })
+
+  it('keeps limits and disconnects on the selected provider', async () => {
+    const { handlers, client, sent, usage } = setup()
+    const review = () => handlers['assist:preview']({ provider: 'chatgpt', question: '' })
+    client.streamResponse.mockRejectedValueOnce({ code: 'subscription_sharing_usage_limit_exceeded', message: 'private' })
+    expect(await handlers['assist:send']({ previewId: (await review())!.id })).toEqual({ status: 'no-answer', why: 'limit-reached' })
+    await handlers['assist:plan']('usage')
+    expect(usage).toHaveBeenCalledOnce()
+    const preview = await review()
+    await handlers['assist:plan']('disconnect')
+    expect(client.disconnect).toHaveBeenCalledOnce()
+    expect(await handlers['assist:send']({ previewId: preview!.id })).toMatchObject({ why: 'preview-expired' })
+    expect(sent).toEqual([])
+  })
+  it('keeps account errors private and only requests reconsent on explicit enable', async () => {
+    const { handlers, client } = setup()
+    await handlers['assist:plan']('connect')
+    expect(client.signIn).toHaveBeenCalledWith()
+    await handlers['assist:plan']('enable')
+    expect(client.signIn).toHaveBeenLastCalledWith({ reconsent: true })
+    await handlers['assist:plan']('cancel')
+    expect(client.cancelSignIn).toHaveBeenCalledOnce()
+    client.disconnect.mockRejectedValueOnce({ code: 'revocation_failed', message: 'private' })
+    expect(await handlers['assist:plan']('disconnect')).toBe('local-only')
+    client.signIn.mockRejectedValueOnce(new Error('private'))
+    expect(await handlers['assist:plan']('connect')).toBe('failed')
+  })
+
+  it('never falls through to a paid API when permission or model discovery fails', async () => {
+    const { handlers, client, sent } = setup()
+    client.getSession.mockResolvedValueOnce({ status: 'connected', sharing: false, identity: { email: 'private' } })
+    const review = () => handlers['assist:preview']({ provider: 'chatgpt', question: '' })
+    expect((await review())?.planProblem).toBe('plan-access')
+    expect(client.listModels).not.toHaveBeenCalled()
+    client.listModels.mockRejectedValueOnce(new Error('private'))
+    const preview = await review()
+    expect(preview?.planProblem).toBe('error')
+    expect(await handlers['assist:send']({ previewId: preview!.id })).toEqual({ status: 'no-answer', why: 'error' })
+    expect(client.streamResponse).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  it('cannot revive a preview after a slow model lookup races a disconnect', async () => {
+    const { handlers, client } = setup()
+    let finish!: () => void
+    client.listModels.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([{ slug: 'old', displayName: 'old' }])
+    }))
+    const pending = handlers['assist:preview']({ provider: 'chatgpt', question: '' })
+    await vi.waitFor(() => expect(client.listModels).toHaveBeenCalledOnce())
+    await handlers['assist:plan']('disconnect')
+    finish()
+    expect(await pending).toBeNull()
+    expect(await handlers['assist:send']({ previewId: 'id-1' })).toMatchObject({ why: 'preview-expired' })
+  })
+})

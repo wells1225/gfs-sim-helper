@@ -6,7 +6,8 @@ import { APP_TITLE } from '../shared/app.ts'
 import { createAppHost, desktopDir } from './app-host.ts'
 import { appIconPath } from './app-icon.ts'
 import { appPaths } from './app-paths.ts'
-import { registerIpc } from './ipc.ts'
+import { createElectronCredentialEncryption } from '../../vendor/siwc/credential-encryption.ts'
+import { collectHandlers, registerIpc } from './ipc.ts'
 import { createContext, createRecoveryQuitGuard, updaterKeepOutOf, type RecoveryQuitGuard } from './services.ts'
 import { createUpdater } from './update/updater.ts'
 
@@ -179,7 +180,19 @@ if (!gotSingleInstanceLock) {
       }
     })
 
-    registerIpc(ipcMain, ctx, isAppWindowEvent)
+    // The local DevKit owns the browser, callback, registration and session lifecycle.
+    const plan = import('@siwc/local').then(({ createChatGPT, CHATGPT_USAGE_URL }) => ({
+      client: createChatGPT({
+        appName: 'Sims Helper',
+        appId: 'sims-helper',
+        redirectPort: 0,
+        sendHostId: true,
+        storageDir: join(app.getPath('userData'), 'chatgpt'),
+        credentialEncryption: createElectronCredentialEncryption(safeStorage, () => app.isReady())
+      }),
+      usage: () => shell.openExternal(CHATGPT_USAGE_URL)
+    })).catch(() => undefined)
+    registerIpc(ipcMain, ctx, isAppWindowEvent, collectHandlers(ctx, plan))
 
     // Start recovery once before the window opens without blocking first paint; IPC handlers and Shell wait on journal:recovery.
     const recoveryDone = ctx.startupRecovery()

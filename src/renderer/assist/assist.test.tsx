@@ -6,6 +6,7 @@ import { sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { NavProvider, useNav } from '../nav.tsx'
 import { fakeApi, type FakeApi, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { ProvidersScreen } from './ProvidersScreen.tsx'
 import { AskEntry } from './AskEntry.tsx'
 import { AskScreen } from './AskScreen.tsx'
 import { KeySetupScreen } from './KeySetupScreen.tsx'
@@ -359,4 +360,54 @@ it('requires a fresh preview before sending a question to a different provider',
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByTestId('assist-answer')).toHaveTextContent('My best guess.')
   expect(api.calls.at(-1)?.req).toEqual({ previewId: 'muse' })
+})
+
+describe('AI helpers', () => {
+  it('separates sign-in, plan permission and disconnect without showing key setup', async () => {
+    const api = fakeApi({
+      'assist:status': { key: 'set', offer: 'hide', plan: 'disconnected' },
+      'assist:plan': action => action === 'connect' ? 'permission' : action === 'enable' ? 'ready' : 'disconnected'
+    })
+    renderWith(api, <ProvidersScreen />)
+    const connect = await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
+    expect(screen.getByText('Anthropic API')).toBeInTheDocument()
+    expect(screen.getByText('Meta API')).toBeInTheDocument()
+    expect(screen.getByText(/Local rendering/)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(channels(api)).toEqual(['assist:status'])
+    fireEvent.click(connect)
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow plan usage' }))
+    expect(await screen.findByRole('button', { name: 'Ask ChatGPT' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(await screen.findByText('Signed out')).toBeInTheDocument()
+    expect(api.calls.slice(1).map(call => call.req)).toEqual(['connect', 'enable', 'disconnect'])
+  })
+
+  it('offers cancellation while browser sign-in is pending', async () => {
+    const api = fakeApi({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
+      'assist:plan': action => action === 'connect' ? new Promise<never>(() => {}) : 'disconnected'
+    })
+    renderWith(api, <ProvidersScreen />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel sign-in' }))
+    expect(await screen.findByText('Signed out')).toBeInTheDocument()
+    expect(api.calls.at(-1)?.req).toBe('cancel')
+  })
+
+  it('labels the reviewed plan and opens usage on limits without resending', async () => {
+    const api = fakeApi({
+      'assist:preview': { id: 'plan', provider: 'chatgpt', plan: 'ready', model: 'chosen-model', text: PREVIEW_TEXT },
+      'assist:send': { status: 'no-answer', why: 'limit-reached' },
+      'assist:plan': 'ready'
+    })
+    renderWith(api, <AskScreen initialProvider="chatgpt" />)
+    expect(await screen.findByText(/Using ChatGPT plan · chosen-model/)).toBeInTheDocument()
+    expect(screen.getByText(/ChatGPT \(OpenAI\)/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText(NO_ANSWER_WORDS['limit-reached'].title)
+    fireEvent.click(screen.getByRole('button', { name: 'Manage usage' }))
+    await waitFor(() => expect(api.calls.at(-1)?.req).toBe('usage'))
+    expect(channels(api)).toEqual(['assist:preview', 'assist:send', 'assist:plan'])
+  })
 })
