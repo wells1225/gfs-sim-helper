@@ -34,7 +34,7 @@ export function healthExplanation(kind: CcHealthKind): string {
     case 'broken-package':
       return 'This file is damaged and may keep the game from loading it cleanly.'
     case 'missing-mesh':
-      return 'This looks like a recolor whose main shape file is not in your Mods folder.'
+      return 'This looks like a recolor whose main shape file is not in your Mods folder. Check the creator’s download page for the original mesh. If you set it aside earlier, look in History to put it back, then refresh this list.'
     case 'shared-key':
       return 'Two files change the same item. That is often on purpose.'
   }

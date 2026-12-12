@@ -301,6 +301,7 @@ describe('CcInspectorScreen integration with perf on', () => {
     // Click item tile to inspect PerfDetail
     await user.click(screen.getByText('Layered Waves Hair'))
     expect(await screen.findByText(/This file is heavy\./)).toBeInTheDocument()
+    expect(screen.getByText(/test one change in a copy of your save/)).toBeInTheDocument()
     expect(screen.getByText("This item's shape: about 28,000 points")).toBeInTheDocument()
     expect(screen.getByText('Largest picture: 4096 × 4096')).toBeInTheDocument()
   })
