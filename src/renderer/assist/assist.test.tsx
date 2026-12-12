@@ -337,3 +337,26 @@ describe('NO_ANSWER_WORDS', () => {
     )
   })
 })
+
+it('requires a fresh preview before sending a question to a different provider', async () => {
+  const api = fakeApi({
+    'assist:preview': (req) => ({
+      id: req?.provider ?? 'claude',
+      provider: req?.provider ?? 'claude',
+      museAvailable: true,
+      text: req?.question || PREVIEW_TEXT
+    }),
+    'assist:send': { status: 'answered', text: 'My best guess.' }
+  })
+  renderWith(api, <AskScreen />)
+  fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'muse' } })
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Why did it freeze?' } })
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(screen.queryByTestId('assist-preview')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Review updated summary' }))
+  expect(await screen.findByTestId('assist-preview')).toHaveTextContent('Why did it freeze?')
+  expect(channels(api)).toEqual(['assist:preview', 'assist:preview'])
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByTestId('assist-answer')).toHaveTextContent('My best guess.')
+  expect(api.calls.at(-1)?.req).toEqual({ previewId: 'muse' })
+})

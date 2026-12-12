@@ -502,7 +502,11 @@ export interface AssistStatus {
   offer: 'offer' | 'hide'
 }
 
+export type AssistProvider = 'claude' | 'muse'
+
 export interface AssistPreview {
+  provider?: AssistProvider
+  museAvailable?: boolean
   id: string
   text: string
 } // text: exactly what will be sent
