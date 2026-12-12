@@ -988,6 +988,7 @@ export type Studio3dComponentId =
   | 'blender-skills'
   | 'autoremesher'
   | 'python'
+  | 'sd-turbo'
   | 'trellis-cpp'
   | 'trellis2-q8'
   | 'trellis2-q4'
@@ -1064,7 +1065,7 @@ export type Studio3dAddonRefusal =
   | 'check-failed' // size, SHA-256, entry or tree hash did not match the manifest
   | 'gate'
 
-export type Studio3dAddonInstallBy = 'install-all' | 'continue' | 'update'
+export type Studio3dAddonInstallBy = 'sd-turbo' | 'install-all' | 'continue' | 'update'
 
 export type Studio3dAddonResult =
   | { status: 'done'; addon: Studio3dAddonStatus }

@@ -127,6 +127,20 @@ async function makeModular(w: World, archetype: ModularArchetype, extra: Partial
 }
 
 describe('Modular builder, end to end', () => {
+  it.each(['running', 'unknown'] as const)('blocks creation and local pictures while the game is %s, then lets her retry', async state => {
+    const w = await makeWorld()
+    const preview = await w.handlers['studio3d:create-preview'](modularRequest('lamp'))
+    w.ctx.gameState = async () => state
+    const make = () => w.handlers['studio3d:create']({ previewId: preview.id })
+    const picture = () => w.handlers['studio3d:local-picture']({ jobId: 'pic-test', prompt: 'A blue lamp' })
+    expect(await make()).toMatchObject({ status: 'failed', why: 'game-running' })
+    expect(await picture()).toMatchObject({ status: 'failed', message: expect.stringContaining('Save and close') })
+    expect(await w.handlers['studio3d:projects']()).toEqual([])
+    w.ctx.gameState = async () => 'not-running'
+    expect(await picture()).toEqual({ status: 'needs-setup' })
+    expect((await make()).status).toBe('ready')
+  })
+
   it('makes a lamp in app data only, lists it, and the viewer gets its mesh', async () => {
     const w = await makeWorld()
     const project = await makeModular(w, 'lamp')

@@ -1,3 +1,6 @@
+import { gameEligibility, SAVE_AND_CLOSE } from './run/guard.ts'
+import { addonPaths } from './addon/state.ts'
+import { createPictureRunner, pictureTool } from './local/prompt-picture.ts'
 import { basename, extname } from 'node:path'
 import type { Handlers } from '../../shared/ipc.ts'
 import {
@@ -54,6 +57,7 @@ export type Studio3dCreatorChannel =
   | 'studio3d:pick-image'
   | 'studio3d:create-preview'
   | 'studio3d:create'
+  | 'studio3d:local-picture'
   | 'studio3d:job-cancel'
   | 'studio3d:qa-sheet'
   | 'studio3d:install'
@@ -153,6 +157,11 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
     options.describe?.runPipeline === undefined || options.describe?.sandboxState === undefined ? createDescribeSandbox(ctx) : null
   // Photo to 3D shares this one sandbox, so one job manager runs every job (made on first use in tests).
   const sharedSandbox = (): DescribeSandbox => (sandbox ??= createDescribeSandbox(ctx))
+  const pictures = createPictureRunner(
+    ctx,
+    (cancelled) => pictureTool(addonPaths(ctx.paths.dataDir), cancelled),
+    () => sharedSandbox().jobManager()
+  )
   const made = createMadeCreator(ctx, sharedSandbox, options.made)
   const describeDonorFor = options.describe?.donorFor ?? describeDonorProfile
   const describeSource = describeInstallSource(describeStore, describeDonorFor)
@@ -362,6 +371,9 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
 
     async 'studio3d:create'(req): Promise<Studio3dCreateResult> {
       if (!enabled) return { status: 'not-ready' }
+      if ((await gameEligibility(ctx)).kind === 'game-running') {
+        return { status: 'failed', projectId: null, why: 'game-running', message: SAVE_AND_CLOSE }
+      }
       const previewId = req && typeof req.previewId === 'string' ? req.previewId : ''
       if (previewId.startsWith('s3d-')) return await describe.create(previewId)
       if (made.isMadePreview(previewId)) return await made.create(previewId)
@@ -482,8 +494,15 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
       })
     },
 
+    async 'studio3d:local-picture'(req) {
+      if (!enabled) return { status: 'failed', message: 'Studio is unavailable.' }
+      return pictures.render(req)
+    },
+
     async 'studio3d:job-cancel'(req) {
       if (!enabled) return { status: 'nothing-running' }
+      const picture = pictures.cancel(req?.jobId)
+      if (picture.status === 'cancelled') return picture
       const photo = made.cancel(req?.jobId)
       if (photo.status === 'cancelled') return photo
       return await describe.cancel(req?.jobId) // Picture mode and the builder run no jobs

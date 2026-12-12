@@ -99,6 +99,7 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
     },
     async 'studio3d:addon-install'({ by }) {
       const { result, smokeTest: smoke } = await held(() => installer.installAndCheck(by))
+      if (by === 'sd-turbo') return result
       // Tyler's PC report says how the install ended. It is awaited, but it never changes or fails her answer.
       if (!(result.status === 'refused' && result.why === 'not-ready')) {
         try {

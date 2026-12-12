@@ -180,6 +180,23 @@ const installed = async (w: World): Promise<Record<string, { version: string }>>
   JSON.parse(await readFile(w.paths.installedFile, 'utf8')).components
 
 describe('add-on installer', () => {
+  it('installs the optional picture tools alone, with weights beside the executable', async () => {
+    const w = await world('mid-local')
+    const source = manifest()
+    const zip = source.components[0]!.files[0]!
+    const picture = component('sd-turbo', 'Pictures', [
+      { ...zip, unpackTo: 'sd-turbo' },
+      plainFile(URLS.plain, 'sd_turbo.safetensors', PLAIN, 'sd-turbo')
+    ])
+    const { installer: tools } = installer(w, { manifest: { ...source, components: [...source.components, picture] } })
+    expect(await tools.install('sd-turbo')).toMatchObject({ status: 'done' })
+    expect(Object.keys(await installed(w))).toEqual(['sd-turbo'])
+    expect(await exists(join(w.paths.toolsDir, 'sd-turbo', 'sd_turbo.safetensors'))).toBe(true)
+    expect((await tools.status()).components.some((c) => c.id === 'sd-turbo' && c.state === 'installed')).toBe(true)
+    expect((await tools.remove()).status).toBe('done')
+    expect(await exists(join(w.paths.toolsDir, 'sd-turbo'))).toBe(false)
+  })
+
   it('is not ready before a PC check, and installs nothing', async () => {
     const w = await world(null)
     const { installer: it_ } = installer(w)

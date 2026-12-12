@@ -62,6 +62,26 @@ async function pickPhoto(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('PhotoMode', () => {
+  it('keeps a local render separate until she explicitly chooses Photo to 3D', async () => {
+    const user = userEvent.setup()
+    const { api, onCreated } = renderPhoto({
+      'studio3d:local-picture': { status: 'ready', png: REENCODED },
+      'studio3d:create-preview': preview({ kind: 'ok' }),
+      'studio3d:create': { status: 'ready', project: PROJECT }
+    })
+    await user.type(screen.getByLabelText('Describe one object'), 'blue vase')
+    await user.click(screen.getByRole('button', { name: 'Make picture on this PC' }))
+    await screen.findByRole('img', { name: 'blue vase' })
+    expect(api.calls.map(c => c.channel)).toEqual(['studio3d:local-picture'])
+    await user.click(screen.getByRole('button', { name: 'Use in Photo to 3D' }))
+    expect(screen.getByRole('img', { name: 'Your photo: blue vase' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(PROJECT))
+    expect(api.calls.find(c => c.channel === 'studio3d:create-preview')?.req).toEqual({
+      mode: 'photo', archetype: 'tabletop-decor', title: 'blue vase', imagePng: REENCODED
+    })
+  })
+
   it('sends only the re-encoded photo with her kind and name, then hands the new creation on', async () => {
     const user = userEvent.setup()
     const { api, onCreated } = renderPhoto({
@@ -70,10 +90,10 @@ describe('PhotoMode', () => {
     })
     expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeDisabled()
     await pickPhoto(user)
-    expect(screen.getByRole('textbox')).toHaveValue('blue vase')
+    expect(screen.getByRole('textbox', { name: /Name your creation/ })).toHaveValue('blue vase')
     await user.click(screen.getByRole('radio', { name: 'Lamp' }))
-    await user.clear(screen.getByRole('textbox'))
-    await user.type(screen.getByRole('textbox'), 'Blue Vase')
+    await user.clear(screen.getByRole('textbox', { name: /Name your creation/ }))
+    await user.type(screen.getByRole('textbox', { name: /Name your creation/ }), 'Blue Vase')
     expectPlainWords()
     await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(PROJECT))

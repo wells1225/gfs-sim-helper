@@ -6,6 +6,7 @@
 // project id) and $100 a month as the Mod Maker. Busy: from the first needs-qa answer to the last round this file
 // holds ctx.holdBusy?.(), so an update can never restart the app between rounds (registerIpc lets go of its own
 // hold when studio3d:create answers). Fail closed: when the OS sandbox cannot start, Describe it stays off.
+import { gameEligibility, SAVE_AND_CLOSE } from '../run/guard.ts'
 import type {
   MakerAskTylerReason,
   Studio3dCreateFailure,
@@ -239,7 +240,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     if (off !== null) return off
     const key = await keyAsk()
     if (key !== null) return { kind: 'ask-tyler', why: key, message: ASK_TYLER[key] }
-    if ((await ctx.gameState().catch(() => 'unknown' as const)) === 'running') return { kind: 'game-running' }
+    if ((await gameEligibility(ctx)).kind === 'game-running') return { kind: 'game-running' }
     const { summary, projectSpentCents } = await readBudgetSummary(budgetDeps, projectId)
     if (summary.damaged) return { kind: 'ok' } // create answers budget-damaged and spends nothing
     if (summary.monthlyCapReached || summary.monthlySpentCents + firstCallCents > summary.monthlyCapCents) {
@@ -264,6 +265,10 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
       return { ok: false, result: failed(projectId, 'error', MESSAGES.failed.error) }
     }
     const reservation: BudgetReservation = reserved.reservation
+    if ((await gameEligibility(ctx)).kind === 'game-running') {
+      await settleBudget(budgetDeps, reservation, { billed: false })
+      return { ok: false, result: failed(projectId, 'game-running', SAVE_AND_CLOSE) }
+    }
     let reply: MakerReply
     try {
       reply = await send()
@@ -343,6 +348,9 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     const donor = measuredDonor(archetype)
     let outcome: BlenderPipelineResult
     try {
+      if ((await gameEligibility(ctx)).kind === 'game-running') {
+        return { ok: false, retry: null, result: failed(projectId, 'game-running', SAVE_AND_CLOSE) }
+      }
       outcome = await deps.runPipeline({
         archetype,
         ...(donor !== null ? { archetypeOverrides: { envelope: donor.envelope } } : {}),
@@ -511,7 +519,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
         }
         const key = await keyAsk()
         if (key !== null) return askTyler(h.projectId, key)
-        if ((await ctx.gameState().catch(() => 'unknown' as const)) === 'running') return failed(h.projectId, 'game-running', 'Close The Sims 4 first, then try again.')
+        if ((await gameEligibility(ctx)).kind === 'game-running') return failed(h.projectId, 'game-running', SAVE_AND_CLOSE)
         if (h.existing) {
           const got = await store.get(h.projectId)
           if (!got.ok || got.stored === null || got.stored.archetype !== h.archetype) return failed(h.projectId, 'error', MESSAGES.notSaved)

@@ -10,6 +10,7 @@ import { Progress } from '../../components/ui/progress.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
 import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
 import { pickedProblem, TITLE_CHARS_AT_MOST, UNREADABLE_PICTURE } from '../words.ts'
+import { PromptPicture } from './PromptPicture.tsx'
 import { adjustPng } from './adjust.ts'
 import {
   eligibilityProblem,
@@ -169,6 +170,15 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        <PromptPicture
+          disabled={working !== null}
+          onUse={(picture) => {
+            setPicked(picture)
+            setTone('natural')
+            setTitle(picture.name.slice(0, TITLE_CHARS_AT_MOST))
+            setProblem(null)
+          }}
+        />
         <section aria-label="Step 1: your photo" className="space-y-2">
           <h3 className="font-medium">1. Pick a photo</h3>
           <p className="text-sm text-muted-foreground">{PHOTO_TIP}</p>

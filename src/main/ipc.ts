@@ -167,6 +167,7 @@ export const CHANGING_CHANNELS = {
   'studio3d:pick-image': true,
   'studio3d:create-preview': true,
   'studio3d:create': true,
+  'studio3d:local-picture': true,
   'studio3d:job-cancel': true,
   'studio3d:qa-sheet': true,
   'studio3d:install': true,

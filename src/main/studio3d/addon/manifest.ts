@@ -287,10 +287,49 @@ const TRIPOSR: AddonManifestComponent = {
   deferredUntil: 'K4: its Python runtime and wheels are not pinned yet'
 }
 
+// Optional, separate from Install all. The official checkpoint is loaded as f16 by sd-cli.
+export const SD_TURBO: AddonManifestComponent = {
+  id: 'sd-turbo',
+  name: 'Local pictures',
+  version: 'da52b0f-b261bac6',
+  license: 'MIT AND LicenseRef-StabilityAI-Community',
+  launcher: 'sd-turbo/sd-cli.exe',
+  minNvidiaDriverMajor: null,
+  deferredUntil: null,
+  files: [
+    {
+      name: 'sd-master-da52b0f-bin-win-vulkan-x64.zip',
+      url: 'https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1236-da52b0f/sd-master-da52b0f-bin-win-vulkan-x64.zip',
+      mirrorUrl: null,
+      bytes: 32_665_606,
+      sha256: '9bc3a8b4e4b062d88472936126322059b8e6182545c841d5231fffe9d4ba4984',
+      archive: 'zip',
+      unpackTo: 'sd-turbo',
+      entries: 27,
+      unpackedBytes: 96_378_470,
+      treeSha256: '049523852e308935c328cda1bf32d41c36fcda765fd33237c77c8eabe94b4719',
+      pinNote: null
+    },
+    {
+      name: 'sd_turbo.safetensors',
+      url: 'https://huggingface.co/stabilityai/sd-turbo/resolve/b261bac6fd2cf515557d5d0707481eafa0485ec2/sd_turbo.safetensors',
+      mirrorUrl: null,
+      bytes: 5_214_561_328,
+      sha256: '3f067a1b943cf162f2b8f8588f6cf5824bd5b4c7d1d88d87164b9ca123616549',
+      archive: 'none',
+      unpackTo: 'sd-turbo',
+      entries: null,
+      unpackedBytes: null,
+      treeSha256: null,
+      pinNote: null
+    }
+  ]
+}
+
 export const ADDON_MANIFEST: AddonManifest = {
   format: 1,
   // Install order: the Blender tools every tier uses come first, so a cut-off install leaves the most useful part.
-  components: [BLENDER, BLENDER_SKILLS, AUTOREMESHER, TRELLIS_CPP, TRELLIS2_Q8, TRELLIS2_Q4, TRIPOSR],
+  components: [BLENDER, BLENDER_SKILLS, AUTOREMESHER, TRELLIS_CPP, TRELLIS2_Q8, TRELLIS2_Q4, TRIPOSR, SD_TURBO],
   items: {
     'portable-blender': ['blender', 'blender-skills'],
     'portable-blender-core': ['blender', 'blender-skills'],

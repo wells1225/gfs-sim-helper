@@ -441,6 +441,12 @@ describe('studio3d install outcome in the PC report', () => {
     expect(addonOutcomeFrom('install-all', done, AT, 'bogus' as never)).toBeNull()
   })
 
+  it('keeps local pictures out of the PC report, even when installing other tools', () => {
+    const addon = addonStatus([component('sd-turbo', 'installed'), component('blender', 'installed')])
+    expect(addonOutcomeFrom('sd-turbo', { status: 'done', addon }, AT)).toBeNull()
+    expect(addonOutcomeFrom('install-all', { status: 'done', addon }, AT)?.components).toEqual([{ id: 'blender', state: 'installed' }])
+  })
+
   it('every component id and state the app knows passes relay/pc-report.mjs', async () => {
     const env = await makeTempEnv({})
     const evaluation = await runPcCheck(env.ctx.host, env.paths.dataDir, AT, env.probeDeps)

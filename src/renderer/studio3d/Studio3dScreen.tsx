@@ -36,6 +36,13 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
           Make furniture
         </h1>
         <p className="text-muted-foreground">Make your own decor for The Sims 4. You choose when anything goes into your game.</p>
+        <button
+          type="button"
+          className="text-sm font-medium text-primary underline underline-offset-4"
+          onClick={() => document.getElementById('local-picture-prompt')?.focus()}
+        >
+          Make a picture from words on this PC
+        </button>
       </header>
       <PictureMode
         onCreated={(project) => {
@@ -61,7 +68,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         <h2 id="studio3d-more" className="text-xl font-semibold">
           More ways to make things
         </h2>
-        <p className="text-sm text-muted-foreground">Making things from your words or a photo needs a one-time download. Pictures and the builder don’t.</p>
+        <p className="text-sm text-muted-foreground">Local pictures and Photo to 3D each need a one-time download. You choose which tools to install.</p>
         <PhotoMode
           onCreated={(project) => {
             setOpenId(project.id)

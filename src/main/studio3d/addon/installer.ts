@@ -18,6 +18,7 @@ import { isDriverAtLeast } from '../model-picker.ts'
 import type { PcAddonSmokeTest } from '../pc-check.ts'
 import { defaultGet, downloadFile, partName, type Get } from './download.ts'
 import {
+  ADDON_MANIFEST,
   diskCushionBytes,
   downloadBytes,
   isOffered,
@@ -172,6 +173,8 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       freeDisk(deps.paths.addonDir).catch(() => null)
     ])
     const components = tier === null ? [] : tierComponents(tier, deps.manifest)
+    const optional = (deps.manifest ?? ADDON_MANIFEST).components.find((c) => c.id === 'sd-turbo')
+    if (optional && (state.components['sd-turbo'] || running?.componentId === 'sd-turbo')) components.push(optional)
     const needsDriver = components.some((component) => component.minNvidiaDriverMajor !== null)
     const have = needsDriver ? await driverVersion() : null
     // While an install or a remove runs, its own marker is on the disk: that is not a cut-off setup.
@@ -408,10 +411,14 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
   }
 
   /** The checks before the first byte, then the install. Runs with `running` already claimed. */
-  async function startInstall(current: Running): Promise<Outcome> {
+  async function startInstall(current: Running, by: Studio3dAddonInstallBy): Promise<Outcome> {
     const tier = await readTier(deps.stateDir)
     if (tier === null) return { status: 'refused', why: 'not-ready' }
-    const plan = toInstall(tier, await readInstalled(deps.paths))
+    const state = await readInstalled(deps.paths)
+    const plan =
+      by === 'sd-turbo'
+        ? (deps.manifest ?? ADDON_MANIFEST).components.filter((c) => c.id === 'sd-turbo' && isOffered(c) && !isCurrent(state, c))
+        : toInstall(tier, state)
     if (current.controller.signal.aborted) return { status: 'cancelled' }
     if (plan.length === 0) {
       if ((await readMarker(deps.paths)) !== null && (await clearMarker(deps.gate, deps.paths)).status !== 'done') {
@@ -444,7 +451,6 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
   }
 
   async function installAndCheck(by: Studio3dAddonInstallBy): Promise<InstallAnswer> {
-    void by // install-all, continue and update all install what is missing or out of date, in order
     if (running !== null || removing || (deps.gpuJobRunning?.() ?? false)) return { result: await refused('busy'), smokeTest: 'not-run' }
     // Claimed before the first await, so a second click or a Remove in the meantime answers busy.
     const current: Running = {
@@ -457,8 +463,8 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
     running = current
     const ended = (async (): Promise<Outcome> => {
       try {
-        const outcome = await startInstall(current)
-        if (outcome.status === 'done') await smokeTest(current)
+        const outcome = await startInstall(current, by)
+        if (by !== 'sd-turbo' && outcome.status === 'done') await smokeTest(current)
         return outcome
       } catch {
         return { status: 'refused', why: 'gate' }

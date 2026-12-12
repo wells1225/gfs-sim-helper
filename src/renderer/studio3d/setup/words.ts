@@ -5,6 +5,7 @@ export const PURPOSE: Readonly<Record<Studio3dComponentId, string>> = {
   blender: 'Cleans up 3D shapes and adds finishes, so they are ready for the game.',
   'blender-skills': 'Building tips Sims Helper reads when it designs a shape from your words.',
   autoremesher: 'Keeps 3D shapes smooth and light, so your game runs fast.',
+  'sd-turbo': 'Makes pictures from your words on this PC.',
   'trellis-cpp': 'Turns a picture into a detailed 3D shape, right on your PC.',
   'trellis2-q8': 'What the 3D Model Builder has learned, at full detail.',
   'trellis2-q4': 'What the 3D Model Builder has learned, in a smaller size that suits your PC.',
@@ -21,6 +22,7 @@ export const PURPOSE: Readonly<Record<Studio3dComponentId, string>> = {
 export const INSTALLED_BYTES: Readonly<Partial<Record<Studio3dComponentId, number>>> = {
   blender: 945_123_791,
   autoremesher: 54_805_072,
+  'sd-turbo': 5_310_939_798,
   'trellis-cpp': 866_002_256,
   'trellis2-q8': 9_997_159_776,
   'trellis2-q4': 6_546_263_488

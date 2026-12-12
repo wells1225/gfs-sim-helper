@@ -1,3 +1,4 @@
+import { gameEligibility } from '../run/guard.ts'
 // Photo to 3D (PR 3D-12): her re-encoded photo -> local model (trellis.cpp Q8/Q4 or TripoSR, local/tier.ts) ->
 // sandboxed Blender cleanup (fit, LODs, clean PNG re-export, blender/pipeline.ts) -> package compile
 // (package/compile.ts) -> saved project. Every step is injected, so creator-handlers.ts wires it with one call to
@@ -122,10 +123,7 @@ export async function photoEligibility(deps: Pick<PhotoWorkflowDeps, 'tier' | 'r
   }
   if (deps.resolveBlender(installed) === null) missing.unshift('blender')
   if (missing.length > 0) return { kind: 'needs-addon', components: missing }
-  // Fails closed: an unknown answer is treated as running, as the job guard does.
-  const game = await deps.gameState().catch((): GameRunState => 'unknown')
-  if (game !== 'not-running') return { kind: 'game-running' }
-  return { kind: 'ok' }
+  return gameEligibility(deps)
 }
 
 /** How each local-runner refusal reads as a create failure. */
