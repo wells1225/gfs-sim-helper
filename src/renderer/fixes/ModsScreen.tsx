@@ -12,6 +12,7 @@ import { Switch } from '../components/ui/switch.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { FILE_LIST_CAP, applyModsView, summarizeMods, type ModsFilter, type ModsSort } from './mods-filter.ts'
+import { DownloadsInbox } from './DownloadsInbox.tsx'
 import { useOptionalApi } from './optional-api.ts'
 import {
   LOAD_FAILED_COPY,
@@ -412,6 +413,7 @@ export function ModsScreen() {
         )}
       </div>
 
+      <DownloadsInbox key={scan?.id} files={scan?.inventory.files ?? null} />
 
       {!scan && (
         <Card>
