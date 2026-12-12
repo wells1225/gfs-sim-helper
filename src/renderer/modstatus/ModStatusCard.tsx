@@ -5,6 +5,7 @@ import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
+import { DependencyChecks, SourceHistory, useUpdatePreferences } from './UpdateCenter.tsx'
 
 const STATUS_BADGE: Record<ModPatchStatus, { label: string; variant: 'destructive' | 'warn' | 'secondary' | 'ok' }> = {
   broken: { label: 'Likely broken', variant: 'destructive' },
@@ -28,11 +29,19 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
   const api = useOptionalApi()
   const [loaded, setLoaded] = useState<{ scanId: string; report: ModStatusReport } | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const [filter, setFilter] = useState<'all' | 'attention' | 'watching'>('all')
+  const [query, setQuery] = useState('')
+  const [linkError, setLinkError] = useState(false)
+  const prefs = useUpdatePreferences()
   const reqSeqRef = useRef(0)
 
   useEffect(() => {
     if (!api) return
     const seq = ++reqSeqRef.current
+    setFilter('all')
+    setQuery('')
+    setExpanded(false)
+    setLinkError(false)
     const scanId = scan.id
     api
       .invoke('modstatus:check', { includeOnline: false, scanId })
@@ -46,11 +55,29 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
   }, [api, scan.id])
 
   // Only the status read for the check-up on screen is shown, so a new check-up hides the old rows at once.
-  if (!loaded || loaded.scanId !== scan.id || loaded.report.entries.length === 0) return null
+  if (!loaded || loaded.scanId !== scan.id || !api) return null
   const report = loaded.report
+  const needsLibrary = scan.findings.some((f) => f.rule === 'missing-dependency')
+  if (report.entries.length === 0 && !needsLibrary) return null
+
+  const open = (url: string) => {
+    const seq = reqSeqRef.current
+    setLinkError(false)
+    api.invoke('modstatus:open-link', { url }).then(
+      (result) => { if (reqSeqRef.current === seq) setLinkError(result !== 'opened') },
+      () => { if (reqSeqRef.current === seq) setLinkError(true) }
+    )
+  }
+  // Only links supplied by this scan are opened. Saved preferences are used for matching only.
+  const search = query.trim().toLowerCase()
+  const matches = report.entries.filter((entry) => {
+    if (filter === 'watching' && (!entry.checkUrl || !prefs.creators.includes(entry.checkUrl))) return false
+    if (filter === 'attention' && entry.status !== 'broken' && entry.status !== 'update-needed') return false
+    return entry.label.toLowerCase().includes(search)
+  })
 
   const attentionCount = report.entries.filter((e) => e.status === 'broken' || e.status === 'update-needed').length
-  const visibleEntries = expanded ? report.entries : report.entries.slice(0, 6)
+  const visibleEntries = expanded ? matches : matches.slice(0, 6)
 
   return (
     <Card className="p-5" data-testid="mod-status-card">
@@ -62,9 +89,11 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
               <Badge variant="warn" className="tabular-nums">
                 {attentionCount} to check
               </Badge>
-            ) : (
+            ) : needsLibrary ? (
+              <Badge variant="warn">Check dependencies</Badge>
+            ) : report.unknownCount === 0 ? (
               <Badge variant="ok">Looking good</Badge>
-            )}
+            ) : null}
             {report.unknownCount > 0 && (
               <Badge variant="secondary" className="tabular-nums">
                 {report.unknownCount} unknown
@@ -83,7 +112,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
             variant="outline"
             size="sm"
             className="shrink-0"
-            onClick={() => void api.invoke('modstatus:open-link', { url: SCARLETS_REALM_URL })}
+            onClick={() => open(SCARLETS_REALM_URL)}
           >
             <Globe className="size-4" strokeWidth={1.75} aria-hidden="true" />
             Open Scarlet&apos;s Realm
@@ -93,6 +122,36 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
       </CardHeader>
 
       <CardContent className="mt-4 flex flex-col gap-3 p-0">
+        <DependencyChecks key={scan.id} scan={scan} open={open} />
+        <SourceHistory key={'source-' + scan.id} scan={scan} preferences={prefs} />
+        {prefs.unsaved && <p role="alert">This PC could not save the change. It will last only while this card is open.</p>}
+        {linkError && <p role="alert">The page could not be opened. Try again later.</p>}
+        {report.entries.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <h3 className="text-sm font-medium">Mod update center</h3>
+            <div className="flex flex-wrap gap-2">
+              <input type="search" aria-label="Search tracked mods" placeholder="Search tracked mods"
+                className="min-w-0 flex-1 rounded-md border border-border bg-background p-2 text-sm"
+                value={query} onChange={(e) => { setQuery(e.target.value); setExpanded(false) }} />
+              <select aria-label="Show tracked mods" className="rounded-md border border-border bg-background p-2 text-sm"
+                value={filter} onChange={(e) => { setFilter(e.target.value as typeof filter); setExpanded(false) }}>
+                <option value="all">All tracked mods</option>
+                <option value="attention">Needs attention</option>
+                <option value="watching">Creator watchlist</option>
+              </select>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Watch a creator to find installed mods sharing that page. No automatic online checks.
+            </p>
+            {matches.length === 0 && <p role="status">No tracked mods match this view.</p>}
+          </div>
+        )}
+        {(prefs.creators.length > 0 || prefs.versions.length > 0) && (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Manage saved update information</summary>
+            <Button variant="outline" size="sm" onClick={prefs.clear}>Clear watchlist and file history on this PC</Button>
+          </details>
+        )}
         <ul className="divide-y divide-border rounded-lg border border-border bg-card">
           {visibleEntries.map((entry) => {
             const meta = STATUS_BADGE[entry.status]
@@ -116,14 +175,20 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
                   <p className="text-xs text-muted-foreground">{entry.note}</p>
                 </div>
 
+                {entry.knownModId && entry.checkUrl && entry.checkUrl !== SCARLETS_REALM_URL && (
+                  <Button size="sm" variant="outline" aria-pressed={prefs.creators.includes(entry.checkUrl)}
+                    aria-label={'Watch creator of ' + entry.label} onClick={() => prefs.toggle(entry.checkUrl!)}>
+                    {prefs.creators.includes(entry.checkUrl) ? 'Watching' : 'Watch creator'}
+                  </Button>
+                )}
                 {entry.checkUrl && api && (
                   <Button
                     variant="ghost"
                     size="sm"
                     className="shrink-0 text-xs"
-                    onClick={() => void api.invoke('modstatus:open-link', { url: entry.checkUrl! })}
+                    onClick={() => open(entry.checkUrl!)}
                   >
-                    Check creator
+                    {entry.checkUrl === SCARLETS_REALM_URL ? 'Check mod list' : 'Check creator'}
                     <ExternalLink className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   </Button>
                 )}
@@ -132,10 +197,10 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
           })}
         </ul>
 
-        {report.entries.length > 6 && (
+        {matches.length > 6 && (
           <div className="flex justify-center">
             <Button variant="ghost" size="sm" onClick={() => setExpanded((v) => !v)}>
-              {expanded ? 'Show fewer mods' : `Show all ${report.entries.length} tracked mods`}
+              {expanded ? 'Show fewer mods' : `Show all ${matches.length} tracked mods`}
             </Button>
           </div>
         )}
