@@ -72,6 +72,27 @@ describe('App shell', () => {
     expect(screen.queryAllByRole('button', { name: 'Ask Tyler for a mod' })).toHaveLength(REQUESTS_READY ? 1 : 0)
   })
 
+  it('opens AI helpers without a stored API key and routes a plan question to ChatGPT', async () => {
+    const api = fakeApi({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'ready' },
+      'assist:preview': { id: 'preview', provider: 'chatgpt', model: 'sample', plan: 'ready', text: 'Summary' }
+    })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'about' }} />
+      </ApiProvider>
+    )
+    const helpers = await screen.findByRole('button', { name: 'AI helpers' })
+    await waitFor(() => expect(helpers).not.toBeDisabled())
+    fireEvent.click(helpers)
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask ChatGPT' }))
+    expect(await screen.findByTestId('assist-preview')).toHaveTextContent('Summary')
+    expect(api.calls.filter(call => call.channel.startsWith('assist:'))).toEqual([
+      expect.objectContaining({ channel: 'assist:status' }),
+      { channel: 'assist:preview', req: { provider: 'chatgpt', question: '' } }
+    ])
+  })
+
   it('opens key setup on Ctrl+Shift+K without throwing', async () => {
     renderApp({ screen: 'about' })
 

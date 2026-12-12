@@ -1,23 +1,25 @@
 import { LifeBuoy } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Scan } from '../../shared/model.ts'
+import type { AssistProvider, Scan } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { useNav } from '../nav.tsx'
 
-/** Shown under the check-up cards only when main says `offer`: a key is stored and nothing clear was found. */
+/** Shown under the check-up cards only when main says `offer`: a helper is available and nothing clear was found. */
 export function AskEntry({ scan }: { scan: Scan }) {
   const api = useApi()
   const { go } = useNav()
-  const [offer, setOffer] = useState(false)
+  const [provider, setProvider] = useState<AssistProvider>()
 
   useEffect(() => {
     let live = true
-    setOffer(false)
+    setProvider(undefined)
     api.invoke('assist:status').then(
       (status) => {
-        if (live) setOffer(status.offer === 'offer')
+        if (live && status.offer === 'offer') {
+          setProvider(status.key === 'set' ? 'claude' : status.plan === 'ready' ? 'chatgpt' : 'muse')
+        }
       },
       () => {
         // No answer means no button.
@@ -28,7 +30,7 @@ export function AskEntry({ scan }: { scan: Scan }) {
     }
   }, [api, scan.id])
 
-  if (!offer) return null
+  if (!provider) return null
 
   return (
     <Card className="gap-4 p-6">
@@ -45,7 +47,7 @@ export function AskEntry({ scan }: { scan: Scan }) {
         </div>
       </CardHeader>
       <CardFooter>
-        <Button variant="outline" onClick={() => go({ screen: 'ask-for-help' })}>
+        <Button variant="outline" onClick={() => go({ screen: 'ask-for-help', provider })}>
           Ask for help
         </Button>
       </CardFooter>

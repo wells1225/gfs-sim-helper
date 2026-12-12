@@ -497,15 +497,25 @@ export type KeyStatus = 'set' | 'not-set' | 'encryption-unavailable'
 /** What setKey answers: a KeyStatus, or 'not-saved' when the new key was refused and the old one is still stored. */
 export type KeySetResult = KeyStatus | 'not-saved'
 
+export type PlanAction = 'connect' | 'enable' | 'cancel' | 'disconnect' | 'usage'
+export type PlanState = 'unavailable' | 'disconnected' | 'connecting' | 'reauth_required' | 'permission' | 'ready'
+  | 'failed' | 'local-only' | 'ineligible'
+
 export interface AssistStatus {
+  plan?: PlanState
+  museAvailable?: boolean
   key: KeyStatus
   offer: 'offer' | 'hide'
 }
 
-export type AssistProvider = 'claude' | 'muse'
+export type AssistProvider = 'claude' | 'muse' | 'chatgpt'
 
 export interface AssistPreview {
   provider?: AssistProvider
+  model?: string
+  planProblem?: 'limit-reached' | 'plan-access' | 'error'
+  claudeAvailable?: boolean
+  plan?: PlanState
   museAvailable?: boolean
   id: string
   text: string
@@ -513,7 +523,7 @@ export interface AssistPreview {
 
 export type AssistAnswer =
   | { status: 'answered'; text: string }
-  | { status: 'no-answer'; why: 'no-key' | 'key-rejected' | 'declined' | 'offline' | 'limit-reached' | 'preview-expired' | 'error' } // key-rejected: HTTP 401
+  | { status: 'no-answer'; why: 'plan-access' | 'no-key' | 'key-rejected' | 'declined' | 'offline' | 'limit-reached' | 'preview-expired' | 'error' } // key-rejected: HTTP 401
 
 // ── Updates (PR 13)
 export type UpdateState =
