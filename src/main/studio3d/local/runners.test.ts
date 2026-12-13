@@ -835,7 +835,7 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     expect(harness).toContain('yaml.safe_load')
     expect(harness).toContain('def _orient_mesh_for_gltf(mesh):')
     expect(harness).toContain('trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1.0, 0.0, 0.0])')
-    expect(harness).toContain('trimesh.transformations.rotation_matrix(np.pi / 2.0, [0.0, 1.0, 0.0])')
+    expect(harness).toContain('trimesh.transformations.rotation_matrix(-np.pi / 2.0, [0.0, 1.0, 0.0])')
     expect(harness).toContain('mesh.apply_transform(np.matmul(rot_y, rot_x))')
     expect(harness.match(/_orient_mesh_for_gltf\(meshes\[0\]\)/g)).toHaveLength(1)
     expect(harness).not.toContain('to_gradio_3d_orientation(')
@@ -843,6 +843,19 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     expect(harness.indexOf('_orient_mesh_for_gltf(meshes[0])')).toBeLessThan(
       harness.indexOf('mesh.export(args.output, file_type="glb", include_normals=True)')
     )
+
+    // Opaque photo background isolation: preserves existing alpha, runs conservatively before resize_foreground,
+    // falls back cleanly when uncertain, and uses only pinned numpy/scipy/PIL.
+    expect(harness).toContain('def _has_meaningful_alpha(image):')
+    expect(harness).toContain('def _isolate_opaque_background(image):')
+    expect(harness).toContain('from scipy import ndimage')
+    expect(harness.indexOf('_has_meaningful_alpha(image)')).toBeLessThan(
+      harness.indexOf('_isolate_opaque_background(image)')
+    )
+    expect(harness.indexOf('_isolate_opaque_background(image)')).toBeLessThan(
+      harness.indexOf('resize_foreground(image, args.foreground_ratio)')
+    )
+    expect(harness).toContain('image = isolated if isolated is not None else image.convert("RGB")')
 
     // Refuses canonical layout when dino-vitb16/config.json or tsr/system.py is missing
     w.installed.components.triposr.files = w.installed.components.triposr.files.filter(
@@ -866,5 +879,51 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
         workDir: 'wd'
       })
     ).toThrow(/dinoConfigPath/)
+  })
+
+  it('proves TripoSR X -90 then Y -90 orientation maps (x,y,z)->(y,z,x) (+X front -> +Z front, +Z up -> +Y up) with det +1', () => {
+    const rotX = (angle: number): number[][] => {
+      const c = Math.cos(angle)
+      const s = Math.sin(angle)
+      return [
+        [1, 0, 0],
+        [0, c, -s],
+        [0, s, c]
+      ]
+    }
+    const rotY = (angle: number): number[][] => {
+      const c = Math.cos(angle)
+      const s = Math.sin(angle)
+      return [
+        [c, 0, s],
+        [0, 1, 0],
+        [-s, 0, c]
+      ]
+    }
+    const matMul3 = (a: number[][], b: number[][]): number[][] =>
+      [0, 1, 2].map((i) => [0, 1, 2].map((j) => a[i]![0]! * b[0]![j]! + a[i]![1]! * b[1]![j]! + a[i]![2]! * b[2]![j]!))
+    const apply3 = (m: number[][], v: [number, number, number]): [number, number, number] => [
+      m[0]![0]! * v[0] + m[0]![1]! * v[1] + m[0]![2]! * v[2],
+      m[1]![0]! * v[0] + m[1]![1]! * v[1] + m[1]![2]! * v[2],
+      m[2]![0]! * v[0] + m[2]![1]! * v[1] + m[2]![2]! * v[2]
+    ]
+
+    const m = matMul3(rotY(-Math.PI / 2), rotX(-Math.PI / 2))
+    const close = (a: [number, number, number], b: [number, number, number]) => {
+      for (let i = 0; i < 3; i += 1) expect(a[i]).toBeCloseTo(b[i]!, 10)
+    }
+
+    // TripoSR native camera at +X (+X front), +Z up -> archetypes.ts glTF +Z front, +Y up
+    close(apply3(m, [1, 0, 0]), [0, 0, 1])
+    close(apply3(m, [0, 0, 1]), [0, 1, 0])
+    close(apply3(m, [0, 1, 0]), [1, 0, 0])
+    close(apply3(m, [0.35, -0.4, 0.9]), [-0.4, 0.9, 0.35])
+
+    // Determinant +1 proves proper rigid rotation (preserves triangle winding, dimensions, and normals)
+    const det =
+      m[0]![0]! * (m[1]![1]! * m[2]![2]! - m[1]![2]! * m[2]![1]!) -
+      m[0]![1]! * (m[1]![0]! * m[2]![2]! - m[1]![2]! * m[2]![0]!) +
+      m[0]![2]! * (m[1]![0]! * m[2]![1]! - m[1]![1]! * m[2]![0]!)
+    expect(det).toBeCloseTo(1, 10)
   })
 })
