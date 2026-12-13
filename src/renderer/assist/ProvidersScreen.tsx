@@ -74,10 +74,7 @@ function PlanStatusIcon({ icon }: { icon: PlanBadgeMeta['icon'] }) {
   }
 }
 
-interface TransitionFeedback {
-  kind: 'ok' | 'info'
-  text: string
-}
+type TransitionNote = 'connected' | 'disconnected' | 'cancelled' | null
 
 export function ProvidersScreen() {
   const api = useApi()
@@ -85,7 +82,7 @@ export function ProvidersScreen() {
   const [status, setStatus] = useState<AssistStatus>()
   const [busy, setBusy] = useState<PlanAction>()
   const [notice, setNotice] = useState('')
-  const [feedback, setFeedback] = useState<TransitionFeedback | null>(null)
+  const [transitionNote, setTransitionNote] = useState<TransitionNote>(null)
   const plan = status?.plan ?? 'unavailable'
 
   useEffect(() => {
@@ -126,7 +123,7 @@ export function ProvidersScreen() {
 
   async function act(action: PlanAction) {
     setNotice('')
-    setFeedback(null)
+    setTransitionNote(null)
     setBusy(action)
     try {
       const next = await api.invoke('assist:plan', action)
@@ -134,16 +131,12 @@ export function ProvidersScreen() {
         setNotice(descriptions[next])
       } else if (action !== 'usage') {
         setStatus((current) => current && { ...current, plan: next })
-        if (action === 'enable' && next === 'ready') {
-          setFeedback({ kind: 'ok', text: 'Plan usage is enabled. You are ready to ask ChatGPT.' })
-        } else if (action === 'connect' && next === 'ready') {
-          setFeedback({ kind: 'ok', text: 'ChatGPT is connected and ready.' })
-        } else if (action === 'connect' && next === 'permission') {
-          setFeedback({ kind: 'info', text: 'Signed in. Allow plan usage below to finish setup.' })
+        if (action === 'connect' && next === 'permission') {
+          setTransitionNote('connected')
         } else if (action === 'disconnect' && next === 'disconnected') {
-          setFeedback({ kind: 'info', text: 'Disconnected from ChatGPT on this PC.' })
+          setTransitionNote('disconnected')
         } else if (action === 'cancel' && next === 'disconnected') {
-          setFeedback({ kind: 'info', text: 'Sign-in cancelled.' })
+          setTransitionNote('cancelled')
         }
       }
     } catch {
@@ -160,10 +153,21 @@ export function ProvidersScreen() {
     ? Number(status.plan === 'ready') + Number(status.key === 'set') + Number(Boolean(status.museAvailable))
     : 0
 
-  const step1Done = effectivePlan === 'permission' || effectivePlan === 'ready'
+  const showSetupSteps = plan !== 'unavailable' && effectivePlan !== 'ready'
+  const step1Done = effectivePlan === 'permission'
   const step1Active = effectivePlan === 'connecting' && busy !== 'enable'
-  const step2Done = effectivePlan === 'ready'
   const step2Active = effectivePlan === 'permission' || busy === 'enable'
+
+  const statusDetail =
+    effectivePlan === 'ready'
+      ? 'Disconnect to sign out on this PC. The connection name stays saved for next time.'
+      : transitionNote === 'connected' && effectivePlan === 'permission'
+        ? 'One last step: choose Allow plan usage below. Signing in sends no check-up details.'
+        : transitionNote === 'disconnected' && effectivePlan === 'disconnected'
+          ? 'Disconnected on this PC. Sign in through your browser whenever you want to reconnect.'
+          : transitionNote === 'cancelled' && effectivePlan === 'disconnected'
+            ? 'Sign-in cancelled. Sign in through your browser whenever you want to connect.'
+            : 'Sign in through your browser and choose whether to allow plan usage. Signing in sends no check-up details.'
 
   return (
     <main className="assist-scope mx-auto flex max-w-2xl flex-col gap-4 py-6">
@@ -238,20 +242,20 @@ export function ProvidersScreen() {
 
             <CardContent className="gap-3">
               <div
-                key={effectivePlan}
-                className="assist-status-swap flex flex-col gap-1 rounded-lg border border-border/80 bg-muted/45 px-3.5 py-2.5"
+                className={cn(
+                  'assist-card flex flex-col gap-1 rounded-lg border px-3.5 py-2.5',
+                  effectivePlan === 'ready'
+                    ? 'border-severity-ok-border bg-severity-ok-bg/70'
+                    : 'border-border/80 bg-muted/45'
+                )}
               >
                 <p role="status" aria-live="polite" className="text-sm font-medium text-foreground">
                   {descriptions[effectivePlan]}
                 </p>
-                <p className="text-sm text-muted-foreground">
-                  {plan === 'ready'
-                    ? 'Disconnect to sign out on this PC. The connection name stays saved for next time.'
-                    : 'Sign in through your browser and choose whether to allow plan usage. Signing in sends no check-up details.'}
-                </p>
+                <p className="text-sm text-muted-foreground">{statusDetail}</p>
               </div>
 
-              {plan !== 'unavailable' && (
+              {showSetupSteps && (
                 <ol
                   aria-label="ChatGPT setup steps"
                   className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
@@ -278,16 +282,12 @@ export function ProvidersScreen() {
                   <li
                     className={cn(
                       'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors',
-                      step2Done
-                        ? 'border-severity-ok-border bg-severity-ok-bg text-severity-ok font-medium'
-                        : step2Active
-                          ? 'border-severity-warn-border bg-severity-warn-bg text-severity-warn font-medium'
-                          : 'border-border bg-muted/40'
+                      step2Active
+                        ? 'border-severity-warn-border bg-severity-warn-bg text-severity-warn font-medium'
+                        : 'border-border bg-muted/40'
                     )}
                   >
-                    {step2Done ? (
-                      <Check className="size-3.5" aria-hidden="true" />
-                    ) : step2Active && busy === 'enable' ? (
+                    {step2Active && busy === 'enable' ? (
                       <LoaderCircle className="assist-spin size-3.5" aria-hidden="true" />
                     ) : (
                       <span aria-hidden="true">2.</span>
@@ -295,25 +295,6 @@ export function ProvidersScreen() {
                     <span>Allow plan usage</span>
                   </li>
                 </ol>
-              )}
-
-              {feedback && (
-                <div
-                  role="status"
-                  className={cn(
-                    'assist-reveal flex items-center gap-2 rounded-lg border px-3 py-2 text-sm',
-                    feedback.kind === 'ok'
-                      ? 'border-severity-ok-border bg-severity-ok-bg text-severity-ok'
-                      : 'border-severity-info-border bg-severity-info-bg text-severity-info'
-                  )}
-                >
-                  {feedback.kind === 'ok' ? (
-                    <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>{feedback.text}</span>
-                </div>
               )}
 
               {notice && (
@@ -429,7 +410,7 @@ export function ProvidersScreen() {
                         ? 'An encrypted key is stored on this PC. Your key is never shown here.'
                         : status.key === 'encryption-unavailable'
                           ? "This PC can't store an encrypted key right now, so Claude isn't available."
-                          : 'Not set up on this PC yet. Tyler can add an encrypted key in hidden key setup (Ctrl+Shift+K).',
+                          : 'Not set up on this PC yet. Let Tyler know if you want Claude turned on.',
                     billingNote:
                       'Requests are billed separately by Anthropic. You always review the exact summary before sending.'
                   },

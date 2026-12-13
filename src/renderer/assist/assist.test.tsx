@@ -390,6 +390,7 @@ describe('Provider selector accessibility and safety', () => {
     expect(combobox).toHaveAttribute('aria-expanded', 'true')
     const chatgptOption = screen.getByRole('option', { name: /ChatGPT/ })
     expect(chatgptOption).toHaveAttribute('aria-disabled', 'true')
+    expect(chatgptOption.className).not.toMatch(/opacity-/)
 
     // Clicking disabled option does not switch or close into an accidental action.
     fireEvent.click(chatgptOption)
@@ -600,6 +601,43 @@ describe('AI helpers', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Couldn’t read your connections. Reopen AI helpers to try again.'
     )
+  })
+
+  it('hides setup steps and consolidates live status once ChatGPT is ready', async () => {
+    const api = fakeApi({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
+      'assist:plan': (action) => (action === 'connect' ? 'permission' : action === 'enable' ? 'ready' : 'disconnected')
+    })
+    renderWith(api, <ProvidersScreen />)
+    await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
+    expect(screen.getByRole('list', { name: 'ChatGPT setup steps' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }))
+    await screen.findByRole('button', { name: 'Allow plan usage' })
+    expect(screen.getByRole('list', { name: 'ChatGPT setup steps' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow plan usage' }))
+    await screen.findByRole('button', { name: 'Ask ChatGPT' })
+    expect(screen.queryByRole('list', { name: 'ChatGPT setup steps' })).toBeNull()
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+    expect(screen.getByRole('status')).toHaveTextContent('Connected · Plan usage enabled')
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeInTheDocument()
+  })
+
+  it('does not expose hidden key setup shortcuts when Claude is unavailable', async () => {
+    for (const key of ['not-set', 'encryption-unavailable'] as const) {
+      cleanup()
+      const api = fakeApi({
+        'assist:status': { key, offer: 'hide', plan: 'disconnected', museAvailable: false }
+      })
+      const { container } = renderWith(api, <ProvidersScreen />)
+      await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
+      fireEvent.click(screen.getByRole('button', { name: 'Claude details' }))
+      const text = container.textContent ?? ''
+      expect(text).not.toMatch(/ctrl\+shift\+k/i)
+      expect(text).not.toMatch(/cmd\+shift\+k/i)
+      expect(text).not.toMatch(/key setup/i)
+    }
   })
 
   it('respects both prefers-reduced-motion and html[data-reduce-motion="true"] in scoped assist styles', () => {

@@ -246,7 +246,7 @@ export function ProviderSelect({
               onClick={() => commit(option)}
               className={cn(
                 'assist-option flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-sm select-none',
-                option.disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer',
+                option.disabled ? 'cursor-not-allowed bg-muted/40' : 'cursor-pointer',
                 isSelected && !option.disabled && 'bg-accent/60'
               )}
             >
@@ -254,13 +254,22 @@ export function ProviderSelect({
                 <span
                   className={cn(
                     'flex size-7 shrink-0 items-center justify-center rounded-md',
-                    isSelected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                    isSelected && !option.disabled
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted text-muted-foreground'
                   )}
                 >
                   <ProviderIcon provider={option.value} />
                 </span>
                 <span className="flex min-w-0 flex-col">
-                  <span className="truncate font-medium leading-snug text-foreground">{option.name}</span>
+                  <span
+                    className={cn(
+                      'truncate font-medium leading-snug',
+                      option.disabled ? 'text-muted-foreground' : 'text-foreground'
+                    )}
+                  >
+                    {option.name}
+                  </span>
                   <span className="truncate text-xs text-muted-foreground">{option.subtitle}</span>
                 </span>
               </span>
