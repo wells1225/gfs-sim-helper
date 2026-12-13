@@ -44,9 +44,9 @@ export const PICTURE_STEPS = 4
 // Object-neutral on purpose: naming legs or feet makes vases and lamps grow them. Stays well under CLIP's 77 tokens.
 export function buildPicturePrompt(prompt: string): string {
   return (
-    'Wide full-length studio product photo, zoomed out with generous white margin on all sides, single ' +
+    'Isolated 3D product render of a single ' +
     prompt.trim() +
-    ', entire object fully visible from top to bottom inside the frame, centered, three-quarter view, plain white background'
+    ', three-quarter angle, full object small and centered in frame with wide empty white space all around, solid plain white background'
   )
 }
 

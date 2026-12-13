@@ -82,13 +82,13 @@ describe('local picture', () => {
     expect(jobs.cleanup).toHaveBeenCalledWith('sandbox')
   })
 
-  it('front-loads a zoomed-out full-object framing that suits any object', () => {
+  it('frames a single object small and centered at a three-quarter angle for any subject', () => {
     const text = buildPicturePrompt('  blue ceramic vase  ')
-    expect(text.startsWith('Wide full-length studio product photo, zoomed out with generous white margin on all sides, single blue ceramic vase,')).toBe(true)
-    expect(text).toContain('entire object fully visible from top to bottom inside the frame')
-    expect(text.endsWith('plain white background')).toBe(true)
+    expect(text).toBe(
+      'Isolated 3D product render of a single blue ceramic vase, three-quarter angle, full object small and centered in frame with wide empty white space all around, solid plain white background'
+    )
     expect(text).not.toMatch(/\b(?:legs?|feet|person|people)\b/i)
-    expect(text.split(/[\s,]+/).filter(Boolean).length).toBeLessThan(50)
+    expect(text.split(/[\s,]+/).filter(Boolean).length).toBeLessThan(40)
   })
 
   it('gives each sequential render its own positive seed and keeps the seed it was given', async () => {
