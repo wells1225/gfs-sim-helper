@@ -1,7 +1,8 @@
-import { AlertTriangle, ChevronDown, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress } from '../../shared/model.ts'
+import { CountPop, Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -295,6 +296,7 @@ export function ModsScreen() {
               ...prev.filter((d) => d.groupId !== item.groupId)
             ])
             toast(`Set aside ${item.label}`, {
+              duration: 7000,
               description: 'Moved safely out of Mods. You can turn it back on anytime.',
               action: {
                 label: 'Undo',
@@ -397,12 +399,14 @@ export function ModsScreen() {
         {!loading && items.length > 0 && (
           <div className="flex items-center gap-2 tabular-nums">
             {scan && (
-              <Badge variant="ok">
-                {activeCount} active
-              </Badge>
+              <CountPop value={activeCount}>
+                <Badge variant="ok">{activeCount} active</Badge>
+              </CountPop>
             )}
             {setAsideCount > 0 && (
-              <Badge variant="warn">{setAsideCount} set aside</Badge>
+              <CountPop value={setAsideCount}>
+                <Badge variant="warn">{setAsideCount} set aside</Badge>
+              </CountPop>
             )}
           </div>
         )}
@@ -431,10 +435,10 @@ export function ModsScreen() {
       {busyGroupId && (
         <div
           aria-live="polite"
-          className="flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
+          className="motion-expand-enter flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-            <span>{progressText.heading}</span>
+            <StatusText text={progressText.heading} />
             {progressText.detail && (
               <span className="tabular-nums text-muted-foreground">{progressText.detail}</span>
             )}
@@ -571,6 +575,23 @@ export function ModsScreen() {
         </div>
       )}
 
+      {loading && items.length === 0 && (
+        <div className="flex flex-col gap-2.5" aria-busy="true" data-testid="mods-loading-skeleton">
+          <span className="sr-only">Loading your mods…</span>
+          {[0, 1, 2].map((idx) => (
+            <Card key={idx} className="gap-2 px-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-1 flex-col gap-2">
+                  <Skeleton className="h-4 w-44" />
+                  <Skeleton className="h-3.5 w-28" />
+                </div>
+                <Skeleton className="h-6 w-11 rounded-full" />
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
       {!loading && !loadFailed && items.length === 0 && scan && (
         <Card>
           <CardHeader>
@@ -694,12 +715,15 @@ export function ModsScreen() {
                         aria-label={`Files (${item.files.length.toLocaleString()}) in ${item.label}`}
                         onClick={() => toggleFiles(item.groupId)}
                       >
-                        {isOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                        <ChevronRight
+                          className={`transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}`}
+                          aria-hidden="true"
+                        />
                         Files ({item.files.length.toLocaleString()})
                       </Button>
                     </div>
                     {isOpen && (
-                      <div id={listId} className="flex flex-col gap-1 pl-6">
+                      <div id={listId} className="motion-expand-enter flex flex-col gap-1 pl-6">
                         <ul aria-label={`Files in ${item.label}`} className="flex flex-col gap-1">
                           {item.files.slice(0, FILE_LIST_CAP).map((file) => (
                             <li

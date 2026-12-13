@@ -121,9 +121,9 @@ export function SendToTyler() {
           )}
 
           {result?.status === 'saved' && (
-            <Alert variant="ok" className="gap-3 p-4">
+            <Alert variant="ok" className="motion-expand-enter gap-3 p-4">
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 size-5 shrink-0" strokeWidth={1.75} />
+                <CheckCircle2 className="motion-success-check mt-0.5 size-5 shrink-0" strokeWidth={1.75} />
                 <div className="flex flex-col gap-1">
                   <AlertTitle>Report saved on your Desktop</AlertTitle>
                   <AlertDescription className="space-y-1">

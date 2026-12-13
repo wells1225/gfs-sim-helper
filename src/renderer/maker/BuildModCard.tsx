@@ -21,6 +21,7 @@ import type {
   MakerBuildPreview,
   MakerProject
 } from '../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -336,9 +337,12 @@ export function BuildModCard({
           )}
 
           {buildStep.building && (
-            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <p
+              role="status"
+              className="motion-ai-shimmer motion-expand-enter flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
+            >
               <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-              Building and safety-checking your mod. This usually takes a moment…
+              <StatusText text="Building and safety-checking your mod. This usually takes a moment…" />
             </p>
           )}
         </CardContent>
@@ -366,12 +370,12 @@ export function BuildModCard({
 
   if (buildStep.phase === 'ready') {
     return (
-      <Card className="gap-4 border-severity-ok-border bg-card p-5 shadow-xs">
+      <Card className="motion-ai-reveal gap-4 border-severity-ok-border bg-card p-5 shadow-xs">
         <CardHeader className="gap-2 p-0">
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-severity-ok-bg text-severity-ok">
-                <Sparkles className="size-5" strokeWidth={1.75} aria-hidden="true" />
+                <SuccessCheck className="size-5" />
               </div>
               <div className="min-w-0 flex-1">
                 <CardTitle className="text-lg">Your mod is ready: {buildStep.project.title}</CardTitle>

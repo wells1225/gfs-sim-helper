@@ -1,8 +1,9 @@
-import { AlertTriangle, CheckCircle2, Info, RotateCcw, ShieldAlert, Undo2, Wrench } from 'lucide-react'
+import { AlertTriangle, Info, RotateCcw, ShieldAlert, Undo2, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Finding, FixId, FixOutcome, FixRefusal, JournalEntry, MakerProject, Progress } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
@@ -173,6 +174,7 @@ export function FindingActions({
         setState({ phase: 'done', entry, undone: false })
         if (entry.undo === 'can-undo') {
           toast(entry.summary, {
+            duration: 7000,
             description: 'A safety copy was made first. You can undo this anytime in History.',
             action: {
               label: 'Undo',
@@ -272,9 +274,9 @@ export function FindingActions({
     if (state.phase === 'running' || undoBusy) {
       const copy = progressCopy(progress)
       return (
-        <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/50 px-3.5 py-3">
+        <div className="motion-expand-enter flex flex-col gap-2 rounded-lg border border-border bg-muted/50 px-3.5 py-3">
           <div className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-            <span>{undoBusy && !progress ? 'Putting files back…' : copy.heading}</span>
+            <StatusText text={undoBusy && !progress ? 'Putting files back…' : copy.heading} />
             {copy.detail && <span className="tabular-nums text-muted-foreground">{copy.detail}</span>}
           </div>
           <ProgressBar value={copy.percent} aria-label={copy.heading} />
@@ -284,9 +286,9 @@ export function FindingActions({
 
     if (state.phase === 'done') {
       return (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-severity-ok-border bg-severity-ok-bg px-3.5 py-2.5 text-severity-ok">
+        <div className="motion-expand-enter flex flex-wrap items-center justify-between gap-3 rounded-lg border border-severity-ok-border bg-severity-ok-bg px-3.5 py-2.5 text-severity-ok">
           <div className="flex items-center gap-2 text-[0.9375rem] font-medium">
-            <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+            <SuccessCheck className="size-4 shrink-0" />
             <span>{state.undone ? 'Undone. Put back the way it was.' : state.entry.summary}</span>
           </div>
 

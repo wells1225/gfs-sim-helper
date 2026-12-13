@@ -15,6 +15,7 @@ import {
 import type { CcItemSort } from '../../shared/ccv2.ts'
 import { measuringLabel } from '../../shared/copy/ccperf.ts'
 import type { FixOutcome, Progress } from '../../shared/model.ts'
+import { CountPop, Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -473,10 +474,12 @@ export function CcInspectorScreen() {
       )}
 
       {building && (
-        <Card>
+        <Card className="motion-expand-enter">
           <CardHeader>
             <CardTitle>Looking through your custom content...</CardTitle>
-            <CardDescription>{progressLabel(buildProgress).label}</CardDescription>
+            <CardDescription>
+              <StatusText text={progressLabel(buildProgress).label} />
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <ProgressBar value={progressLabel(buildProgress).pct ?? 20} />
@@ -537,7 +540,8 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('items')}
               >
-                My custom content ({summary.items.toLocaleString()})
+                My custom content (
+                <CountPop value={summary.items}>{summary.items.toLocaleString()}</CountPop>)
               </Button>
               <Button
                 role="tab"
@@ -546,7 +550,8 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('library')}
               >
-                My Library ({summary.trayItems.toLocaleString()})
+                My Library (
+                <CountPop value={summary.trayItems}>{summary.trayItems.toLocaleString()}</CountPop>)
               </Button>
             </div>
             <div className="text-xs text-muted-foreground">
@@ -708,7 +713,10 @@ export function CcInspectorScreen() {
                           isSelected ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card hover:bg-accent/40'
                         }`}
                       >
-                        <div className="flex aspect-square w-full items-center justify-center bg-muted/40">
+                        <div className="motion-thumb-slot relative flex aspect-square w-full items-center justify-center bg-muted/40">
+                          {visibleKeys.has(`item:${item.id}`) && !(`item:${item.id}` in thumbs) && (
+                            <Skeleton className="absolute inset-0 z-10 rounded-none" />
+                          )}
                           {thumbUrl ? (
                             <img src={thumbUrl} alt={label} className="size-full object-cover" />
                           ) : item.kind === 'cas' ? (
@@ -849,7 +857,9 @@ export function CcInspectorScreen() {
                                 <div className="flex min-w-0 items-center gap-3">
                                   <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/50">
                                     {thumbUrl ? (
-                                      <img src={thumbUrl} alt={title} className="size-full object-cover" />
+                                      <img src={thumbUrl} alt={title} className="motion-image-reveal size-full object-cover" />
+                                    ) : visibleKeys.has(`item:${it.id}`) && !(`item:${it.id}` in thumbs) ? (
+                                      <Skeleton className="size-full rounded-none" />
                                     ) : it.kind === 'cas' ? (
                                       <Shirt className="size-5 text-muted-foreground" />
                                     ) : (
@@ -898,7 +908,9 @@ export function CcInspectorScreen() {
                       >
                         <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/50">
                           {thumbUrl ? (
-                            <img src={thumbUrl} alt={label} className="size-full object-cover" />
+                            <img src={thumbUrl} alt={label} className="motion-image-reveal size-full object-cover" />
+                          ) : visibleKeys.has(`tray:${t.id}:0`) && !(`tray:${t.id}:0` in thumbs) ? (
+                            <Skeleton className="size-full rounded-none" />
                           ) : t.kind === 'household' ? (
                             <Users className="size-6 text-muted-foreground" />
                           ) : t.kind === 'lot' ? (

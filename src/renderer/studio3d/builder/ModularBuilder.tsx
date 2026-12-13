@@ -2,6 +2,7 @@ import { Check, Hammer, LoaderCircle, Sparkles } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
@@ -47,6 +48,7 @@ export function ModularBuilder({
   const [open, setOpen] = useState(false)
   const [working, setWorking] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
   const busy = useRef(false)
   const lastDraftId = useRef<number | null>(null)
   const kind = MODULAR_KINDS[design.archetype]
@@ -83,6 +85,7 @@ export function ModularBuilder({
       })
       if (preview.eligibility.kind !== 'ok') {
         setProblem(BUILDER_NOT_READY)
+        triggerShake()
         return
       }
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
@@ -91,11 +94,14 @@ export function ModularBuilder({
         onCreated(result.project)
       } else if (result.status === 'failed' || result.status === 'ask-tyler') {
         setProblem(result.message)
+        triggerShake()
       } else {
         setProblem(BUILDER_TRY_AGAIN)
+        triggerShake()
       }
     } catch {
       setProblem(BUILDER_TRY_AGAIN)
+      triggerShake()
     } finally {
       busy.current = false
       setWorking(false)
@@ -116,7 +122,7 @@ export function ModularBuilder({
           </Button>
         </CardContent>
       ) : (
-        <CardContent className="space-y-5">
+        <CardContent className="motion-expand-enter space-y-5">
           <section aria-label="Step 1: what to make" className="space-y-2">
             <h3 className="font-medium">1. What should it be?</h3>
             <RadioGroup
@@ -170,7 +176,7 @@ export function ModularBuilder({
                             className="flex size-7 items-center justify-center rounded-full border-2 border-border focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-primary"
                             style={{ backgroundColor: material.hex }}
                           >
-                            {on && <Check className="size-3.5 text-white mix-blend-difference" aria-hidden="true" />}
+                            {on && <Check className="motion-check-pop size-3.5 text-white mix-blend-difference" aria-hidden="true" />}
                           </button>
                         )
                       })}
@@ -222,7 +228,7 @@ export function ModularBuilder({
           </div>
 
           {problem !== null && (
-            <Alert variant="warn">
+            <Alert variant="warn" className={shakeClassName}>
               <AlertDescription>{problem}</AlertDescription>
             </Alert>
           )}

@@ -187,6 +187,527 @@
   }
 }
 
+/* Cozy lightweight UI motion primitives (CSS transform & opacity only) */
+@keyframes motion-page-enter-a {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes motion-page-enter-b {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes motion-status-a {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes motion-status-b {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes motion-count-pop-a {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.92);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-count-pop-b {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.92);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-expand-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes motion-icon-swap {
+  from {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.24);
+  }
+  72% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-success-pop {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.85);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-success-draw {
+  from {
+    stroke-dashoffset: 18;
+    opacity: 0.4;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes motion-error-shake-a {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  45% {
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-2.5px);
+  }
+  88% {
+    transform: translateX(1.5px);
+  }
+}
+
+@keyframes motion-error-shake-b {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  45% {
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-2.5px);
+  }
+  88% {
+    transform: translateX(1.5px);
+  }
+}
+
+@keyframes motion-image-reveal {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-ai-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-ai-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes motion-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes motion-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes motion-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
+@keyframes motion-dialog-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes motion-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-confetti-burst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.5) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate3d(var(--confetti-dx), var(--confetti-dy), 0) scale(1) rotate(var(--confetti-rot));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--confetti-dx), calc(var(--confetti-dy) + 22px), 0) scale(0.85) rotate(calc(var(--confetti-rot) * 1.4));
+  }
+}
+
+.motion-page-enter-a {
+  animation: motion-page-enter-a 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-page-enter-b {
+  animation: motion-page-enter-b 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-status-a {
+  animation: motion-status-a 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-status-b {
+  animation: motion-status-b 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-count-pop-a {
+  animation: motion-count-pop-a 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-count-pop-b {
+  animation: motion-count-pop-b 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-expand-enter {
+  animation: motion-expand-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-icon-swap {
+  display: inline-flex;
+  animation: motion-icon-swap 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-heart-pop {
+  animation: motion-heart-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.motion-check-pop {
+  animation: motion-check-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+
+.motion-success-check {
+  animation: motion-success-pop 260ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+
+.motion-success-mark {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 0;
+  animation: motion-success-draw 280ms 70ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+
+.motion-error-shake-a {
+  animation: motion-error-shake-a 300ms ease-out 1;
+}
+
+.motion-error-shake-b {
+  animation: motion-error-shake-b 300ms ease-out 1;
+}
+
+.motion-image-reveal,
+.motion-thumb-slot > img {
+  animation: motion-image-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-ai-reveal {
+  animation: motion-ai-reveal 280ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+
+.motion-ai-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.motion-ai-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklch, var(--primary) 9%, transparent) 50%,
+    transparent 100%
+  );
+  animation: motion-ai-shimmer 2.2s ease-in-out infinite;
+}
+
+.motion-skeleton {
+  animation: motion-skeleton-pulse 1.6s ease-in-out infinite;
+}
+
+.motion-progress-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.motion-progress-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, oklch(1 0 0 / 24%) 50%, transparent 100%);
+  animation: motion-ai-shimmer 1.8s ease-in-out infinite;
+}
+
+.motion-progress-indeterminate {
+  width: 45%;
+  animation: motion-progress-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.motion-dropdown-content[data-state='open'] {
+  animation: motion-dropdown-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-dropdown-content[data-state='closed'] {
+  animation: motion-dropdown-out 110ms ease-in both;
+}
+
+.motion-dialog-overlay[data-state='open'] {
+  animation: motion-dialog-overlay-in 150ms ease-out both;
+}
+
+.motion-dialog-inner {
+  animation: motion-dialog-in 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-accordion-content[data-state='open'] > div {
+  animation: motion-expand-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.motion-confetti-piece {
+  animation: motion-confetti-burst 1050ms cubic-bezier(0.2, 0.85, 0.3, 1) 1 forwards;
+}
+
+/* Primary nav active pill indicator (transform-only) */
+.motion-nav-item {
+  position: relative;
+}
+
+.motion-nav-item::after {
+  content: '';
+  position: absolute;
+  right: 0.625rem;
+  bottom: 0.2rem;
+  left: 0.625rem;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--primary);
+  opacity: 0;
+  transform: scaleX(0.35);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+  pointer-events: none;
+}
+
+.motion-nav-item[aria-current='page']::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+/* Saved creation card stack hover (settles flat while 3D viewer is open so viewer controls stay rock-steady) */
+.motion-creation-card-wrap {
+  position: relative;
+}
+
+.motion-creation-card-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background-color: var(--muted);
+  opacity: 0;
+  transform: translate3d(0, 0, 0) scale(0.985);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  pointer-events: none;
+}
+
+.motion-creation-card {
+  position: relative;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+
+.motion-creation-card-wrap[data-open='false']:hover::before,
+.motion-creation-card-wrap[data-open='false']:focus-within::before {
+  opacity: 0.85;
+  transform: translate3d(4px, 5px, 0) scale(0.992);
+}
+
+.motion-creation-card-wrap[data-open='false']:hover > .motion-creation-card,
+.motion-creation-card-wrap[data-open='false']:focus-within > .motion-creation-card {
+  transform: translate3d(0, -2px, 0);
+}
+
+/* Bounded mouse 3D tilt container for static furniture previews */
+.motion-tilt-preview {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-style: preserve-3d;
+}
+
+.motion-tilt-preview[data-tilting='true'] {
+  transition: transform 80ms linear;
+}
+
+/* Sonner toast polish: preserve Sonner's own transform: var(--y) stacking/positioning; only tune easing & undo button */
+[data-sonner-toast] {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, height 260ms ease, box-shadow 200ms ease !important;
+}
+
+[data-sonner-toast][data-styled='true'] [data-description] {
+  color: var(--muted-foreground) !important;
+}
+
+[data-sonner-toast][data-styled='true'] [data-button] {
+  transition: opacity 160ms ease, transform 120ms ease !important;
+}
+
+[data-sonner-toast][data-styled='true'] [data-button]:active {
+  transform: scale(0.97);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -198,4 +719,43 @@
     transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
+
+  .motion-ai-shimmer::after,
+  .motion-progress-sheen::after {
+    display: none !important;
+  }
+
+  .motion-creation-card-wrap::before {
+    display: none !important;
+  }
+
+  .motion-creation-card-wrap[data-open='false']:hover > .motion-creation-card,
+  .motion-creation-card-wrap[data-open='false']:focus-within > .motion-creation-card,
+  .motion-tilt-preview {
+    transform: none !important;
+  }
+}
+
+html[data-reduce-motion='true'] *,
+html[data-reduce-motion='true'] *::before,
+html[data-reduce-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-reduce-motion='true'] .motion-ai-shimmer::after,
+html[data-reduce-motion='true'] .motion-progress-sheen::after {
+  display: none !important;
+}
+
+html[data-reduce-motion='true'] .motion-creation-card-wrap::before {
+  display: none !important;
+}
+
+html[data-reduce-motion='true'] .motion-creation-card-wrap[data-open='false']:hover > .motion-creation-card,
+html[data-reduce-motion='true'] .motion-creation-card-wrap[data-open='false']:focus-within > .motion-creation-card,
+html[data-reduce-motion='true'] .motion-tilt-preview {
+  transform: none !important;
 }

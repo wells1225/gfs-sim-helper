@@ -7,6 +7,7 @@ import type {
   Studio3dAddonStatus,
   Studio3dComponentStatus
 } from '../../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.tsx'
 import { Badge } from '../../components/ui/badge.tsx'
 import { Button } from '../../components/ui/button.tsx'
@@ -25,7 +26,7 @@ function stateBadge(item: Studio3dComponentStatus) {
     case 'installed':
       return (
         <Badge variant="secondary" className="gap-1">
-          <CheckCircle2 className="size-3" aria-hidden="true" /> Installed
+          <CheckCircle2 className="motion-check-pop size-3" aria-hidden="true" /> Installed
         </Badge>
       )
     case 'needs-update':
@@ -35,11 +36,23 @@ function stateBadge(item: Studio3dComponentStatus) {
     case 'failed':
       return <Badge variant="outline">Did not finish</Badge>
     case 'downloading':
-      return <Badge variant="outline">Downloading…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Downloading…" />
+        </Badge>
+      )
     case 'unpacking':
-      return <Badge variant="outline">Unpacking…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Unpacking…" />
+        </Badge>
+      )
     case 'checking':
-      return <Badge variant="outline">Checking…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Checking…" />
+        </Badge>
+      )
     default:
       return null
   }
@@ -278,9 +291,9 @@ export function AddonSetup() {
                   </div>
                 </div>
                 {active && (
-                  <div className="flex flex-col gap-1" data-testid="studio3d-addon-progress">
+                  <div className="motion-expand-enter flex flex-col gap-1" data-testid="studio3d-addon-progress">
                     <Progress value={progressValue(progress)} aria-label={`${item.name} progress`} />
-                    <span className="text-xs tabular-nums text-muted-foreground">{progressLabel(progress)}</span>
+                    <StatusText text={progressLabel(progress)} className="text-xs tabular-nums text-muted-foreground" />
                   </div>
                 )}
               </li>
@@ -361,7 +374,7 @@ export function AddonSetup() {
         )}
         {allReady && !installing && !status.interrupted && (
           <p className="flex items-center gap-1.5 text-sm text-severity-ok" role="status">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
+            <SuccessCheck className="size-4" />
             Your 3D tools are ready.
           </p>
         )}

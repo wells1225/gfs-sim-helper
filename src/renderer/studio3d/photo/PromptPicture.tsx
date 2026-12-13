@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApi } from '../../api.tsx'
+import { StatusText, TiltPreview } from '../../components/motion/MotionPrimitives.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { cn } from '../../lib/utils.ts'
@@ -247,13 +248,29 @@ export function PromptPicture({
       </div>
       {status && (
         <p role="status" className="text-sm">
-          {status}
+          <StatusText text={status} />
         </p>
+      )}
+      {run.kind === 'rendering' && !active && (
+        <div
+          aria-hidden="true"
+          data-testid="prompt-picture-generating"
+          className="motion-ai-shimmer flex aspect-square w-full max-w-64 items-center justify-center rounded-lg border border-border bg-card/70 p-4 text-center text-xs text-muted-foreground"
+        >
+          Drawing your picture on this PC…
+        </div>
       )}
       {active && (
         <div className="space-y-3">
           <p className="text-sm font-medium">{several ? `Selected: Option ${active.number}` : 'Selected picture'}</p>
-          <img className="aspect-square w-full max-w-96 rounded-md border object-contain" src={active.picture.thumbnail} alt={active.picture.name} />
+          <TiltPreview className="block w-full max-w-96">
+            <img
+              key={active.id}
+              className="motion-ai-reveal aspect-square w-full rounded-md border object-contain"
+              src={active.picture.thumbnail}
+              alt={active.picture.name}
+            />
+          </TiltPreview>
           {several && (
             <div role="group" aria-label="Picture options" className="flex flex-wrap gap-2">
               {choices.list.map((variation) => (
@@ -263,11 +280,11 @@ export function PromptPicture({
                   aria-pressed={variation.id === active.id}
                   onClick={() => setChoices((now) => ({ ...now, activeId: variation.id }))}
                   className={cn(
-                    'flex flex-col items-center gap-1 rounded-md border-2 p-1 text-xs',
+                    'flex flex-col items-center gap-1 rounded-md border-2 p-1 text-xs transition-colors',
                     variation.id === active.id ? 'border-primary ring-2 ring-primary' : 'border-transparent hover:border-border'
                   )}
                 >
-                  <img className="size-20 rounded object-contain" src={variation.picture.thumbnail} alt="" />
+                  <img className="motion-image-reveal size-20 rounded object-contain" src={variation.picture.thumbnail} alt="" />
                   Option {variation.number}
                 </button>
               ))}

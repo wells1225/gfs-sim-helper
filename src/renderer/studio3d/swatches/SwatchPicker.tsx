@@ -2,6 +2,7 @@ import { Check, LoaderCircle, Plus, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { Studio3dProject, Studio3dSwatchSpec } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { cn } from '@/lib/utils'
@@ -38,6 +39,7 @@ export function SwatchPicker({
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [addedWhileInGame, setAddedWhileInGame] = useState(false)
+  const { triggerShake, shakeClassName } = useErrorShake()
   // Whether it is in her game comes from the list, which checks History; a color save answers from Sims Helper's own
   // copy, which still says so after she has used Undo.
   const inGame = given.status === 'installed'
@@ -82,6 +84,7 @@ export function SwatchPicker({
   async function add(spec: Studio3dSwatchSpec) {
     if (hasColor(project, spec.colorHex)) {
       setProblem(ALREADY)
+      triggerShake()
       return
     }
     const lower = spec.colorHex.toLowerCase()
@@ -138,7 +141,7 @@ export function SwatchPicker({
                   className="flex size-6 items-center justify-center rounded-full border border-black/10 dark:border-white/20"
                   style={{ backgroundColor: swatch.colorHex }}
                 >
-                  {on && <Check className="size-3.5 text-white mix-blend-difference" />}
+                  {on && <Check className="motion-check-pop size-3.5 text-white mix-blend-difference" />}
                 </span>
                 {swatch.name}
               </button>
@@ -166,7 +169,7 @@ export function SwatchPicker({
       {full && <p className="text-sm text-muted-foreground">That’s {SWATCHES_AT_MOST} colors, the most one creation can have.</p>}
 
       {adding && !full && (
-        <div className="space-y-3 rounded-xl border border-border bg-muted/40 p-3">
+        <div className="motion-expand-enter space-y-3 rounded-xl border border-border bg-muted/40 p-3">
           <p className="text-sm font-medium">Cozy colors</p>
           <div className="flex flex-wrap gap-2">
             {COZY_PALETTE.map((color) => {
@@ -232,7 +235,7 @@ export function SwatchPicker({
         </p>
       )}
       {problem !== null && (
-        <p className="text-sm text-destructive" role="alert">
+        <p className={cn('text-sm text-destructive', shakeClassName)} role="alert">
           {problem}
         </p>
       )}

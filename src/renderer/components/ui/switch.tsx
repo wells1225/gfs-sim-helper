@@ -15,7 +15,7 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
         className={cn(
-          'pointer-events-none block size-5 rounded-full bg-card shadow-xs transition-transform data-[state=checked]:translate-x-5 data-[state=unchecked]:translate-x-0.5'
+          'pointer-events-none block size-5 rounded-full bg-card shadow-xs transition-transform duration-180 ease-out data-[state=checked]:translate-x-5 data-[state=unchecked]:translate-x-0.5'
         )}
       />
     </SwitchPrimitive.Root>

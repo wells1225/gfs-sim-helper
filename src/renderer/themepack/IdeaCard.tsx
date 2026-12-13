@@ -1,5 +1,6 @@
-import { CheckCircle2, Info, LoaderCircle, Send, Sparkles, X } from 'lucide-react'
+import { Info, LoaderCircle, Send, Sparkles, X } from 'lucide-react'
 import type { ThemePackPlanOutcome, ThemePackPreview } from '../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card } from '../components/ui/card.tsx'
@@ -43,9 +44,9 @@ function Outcome({ outcome, onAskTyler }: { outcome: ThemePackPlanOutcome; onAsk
   switch (outcome.status) {
     case 'ready':
       return (
-        <Alert variant="ok">
+        <Alert variant="ok" className="motion-ai-reveal">
           <AlertTitle className="flex items-center gap-2">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
+            <SuccessCheck className="size-4" />
             {outcome.pack.title} is ready
           </AlertTitle>
           <AlertDescription>
@@ -223,10 +224,13 @@ export function IdeaCard({ idea, step, canUse, checkError, onIdeaChange, onCheck
       {step.phase === 'confirm' && <Confirm preview={step.preview} onPlan={onPlan} onChangeIdea={onChangeIdea} onAskTyler={onAskTyler} />}
 
       {step.phase === 'planning' && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 p-4">
+        <div
+          role="status"
+          className="motion-ai-shimmer motion-expand-enter flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 p-4"
+        >
           <span className="inline-flex items-center gap-2 text-sm text-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-            Planning your pack… This can take a few minutes.
+            <StatusText text="Planning your pack… This can take a few minutes." />
           </span>
           <Button variant="outline" size="sm" onClick={onCancelPlan}>
             <X className="size-4" strokeWidth={1.75} aria-hidden="true" />
