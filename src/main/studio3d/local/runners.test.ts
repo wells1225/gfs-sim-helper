@@ -815,11 +815,19 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     expect(pyArgs[pyArgs.indexOf('--triposr-dir') + 1]).toBe(join(w.paths.toolsDir, 'triposr'))
     expect(pyArgs[pyArgs.indexOf('--weights-dir') + 1]).toBe(weightsDir)
     expect(pyArgs[pyArgs.indexOf('--dino-config') + 1]).toBe(join(dinoDir, 'config.json'))
+    const jobWorkDir = pyArgs[pyArgs.indexOf('--work-dir') + 1]!
+    expect(pyArgs[pyArgs.indexOf('--hf-cache-dir') + 1]).toBe(join(jobWorkDir, 'hf-cache'))
     expect(pyArgs[pyArgs.indexOf('--mc-resolution') + 1]).toBe('192')
     expect(pyArgs[pyArgs.indexOf('--chunk-size') + 1]).toBe('4096')
 
-    // Harness enforces weights_only=True, offline hf_hub_download, and yaml.safe_load omegaconf shim
+    // Harness enforces weights_only=True, offline hf_hub_download, yaml.safe_load omegaconf shim,
+    // and sandbox-safe USERNAME / TORCHINDUCTOR_CACHE_DIR / HF_HOME / TRANSFORMERS_CACHE before torch import
     const harness = buildTripoSrHarnessSource()
+    expect(harness).toContain('os.environ.setdefault("USERNAME", "sandbox")')
+    expect(harness).toContain('os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR"')
+    expect(harness).toContain('os.environ["HF_HOME"]')
+    expect(harness).toContain('os.environ["TRANSFORMERS_CACHE"]')
+    expect(harness.indexOf('_configure_offline_env(')).toBeLessThan(harness.indexOf('import torch'))
     expect(harness).toContain('_install_safe_torch_load')
     expect(harness).toContain('kwargs["weights_only"] = True')
     expect(harness).toContain('_install_offline_hf_hub')

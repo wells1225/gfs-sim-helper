@@ -41,7 +41,10 @@ const PYTHON_PROBE_MEMORY_MB = 4096
 // --help loads no model and no CUDA kernels; a token floor so admit.ts still asks the game and the GPU first.
 const TRELLIS_PROBE_VRAM_BYTES = 256 * 1024 * 1024
 const PYTHON_PROBE_CODE = [
-  'import sys, torch, torchvision, mcubes, numpy, scipy, trimesh, transformers, tokenizers, huggingface_hub, PIL, einops, yaml',
+  'import os, sys',
+  'os.environ.setdefault("USERNAME", "sandbox")',
+  'os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.environ.get("TEMP", "."))',
+  'import torch, torchvision, mcubes, numpy, scipy, trimesh, transformers, tokenizers, huggingface_hub, PIL, einops, yaml',
   'assert sys.version_info[:2] == (3, 11)',
   'assert "sm_120" in torch.cuda.get_arch_list()'
 ].join('; ')
