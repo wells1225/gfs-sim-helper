@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodePng } from '../package/png.ts'
 import type { JobManager, JobRequest } from '../run/jobs.ts'
-import { createPictureRunner, pictureTool } from './prompt-picture.ts'
+import { buildPicturePrompt, createPictureRunner, pictureRequest, pictureTool } from './prompt-picture.ts'
 
 const closed = { gameState: async () => 'not-running' as const }
 const req = { jobId: 'pic-1', prompt: 'ceramic lamp --output bad.png' }
@@ -75,10 +75,35 @@ describe('local picture', () => {
     const args = request.args({ inputDir: '/input', workDir: '/work' })
     expect(args).toContain(join('/input', 'subject.txt'))
     expect(args.join(' ')).not.toContain('bad.png')
-    expect(args.join(' ')).toContain('--type f16 --width 512 --height 512 --steps 1')
+    expect(args.join(' ')).toContain('--type f16 --width 512 --height 512 --steps 4 --sampling-method euler_a --cfg-scale 1')
+    expect(args.join(' ')).toContain('--clip-on-cpu --vae-on-cpu')
     expect(request.inputs[0]?.data).toContain(req.prompt)
     expect(read).toHaveBeenCalledWith(join('/work', 'picture.png'), 4194304)
     expect(jobs.cleanup).toHaveBeenCalledWith('sandbox')
+  })
+
+  it('front-loads a zoomed-out full-object framing that suits any object', () => {
+    const text = buildPicturePrompt('  blue ceramic vase  ')
+    expect(text.startsWith('Wide full-length studio product photo, zoomed out with generous white margin on all sides, single blue ceramic vase,')).toBe(true)
+    expect(text).toContain('entire object fully visible from top to bottom inside the frame')
+    expect(text.endsWith('plain white background')).toBe(true)
+    expect(text).not.toMatch(/\b(?:legs?|feet|person|people)\b/i)
+    expect(text.split(/[\s,]+/).filter(Boolean).length).toBeLessThan(50)
+  })
+
+  it('gives each sequential render its own positive seed and keeps the seed it was given', async () => {
+    const { jobs, runner } = fixture(png(512))
+    await runner.render(req)
+    await runner.render({ ...req, jobId: 'pic-2' })
+    const seeds = vi.mocked(jobs.start).mock.calls.map(([request]) => {
+      const args = request.args({ inputDir: '/input', workDir: '/work' })
+      return Number(args[args.indexOf('--seed') + 1])
+    })
+    expect(seeds).toHaveLength(2)
+    for (const seed of seeds) expect(Number.isInteger(seed) && seed > 0).toBe(true)
+    expect(seeds[0]).not.toBe(seeds[1])
+    const fixed = pictureRequest(tool, 'lamp', 7).args({ inputDir: '/input', workDir: '/work' })
+    expect(fixed.slice(fixed.indexOf('--seed'), fixed.indexOf('--seed') + 2)).toEqual(['--seed', '7'])
   })
 
   it.each([null, new Uint8Array([0]), png(1)])('rejects missing, invalid or wrong-sized output and cleans up', async (bytes) => {

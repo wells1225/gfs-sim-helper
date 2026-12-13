@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { IpcInvoke } from '../../../shared/ipc.ts'
@@ -38,7 +39,22 @@ export async function pictureTool(paths: AddonPaths, cancelled: () => boolean) {
   return { toolDir, exe: { ...launcher, path: join(paths.toolsDir, launcher.path) } }
 }
 
-export function pictureRequest(tool: NonNullable<Awaited<ReturnType<typeof pictureTool>>>, prompt: string): JobRequest {
+export const PICTURE_STEPS = 4
+
+// Object-neutral on purpose: naming legs or feet makes vases and lamps grow them. Stays well under CLIP's 77 tokens.
+export function buildPicturePrompt(prompt: string): string {
+  return (
+    'Wide full-length studio product photo, zoomed out with generous white margin on all sides, single ' +
+    prompt.trim() +
+    ', entire object fully visible from top to bottom inside the frame, centered, three-quarter view, plain white background'
+  )
+}
+
+export function pictureRequest(
+  tool: NonNullable<Awaited<ReturnType<typeof pictureTool>>>,
+  prompt: string,
+  seed = randomInt(1, 0x7fffffff)
+): JobRequest {
   return {
     ...tool,
     kind: 'gpu-tool',
@@ -47,10 +63,7 @@ export function pictureRequest(tool: NonNullable<Awaited<ReturnType<typeof pictu
     timeSec: 300,
     vramBytesNeeded: 4 * 1024 ** 3,
     inputs: [
-      {
-        name: 'subject.txt',
-        data: 'Product photo of a single ' + prompt + ', full object, centered, three-quarter view, plain white background'
-      }
+      { name: 'subject.txt', data: buildPicturePrompt(prompt) }
     ],
     harness: [],
     args: ({ inputDir, workDir }) => [
@@ -67,13 +80,13 @@ export function pictureRequest(tool: NonNullable<Awaited<ReturnType<typeof pictu
       '--height',
       '512',
       '--steps',
-      '1',
+      String(PICTURE_STEPS),
       '--sampling-method',
       'euler_a',
       '--cfg-scale',
       '1',
       '--seed',
-      '-1',
+      String(seed),
       '--clip-on-cpu',
       '--vae-on-cpu'
     ]

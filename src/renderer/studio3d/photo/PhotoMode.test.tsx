@@ -1,20 +1,26 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { IpcInvoke } from '../../../shared/ipc.ts'
 import type { Studio3dCreatePreview, Studio3dCreateResult, Studio3dProject } from '../../../shared/model.ts'
 import { ApiProvider } from '../../api.tsx'
-import { fakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
+import { fakeApi, type FakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
+import { reencodeToPng } from '../picture/reencode.ts'
 import { adjustPng } from './adjust.ts'
 import { PhotoMode } from './PhotoMode.tsx'
 import { GAME_OPEN, NEEDS_SETUP, NOT_READY, PHOTO_STEPS, STOPPED, stepOf, toneFilter } from './words.ts'
 
 const REENCODED = new Uint8Array([137, 80, 78, 71, 1])
 const ADJUSTED = new Uint8Array([137, 80, 78, 71, 2])
+// A local option's bytes are [7, n]. The fake re-encoder passes them through so each option stays traceable.
+const option = (n: number) => new Uint8Array([7, n])
+const thumbOf = (n: number) => 'data:image/png;base64,OPT' + n
 
 vi.mock('../picture/reencode.ts', () => ({
   LONGEST_SIDE: 1024,
   reencodeToPng: vi.fn(async (bytes: Uint8Array) => {
     if (bytes[0] === 0) throw new Error('not a picture')
+    if (bytes[0] === 7) return { png: bytes, width: 512, height: 512, thumbnail: 'data:image/png;base64,OPT' + bytes[1] }
     return { png: REENCODED, width: 4, height: 2, thumbnail: 'data:image/png;base64,AAAA' }
   })
 }))
@@ -60,6 +66,191 @@ async function pickPhoto(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Choose a photo' }))
   await screen.findByRole('img', { name: 'Your photo: blue vase' })
 }
+
+type LocalPicture = IpcInvoke['studio3d:local-picture']
+
+// Local renders that wait until the test answers them, one by one.
+function heldPictures() {
+  const held: { req: LocalPicture['req']; answer: (res: LocalPicture['res']) => void }[] = []
+  return {
+    held,
+    render: (req: LocalPicture['req']) => new Promise<LocalPicture['res']>((answer) => held.push({ req, answer }))
+  }
+}
+
+function countedPictures() {
+  let made = 0
+  return async (): Promise<LocalPicture['res']> => ({ status: 'ready', png: option(++made) })
+}
+
+const localCalls = (api: FakeApi) => api.calls.filter((c) => c.channel === 'studio3d:local-picture')
+const sentPng = (api: FakeApi) => (api.calls.find((c) => c.channel === 'studio3d:create-preview')?.req as { imagePng: Uint8Array } | undefined)?.imagePng
+const largePreview = () => screen.getByRole('img', { name: 'blue vase' })
+const optionButton = (n: number) => screen.getByRole('button', { name: `Option ${n}` })
+const MAKE_3D: FakeApiAnswers = { 'studio3d:create-preview': preview({ kind: 'ok' }), 'studio3d:create': { status: 'ready', project: PROJECT } }
+
+async function describeVase(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText('Describe one object'), 'blue vase')
+}
+
+async function useInPhotoTo3d(user: ReturnType<typeof userEvent.setup>, api: FakeApi) {
+  await user.click(screen.getByRole('button', { name: 'Use in Photo to 3D' }))
+  await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+  await waitFor(() => expect(sentPng(api)).toBeDefined())
+  return sentPng(api)
+}
+
+describe('PromptPicture options', () => {
+  it('makes three options strictly one after another and hands the one she picks to Photo to 3D', async () => {
+    const user = userEvent.setup()
+    const pictures = heldPictures()
+    const { api } = renderPhoto({ 'studio3d:local-picture': pictures.render, ...MAKE_3D })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    for (let n = 1; n <= 3; n++) {
+      await waitFor(() => expect(pictures.held).toHaveLength(n))
+      expect(screen.getByRole('status')).toHaveTextContent(`Making option ${n} of 3…`)
+      await act(async () => {})
+      expect(localCalls(api)).toHaveLength(n)
+      await act(async () => pictures.held[n - 1]!.answer({ status: 'ready', png: option(n) }))
+    }
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use in Photo to 3D' })).toBeEnabled())
+    const jobIds = pictures.held.map((h) => h.req.jobId)
+    expect(new Set(jobIds).size).toBe(3)
+    for (const jobId of jobIds) expect(jobId).toMatch(/^pic-/)
+    expect(pictures.held.map((h) => h.req.prompt)).toEqual(['blue vase', 'blue vase', 'blue vase'])
+    expect(reencodeToPng).toHaveBeenCalledWith(option(3), 512)
+
+    const group = screen.getByRole('group', { name: 'Picture options' })
+    expect(group.querySelectorAll('button')).toHaveLength(3)
+    expect(optionButton(1)).toHaveAttribute('aria-pressed', 'true')
+    expect(largePreview()).toHaveAttribute('src', thumbOf(1))
+    await user.click(optionButton(2))
+    expect(optionButton(2)).toHaveAttribute('aria-pressed', 'true')
+    expect(optionButton(1)).toHaveAttribute('aria-pressed', 'false')
+    expect(largePreview()).toHaveAttribute('src', thumbOf(2))
+    expect(screen.getByText('Selected: Option 2')).toBeInTheDocument()
+    expectPlainWords()
+
+    expect(await useInPhotoTo3d(user, api)).toEqual(option(2))
+    expect(screen.getByText('Option 2 selected below. Choose what it is and give it a name.')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Picture options' })).toBeInTheDocument()
+    expect(localCalls(api)).toHaveLength(3)
+  })
+
+  it('keeps only the newest four options and a valid selection', async () => {
+    const user = userEvent.setup()
+    renderPhoto({ 'studio3d:local-picture': countedPictures() })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    await screen.findByRole('button', { name: 'Option 3' })
+    await user.click(screen.getByRole('button', { name: 'Make another option' }))
+    await screen.findByRole('button', { name: 'Option 4' })
+    await user.click(screen.getByRole('button', { name: 'Make another option' }))
+    await screen.findByRole('button', { name: 'Option 5' })
+    expect(screen.queryByRole('button', { name: 'Option 1' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'Picture options' }).querySelectorAll('button')).toHaveLength(4)
+    expect(screen.getAllByRole('button', { pressed: true })).toEqual([optionButton(5)])
+    expect(largePreview()).toHaveAttribute('src', thumbOf(5))
+  })
+
+  it('adds one more option on Make another option and selects it', async () => {
+    const user = userEvent.setup()
+    renderPhoto({ 'studio3d:local-picture': countedPictures() })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make picture on this PC' }))
+    await screen.findByRole('img', { name: 'blue vase' })
+    expect(screen.getByText('Selected picture')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Picture options' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Make another option' }))
+    await screen.findByRole('button', { name: 'Option 2' })
+    expect(optionButton(1)).toHaveAttribute('aria-pressed', 'false')
+    expect(optionButton(2)).toHaveAttribute('aria-pressed', 'true')
+    expect(largePreview()).toHaveAttribute('src', thumbOf(2))
+    expectPlainWords()
+  })
+
+  it('clears every option and the status when she changes the words', async () => {
+    const user = userEvent.setup()
+    renderPhoto({ 'studio3d:local-picture': countedPictures() })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    await screen.findByRole('button', { name: 'Option 3' })
+    await user.type(screen.getByLabelText('Describe one object'), 's')
+    expect(screen.queryByRole('group', { name: 'Picture options' })).toBeNull()
+    expect(screen.queryByRole('img', { name: /blue vase/ })).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Make picture on this PC' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Make picture on this PC' }))
+    await user.click(await screen.findByRole('button', { name: 'Make another option' }))
+    await screen.findByRole('button', { name: 'Option 2' })
+    expect(optionButton(1)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Option 3' })).toBeNull()
+  })
+
+  it('stops a batch on Cancel during option 2, never starts option 3, and keeps option 1 usable', async () => {
+    const user = userEvent.setup()
+    const pictures = heldPictures()
+    const { api } = renderPhoto({ 'studio3d:local-picture': pictures.render, 'studio3d:job-cancel': { status: 'cancelled' }, ...MAKE_3D })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    await waitFor(() => expect(pictures.held).toHaveLength(1))
+    await act(async () => pictures.held[0]!.answer({ status: 'ready', png: option(1) }))
+    await waitFor(() => expect(pictures.held).toHaveLength(2))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.find((c) => c.channel === 'studio3d:job-cancel')?.req).toEqual({ jobId: pictures.held[1]!.req.jobId })
+    expect(screen.getByRole('button', { name: 'Stopping…' })).toBeDisabled()
+    await act(async () => pictures.held[1]!.answer({ status: 'failed', message: 'Picture stopped. You can try again.' }))
+    expect(await screen.findByText('Stopped after 1 option. You can still use what finished below.')).toBeInTheDocument()
+    await act(async () => {})
+    expect(localCalls(api)).toHaveLength(2)
+    expect(largePreview()).toHaveAttribute('src', thumbOf(1))
+    expectPlainWords()
+    expect(await useInPhotoTo3d(user, api)).toEqual(option(1))
+    expect(localCalls(api)).toHaveLength(2)
+  })
+
+  it('lets her press Cancel again when stopping did not go through, and still starts no further option', async () => {
+    const user = userEvent.setup()
+    const pictures = heldPictures()
+    let tries = 0
+    const { api } = renderPhoto({
+      'studio3d:local-picture': pictures.render,
+      'studio3d:job-cancel': () => {
+        tries += 1
+        if (tries === 1) throw new Error('ipc down')
+        return { status: 'cancelled' as const }
+      }
+    })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    await waitFor(() => expect(pictures.held).toHaveLength(1))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText('Couldn’t stop yet. Try again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    await act(async () => pictures.held[0]!.answer({ status: 'ready', png: option(1) }))
+    expect(await screen.findByText('Stopped after 1 option. You can still use what finished below.')).toBeInTheDocument()
+    expect(localCalls(api)).toHaveLength(1)
+  })
+
+  it('stops the batch when option 2 fails and keeps option 1 usable', async () => {
+    const user = userEvent.setup()
+    const pictures = heldPictures()
+    const gameOpened = 'Save and close The Sims 4, then try again. Keep it closed until the job finishes.'
+    const { api } = renderPhoto({ 'studio3d:local-picture': pictures.render, ...MAKE_3D })
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make 3 options' }))
+    await waitFor(() => expect(pictures.held).toHaveLength(1))
+    await act(async () => pictures.held[0]!.answer({ status: 'ready', png: option(1) }))
+    await waitFor(() => expect(pictures.held).toHaveLength(2))
+    await act(async () => pictures.held[1]!.answer({ status: 'failed', message: gameOpened }))
+    expect(await screen.findByText(`Made 1 of 3 options before stopping: ${gameOpened}`)).toBeInTheDocument()
+    await act(async () => {})
+    expect(localCalls(api)).toHaveLength(2)
+    expectPlainWords()
+    expect(await useInPhotoTo3d(user, api)).toEqual(option(1))
+  })
+})
 
 describe('PhotoMode', () => {
   it('keeps a local render separate until she explicitly chooses Photo to 3D', async () => {
