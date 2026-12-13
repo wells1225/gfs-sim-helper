@@ -26,13 +26,33 @@ export interface ChairDraftInput {
 }
 
 type Rgb = readonly [number, number, number]
+type Lab = readonly [number, number, number]
 
-const MATERIAL_RGB: readonly { id: string; rgb: Rgb }[] = MODULAR_MATERIALS.map((m) => ({
+/** Converts sRGB (0..255) to CIELAB (D65) so hue, chroma and lightness can be weighted cleanly. */
+function rgbToLab(rgb: Rgb): Lab {
+  const linear = (channel: number): number => {
+    const s = Math.max(0, Math.min(255, channel)) / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const r = linear(rgb[0])
+  const g = linear(rgb[1])
+  const b = linear(rgb[2])
+  const x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+  const y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b
+  const z = (0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883
+  const f = (t: number): number => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116)
+  const fx = f(x)
+  const fy = f(y)
+  const fz = f(z)
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)]
+}
+
+const MATERIAL_LAB: readonly { id: string; lab: Lab }[] = MODULAR_MATERIALS.map((m) => ({
   id: m.id,
-  rgb: [parseInt(m.hex.slice(1, 3), 16), parseInt(m.hex.slice(3, 5), 16), parseInt(m.hex.slice(5, 7), 16)] as const
+  lab: rgbToLab([parseInt(m.hex.slice(1, 3), 16), parseInt(m.hex.slice(3, 5), 16), parseInt(m.hex.slice(5, 7), 16)])
 }))
 
-/** Redmean perceptual RGB distance: accurate for fabric/wood/metal swatches with zero dependencies. */
+/** Redmean perceptual RGB distance for fast border-background separation in thumbnail sampling. */
 function rgbDistance(a: Rgb, b: Rgb): number {
   const rMean = (a[0] + b[0]) * 0.5
   const dr = a[0] - b[0]
@@ -41,12 +61,32 @@ function rgbDistance(a: Rgb, b: Rgb): number {
   return Math.sqrt((2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db)
 }
 
+/**
+ * Hue-preserving CIELAB distance: for neutral samples (low C*) lightness carries full weight;
+ * for chromatic samples (fabrics under shadow/highlight) lightness is de-weighted and hue is
+ * emphasized so shaded/muted colors keep their hue family rather than drifting across hues.
+ */
+function swatchDistance(sample: Lab, target: Lab): number {
+  const dL = sample[0] - target[0]
+  const da = sample[1] - target[1]
+  const db = sample[2] - target[2]
+  const cSample = Math.hypot(sample[1], sample[2])
+  const cTarget = Math.hypot(target[1], target[2])
+  const dC = cSample - cTarget
+  const dH2 = Math.max(0, da * da + db * db - dC * dC)
+  const chromaFactor = Math.min(1, cSample / 18)
+  const wL = 1 - 0.55 * chromaFactor
+  const wH = 1 + 1.25 * chromaFactor
+  return Math.sqrt(wL * wL * dL * dL + dC * dC + wH * wH * dH2)
+}
+
 /** Closest modular material id to an RGB triple (0..255). */
 export function nearestModularMaterial(rgb: Rgb): string {
-  let best = MATERIAL_RGB[0]!.id
+  const sample = rgbToLab(rgb)
+  let best = MATERIAL_LAB[0]!.id
   let bestDist = Infinity
-  for (const item of MATERIAL_RGB) {
-    const dist = rgbDistance(rgb, item.rgb)
+  for (const item of MATERIAL_LAB) {
+    const dist = swatchDistance(sample, item.lab)
     if (dist < bestDist) {
       bestDist = dist
       best = item.id

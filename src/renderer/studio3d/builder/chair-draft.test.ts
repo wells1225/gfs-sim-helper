@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkModularFit, modularLods } from '../../../main/studio3d/modular/templates.ts'
 import { buildChairDraftFromPhoto, inferChairMaterialsFromText, nearestModularMaterial } from './chair-draft.ts'
-import { designFromParts, MODULAR_KIT_ID, modularMaterial, partsFromDesign } from './kit.ts'
+import { designFromParts, MODULAR_KIT_ID, MODULAR_MATERIALS, modularMaterial, partsFromDesign } from './kit.ts'
 
 describe('chair-draft', () => {
   it('maps common chair prompts and leg materials to the closest available modular materials', () => {
@@ -54,6 +54,66 @@ describe('chair-draft', () => {
       arms: 'blush',
       back: 'blush',
       legs: 'brass'
+    })
+  })
+
+  it('preserves hue for chromatic fabrics under varying brightness (e.g. muted pink) while keeping neutrals, oak, palette roundtrip, and text precedence', () => {
+    // Regression: photo-only muted pink [203, 145, 148] must stay in the pink family, never oak.
+    expect(['blush', 'rose']).toContain(nearestModularMaterial([203, 145, 148]))
+    expect(['blush', 'rose']).toContain(nearestModularMaterial([165, 112, 115]))
+    expect(['blush', 'rose']).toContain(nearestModularMaterial([235, 178, 180]))
+    expect(nearestModularMaterial([140, 45, 70])).toBe('rose')
+
+    // Other shaded chromatic fabrics keep their hue family too.
+    expect(nearestModularMaterial([120, 138, 104])).toBe('sage')
+    expect(nearestModularMaterial([115, 152, 180])).toBe('sky')
+    expect(nearestModularMaterial([145, 128, 170])).toBe('lilac')
+    expect(nearestModularMaterial([158, 82, 50])).toBe('terracotta')
+
+    // Neutrals and warm wood/brass stay accurate.
+    expect(nearestModularMaterial([165, 128, 88])).toBe('oak')
+    expect(nearestModularMaterial([88, 60, 40])).toBe('walnut')
+    expect(nearestModularMaterial([245, 244, 240])).toBe('white')
+    expect(nearestModularMaterial([60, 60, 62])).toBe('charcoal')
+    expect(nearestModularMaterial([188, 175, 154])).toBe('linen')
+    expect(nearestModularMaterial([210, 170, 80])).toBe('brass')
+
+    // Every palette swatch round-trips to itself.
+    for (const mat of MODULAR_MATERIALS) {
+      const rgb: [number, number, number] = [
+        parseInt(mat.hex.slice(1, 3), 16),
+        parseInt(mat.hex.slice(3, 5), 16),
+        parseInt(mat.hex.slice(5, 7), 16)
+      ]
+      expect(nearestModularMaterial(rgb)).toBe(mat.id)
+    }
+
+    // Photo-only muted pink chair draft with no color hint picks pink + brass.
+    const photoOnly = buildChairDraftFromPhoto({
+      requestId: 2,
+      archetype: 'armchair',
+      title: 'IMG_9912',
+      hintText: 'IMG_9912',
+      sampledRgb: { body: [203, 145, 148], legs: [185, 146, 62] }
+    })
+    expect(['blush', 'rose']).toContain(photoOnly.design.materials.seat)
+    expect(photoOnly.design.materials.arms).toBe(photoOnly.design.materials.seat)
+    expect(photoOnly.design.materials.back).toBe(photoOnly.design.materials.seat)
+    expect(photoOnly.design.materials.legs).toBe('brass')
+
+    // Explicit text colors still take precedence over sampled RGB.
+    const textWins = buildChairDraftFromPhoto({
+      requestId: 3,
+      archetype: 'armchair',
+      title: 'Navy Chair',
+      hintText: 'navy armchair with oak legs',
+      sampledRgb: { body: [203, 145, 148], legs: [185, 146, 62] }
+    })
+    expect(textWins.design.materials).toEqual({
+      seat: 'navy',
+      arms: 'navy',
+      back: 'navy',
+      legs: 'oak'
     })
   })
 
