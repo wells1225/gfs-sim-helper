@@ -16,6 +16,7 @@ import {
   townieSkipText
 } from '../../shared/copy/towniefixer.ts'
 import type { Progress } from '../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
@@ -188,7 +189,7 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
           </Button>
         </div>
         {showLeftAlone && (
-          <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto text-xs text-muted-foreground">
+          <ul className="motion-expand-enter flex max-h-48 flex-col gap-1 overflow-y-auto text-xs text-muted-foreground">
             {list.map((item) => (
               <li key={`${item.packageId}:${item.relPath}`} className="flex flex-col">
                 <span className="font-medium text-foreground">{townieFileName(item.relPath)}</span>
@@ -296,8 +297,8 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         {phase.kind === 'applying' && (() => {
           const info = townieProgressText(phase.progress)
           return (
-            <div className="flex flex-col gap-2.5">
-              <p className="text-sm text-muted-foreground">{info.label}</p>
+            <div className="motion-expand-enter flex flex-col gap-2.5">
+              <StatusText as="p" text={info.label} className="text-sm text-muted-foreground" />
               <ProgressBar value={info.pct ?? 20} />
               {info.canCancel && (
                 <div>
@@ -311,12 +312,15 @@ export function TownieFixerCard({ summary, onChanged }: TownieFixerCardProps) {
         })()}
 
         {phase.kind === 'result' && (
-          <div className="flex flex-col gap-3">
+          <div className="motion-expand-enter flex flex-col gap-3">
             <Alert variant={phase.outcome.status === 'done' ? 'ok' : 'warn'}>
-              <AlertDescription>
-                {phase.outcome.status === 'done'
-                  ? doneResultText(phase.outcome.items, phase.outcome.files)
-                  : TOWNIE_COPY.needsAttentionMessage}
+              <AlertDescription className="flex items-start gap-2">
+                {phase.outcome.status === 'done' && <SuccessCheck className="mt-0.5 size-4 shrink-0" />}
+                <span>
+                  {phase.outcome.status === 'done'
+                    ? doneResultText(phase.outcome.items, phase.outcome.files)
+                    : TOWNIE_COPY.needsAttentionMessage}
+                </span>
               </AlertDescription>
             </Alert>
             {phase.undoWarning && (

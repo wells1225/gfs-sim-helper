@@ -2,6 +2,7 @@ import { Box, ImagePlus, LoaderCircle, Square } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Progress as ProgressEvent, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { StatusText, TiltPreview, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
@@ -14,6 +15,7 @@ import {
   type ChairArchetype,
   type ChairDraft
 } from '../builder/chair-draft.ts'
+import { setSessionSourcePreview } from '../creations/source-preview-store.ts'
 import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
 import { pickedProblem, TITLE_CHARS_AT_MOST, UNREADABLE_PICTURE } from '../words.ts'
 import { PromptPicture } from './PromptPicture.tsx'
@@ -67,12 +69,21 @@ export function PhotoMode({
   const [pictureBusy, setPictureBusy] = useState(false)
   const [running, setRunning] = useState<Running | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
   const pictureBusyRef = useRef(false)
   const stopping = useRef(false)
   const mounted = useRef(true)
   const draftSeq = useRef(0)
+
+  const reportProblem = useCallback(
+    (next: Problem) => {
+      setProblem(next)
+      if (next.tone === 'warn') triggerShake()
+    },
+    [triggerShake]
+  )
 
   const handlePictureBusy = useCallback((next: boolean) => {
     pictureBusyRef.current = next
@@ -102,7 +113,7 @@ export function PhotoMode({
       const answer = await api.invoke('studio3d:pick-image')
       if (!mounted.current || answer.status === 'cancelled') return
       if (answer.status === 'refused') {
-        setProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
+        reportProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
         return
       }
       let picture: ReencodedPicture
@@ -110,7 +121,7 @@ export function PhotoMode({
         picture = await reencodeToPng(answer.bytes)
       } catch {
         if (!mounted.current) return
-        setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        reportProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
       if (!mounted.current) return
@@ -118,7 +129,7 @@ export function PhotoMode({
       setTone('natural')
       setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
     } catch {
-      if (mounted.current) setProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
+      if (mounted.current) reportProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
     } finally {
       busy.current = false
       if (mounted.current) setWorking(null)
@@ -127,6 +138,8 @@ export function PhotoMode({
 
   async function make() {
     if (picked === null || busy.current || pictureBusyRef.current) return
+    const sourceThumbnail = picked.thumbnail
+    const sourceFilter = toneFilter(tone)
     busy.current = true
     setWorking('make')
     setProblem(null)
@@ -135,7 +148,7 @@ export function PhotoMode({
       try {
         imagePng = await adjustPng(picked.png, tone)
       } catch {
-        if (mounted.current) setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        if (mounted.current) reportProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
       // She left the screen while it was getting ready: start nothing she can no longer see or cancel.
@@ -144,7 +157,7 @@ export function PhotoMode({
       if (!mounted.current) return
       const blocked = eligibilityProblem(preview.eligibility)
       if (blocked !== null) {
-        setProblem(blocked)
+        reportProblem(blocked)
         return
       }
       stopping.current = false
@@ -152,22 +165,23 @@ export function PhotoMode({
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
       if (!mounted.current) return
       if (result.status === 'ready') {
+        setSessionSourcePreview(result.project.id, { thumbnail: sourceThumbnail, filter: sourceFilter, kind: 'photo' })
         setPicked(null)
         setTitle('')
         setTone('natural')
         onCreated(result.project)
       } else if (result.status === 'needs-qa') {
-        setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+        reportProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
       } else {
         const text = failureText(result)
         const usableChair: ChairArchetype | undefined =
           result.status === 'failed' && result.why === 'does-not-fit' && (kind === 'armchair' || kind === 'dining-chair')
             ? kind
             : undefined
-        setProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false, usableChair })
+        reportProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false, usableChair })
       }
     } catch {
-      if (mounted.current) setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+      if (mounted.current) reportProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
     } finally {
       busy.current = false
       if (mounted.current) {
@@ -241,12 +255,14 @@ export function PhotoMode({
           <p className="text-sm text-muted-foreground">{PHOTO_TIP}</p>
           <div className="flex flex-wrap items-center gap-4">
             {picked !== null && (
-              <img
-                src={picked.thumbnail}
-                alt={`Your photo: ${picked.name}`}
-                className="h-24 w-auto rounded-md border object-contain"
-                style={{ filter: toneFilter(tone) }}
-              />
+              <TiltPreview>
+                <img
+                  src={picked.thumbnail}
+                  alt={`Your photo: ${picked.name}`}
+                  className="motion-image-reveal h-24 w-auto rounded-md border object-contain"
+                  style={{ filter: toneFilter(tone) }}
+                />
+              </TiltPreview>
             )}
             <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={controlsLocked}>
               {working === 'pick' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
@@ -310,15 +326,27 @@ export function PhotoMode({
         </section>
 
         {running !== null && (
-          <section aria-label="Making it" className="space-y-2 rounded-lg border p-4" data-testid="studio3d-photo-progress">
+          <section
+            aria-label="Making it"
+            className="motion-expand-enter space-y-2 rounded-lg border border-primary/25 bg-muted/30 p-4"
+            data-testid="studio3d-photo-progress"
+          >
             <p className="font-medium" aria-live="polite">
-              {running.stopping ? 'Stopping…' : `Step ${step.step + 1} of ${PHOTO_STEPS.length}: ${PHOTO_STEPS[step.step]}`}
+              <StatusText
+                text={running.stopping ? 'Stopping…' : `Step ${step.step + 1} of ${PHOTO_STEPS.length}: ${PHOTO_STEPS[step.step]}`}
+              />
             </p>
-            <Progress value={step.percent} aria-label="How far along it is" />
+            <Progress quiet value={step.percent} aria-label="How far along it is" />
             <ol className="space-y-0.5 text-sm text-muted-foreground">
               {PHOTO_STEPS.map((label, index) => (
                 <li key={label} className={index === step.step ? 'font-medium text-foreground' : undefined}>
-                  {index < step.step ? '✓ ' : ''}
+                  {index < step.step ? (
+                    <span className="motion-check-pop inline-block text-primary" aria-hidden="true">
+                      ✓{' '}
+                    </span>
+                  ) : (
+                    ''
+                  )}
                   {label}
                 </li>
               ))}
@@ -331,7 +359,7 @@ export function PhotoMode({
         )}
 
         {problem !== null && (
-          <Alert variant={problem.tone}>
+          <Alert variant={problem.tone} className={problem.tone === 'warn' ? shakeClassName : undefined}>
             <AlertDescription>{problem.text}</AlertDescription>
             {problem.setup && (
               <div>

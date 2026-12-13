@@ -9,6 +9,7 @@ import {
 } from '../../shared/copy/savesafety.ts'
 import { SAVE_SAFETY_READY, type SaveSafetySettings, type VerBackups } from '../../shared/corebundle.ts'
 import type { Scan } from '../../shared/model.ts'
+import { useErrorShake } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
@@ -31,6 +32,7 @@ export interface EaErrorLookupProps {
 export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProps) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
 
   if (!enabled) return null
 
@@ -40,7 +42,12 @@ export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProp
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     const trimmed = query.trim()
-    setSubmitted(trimmed.length > 0 ? trimmed : null)
+    if (trimmed.length === 0) {
+      triggerShake()
+      setSubmitted(null)
+      return
+    }
+    setSubmitted(trimmed)
   }
 
   return (
@@ -56,7 +63,7 @@ export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProp
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <form className="flex flex-wrap items-center gap-2" onSubmit={handleSubmit}>
+        <form className={`flex flex-wrap items-center gap-2 ${shakeClassName}`} onSubmit={handleSubmit}>
           <Input
             aria-label="Game error code"
             placeholder="Type or paste a code, like 85262c58"

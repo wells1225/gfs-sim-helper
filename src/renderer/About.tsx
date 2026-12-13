@@ -1,12 +1,16 @@
-import { Heart, ShieldCheck } from 'lucide-react'
+import { Heart, PauseCircle, ShieldCheck, Sparkles } from 'lucide-react'
 import { APP_TITLE, DEDICATION } from '../shared/app'
 import { Emblem } from './components/Emblem.tsx'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from './components/ui/card.tsx'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from './components/ui/card.tsx'
 import { Separator } from './components/ui/separator.tsx'
+import { Switch } from './components/ui/switch.tsx'
+import { setUserReduceMotion, useMotionPreference } from './lib/motion.ts'
 
 export function About() {
+  const { reduced, osReduced } = useMotionPreference()
+
   return (
-    <main className="mx-auto flex max-w-xl flex-col py-6">
+    <main className="mx-auto flex max-w-xl flex-col gap-4 py-6">
       <Card className="gap-5 p-7 text-center">
         <CardHeader className="items-center gap-3">
           <Emblem className="size-16" />
@@ -36,6 +40,44 @@ export function About() {
             Independent helper tool for The Sims 4. Not affiliated with or endorsed by Electronic Arts or Maxis.
           </p>
         </CardFooter>
+      </Card>
+
+      <Card className="gap-3 p-5" data-testid="comfort-settings-card">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <span
+              className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground"
+              aria-hidden="true"
+            >
+              <span key={reduced ? 'reduced' : 'normal'} className="motion-icon-swap">
+                {reduced ? (
+                  <PauseCircle className="size-4" strokeWidth={1.75} />
+                ) : (
+                  <Sparkles className="size-4" strokeWidth={1.75} />
+                )}
+              </span>
+            </span>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="reduce-animations-switch" className="text-base font-semibold leading-snug text-foreground">
+                Reduce animations
+              </label>
+              <CardDescription id="reduce-animations-note">
+                {osReduced
+                  ? "Your computer's Reduce Motion setting is on, so animations stay gentle here automatically."
+                  : 'Keep page changes and feedback gentle, and skip decorative motion.'}
+              </CardDescription>
+            </div>
+          </div>
+
+          <Switch
+            id="reduce-animations-switch"
+            aria-label="Reduce animations"
+            aria-describedby="reduce-animations-note"
+            checked={reduced}
+            disabled={osReduced}
+            onCheckedChange={(checked) => setUserReduceMotion(checked)}
+          />
+        </div>
       </Card>
     </main>
   )

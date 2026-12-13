@@ -23,7 +23,7 @@ export function AccordionTrigger({ className, children, ...props }: ComponentPro
         {...props}
       >
         {children}
-        <ChevronDown className="size-4 shrink-0 transition-transform duration-150" strokeWidth={1.75} />
+        <ChevronDown className="size-4 shrink-0 transition-transform duration-200 ease-out" strokeWidth={1.75} />
       </AccordionPrimitive.Trigger>
     </AccordionPrimitive.Header>
   )
@@ -33,7 +33,7 @@ export function AccordionContent({ className, children, ...props }: ComponentPro
   return (
     <AccordionPrimitive.Content
       data-slot="accordion-content"
-      className={cn('overflow-hidden text-sm', className)}
+      className={cn('motion-accordion-content overflow-hidden text-sm', className)}
       {...props}
     >
       <div className="pb-3 pt-1">{children}</div>

@@ -1,7 +1,8 @@
-import { ArrowLeft, CheckCircle2, FileArchive, FolderOpen, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, FileArchive, FolderOpen, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import type { ReportResult } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
+import { SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { sameFolder } from '../fixes/HistoryScreen.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -121,9 +122,9 @@ export function SendToTyler() {
           )}
 
           {result?.status === 'saved' && (
-            <Alert variant="ok" className="gap-3 p-4">
+            <Alert variant="ok" className="motion-expand-enter gap-3 p-4">
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 size-5 shrink-0" strokeWidth={1.75} />
+                <SuccessCheck className="mt-0.5 size-5 shrink-0" />
                 <div className="flex flex-col gap-1">
                   <AlertTitle>Report saved on your Desktop</AlertTitle>
                   <AlertDescription className="space-y-1">

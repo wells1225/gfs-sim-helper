@@ -9,6 +9,7 @@ import {
   type PlaySetsState
 } from '../../shared/corebundle.ts'
 import { PLAY_SETS_COPY, playSetRefusalWords, playSetSummaryWords } from '../../shared/copy/playsets.ts'
+import { useErrorShake } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -227,12 +228,14 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   const [failedMoves, setFailedMoves] = useState<PlaySetMove[]>([])
   const [preview, setPreview] = useState<{ set: PlaySet; plan: PlaySetPlan } | null>(null)
   const [modsOffConfirmOpen, setModsOffConfirmOpen] = useState(false)
+  const { triggerShake, shakeClassName } = useErrorShake()
 
   if (!active) return null
 
   const requireScan = (): string | null => {
     if (!scan) {
       setNotice(playSetRefusalWords({ why: 'stale' }))
+      triggerShake()
       return null
     }
     return scan.id
@@ -243,7 +246,10 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     const scanId = requireScan()
     if (!scanId) return
     const name = (overrideName ?? newName).trim()
-    if (!name) return
+    if (!name) {
+      triggerShake()
+      return
+    }
     setBusy(true)
     setNotice(null)
     setFailedMoves([])
@@ -255,9 +261,11 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setPreview(null)
       } else {
         setNotice(playSetRefusalWords(res.refusal))
+        triggerShake()
       }
     } catch {
       setNotice(PLAY_SETS_COPY.saveFailed)
+      triggerShake()
     } finally {
       setBusy(false)
     }
@@ -266,7 +274,10 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   const handleRename = async (setId: string) => {
     if (!api) return
     const name = renameText.trim()
-    if (!name) return
+    if (!name) {
+      triggerShake()
+      return
+    }
     setBusy(true)
     setNotice(null)
     try {
@@ -434,7 +445,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       )}
 
       {notice && (
-        <Alert variant="warn" role="status">
+        <Alert variant="warn" role="status" className={shakeClassName}>
           <AlertDescription>{notice}</AlertDescription>
         </Alert>
       )}
@@ -501,7 +512,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         </CardHeader>
         <CardContent>
           <form
-            className="flex flex-wrap items-center gap-2"
+            className={`flex flex-wrap items-center gap-2 ${shakeClassName}`}
             onSubmit={(e) => {
               e.preventDefault()
               void handleSave()
