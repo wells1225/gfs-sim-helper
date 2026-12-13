@@ -1,5 +1,5 @@
 import { Box, ImagePlus, LoaderCircle, Square } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Progress as ProgressEvent, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
@@ -16,6 +16,8 @@ import {
   eligibilityProblem,
   failureText,
   KEEP_CLOSED,
+  KEEP_CLOSED_LOW_MEMORY,
+  LOW_MEMORY_NOTE,
   PHOTO_KINDS,
   PHOTO_STEPS,
   PHOTO_TIP,
@@ -38,7 +40,7 @@ const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
  * Photo to 3D: pick a photo, touch up its colors, say what it is, name it, make it. The local model, Blender and
  * the package step all run on her PC; she sees three plain steps and can cancel at any time.
  */
-export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject) => void }) {
+export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (project: Studio3dProject) => void; lowMemory?: boolean }) {
   const api = useApi()
   const titleId = useId()
   const [picked, setPicked] = useState<Picked | null>(null)
@@ -46,12 +48,21 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   const [tone, setTone] = useState<PhotoTone>('natural')
   const [title, setTitle] = useState('')
   const [working, setWorking] = useState<'pick' | 'make' | null>(null)
+  const [pictureBusy, setPictureBusy] = useState(false)
   const [running, setRunning] = useState<Running | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const pictureBusyRef = useRef(false)
   const stopping = useRef(false)
   const mounted = useRef(true)
+
+  const handlePictureBusy = useCallback((next: boolean) => {
+    pictureBusyRef.current = next
+    setPictureBusy(next)
+  }, [])
+
+  const controlsLocked = working !== null || pictureBusy
 
   useEffect(() => {
     mounted.current = true
@@ -66,7 +77,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   }, [api])
 
   async function pick() {
-    if (busy.current) return
+    if (busy.current || pictureBusyRef.current) return
     busy.current = true
     setWorking('pick')
     setProblem(null)
@@ -98,7 +109,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   }
 
   async function make() {
-    if (picked === null || busy.current) return
+    if (picked === null || busy.current || pictureBusyRef.current) return
     busy.current = true
     setWorking('make')
     setProblem(null)
@@ -170,8 +181,15 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {lowMemory && (
+          <Alert variant="info" data-testid="studio3d-low-memory-note">
+            <AlertDescription>{LOW_MEMORY_NOTE}</AlertDescription>
+          </Alert>
+        )}
         <PromptPicture
           disabled={working !== null}
+          lowMemory={lowMemory}
+          onBusyChange={handlePictureBusy}
           onUse={(picture) => {
             setPicked(picture)
             setTone('natural')
@@ -191,7 +209,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
                 style={{ filter: toneFilter(tone) }}
               />
             )}
-            <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={working !== null}>
+            <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={controlsLocked}>
               {working === 'pick' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
               {picked === null ? 'Choose a photo' : 'Choose a different photo'}
             </Button>
@@ -206,7 +224,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
                     size="sm"
                     variant={tone === option.id ? 'default' : 'outline'}
                     aria-pressed={tone === option.id}
-                    disabled={working !== null}
+                    disabled={controlsLocked}
                     onClick={() => setTone(option.id)}
                   >
                     {option.name}
@@ -223,7 +241,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
             value={kind}
             onValueChange={(value) => setKind(value as PhotoKind)}
             className="grid gap-3 sm:grid-cols-2"
-            disabled={working !== null}
+            disabled={controlsLocked}
           >
             {PHOTO_KINDS.map((option) => (
               <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
@@ -246,7 +264,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
             value={title}
             maxLength={TITLE_CHARS_AT_MOST}
             placeholder="My creation"
-            disabled={working !== null}
+            disabled={controlsLocked}
             onChange={(event) => setTitle(event.target.value)}
           />
           <p className="text-sm text-muted-foreground">This is the name you’ll see in Buy mode.</p>
@@ -266,7 +284,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
                 </li>
               ))}
             </ol>
-            <p className="text-sm text-muted-foreground">{KEEP_CLOSED}</p>
+            <p className="text-sm text-muted-foreground">{lowMemory ? KEEP_CLOSED_LOW_MEMORY : KEEP_CLOSED}</p>
             <Button variant="outline" onClick={() => void stop()} disabled={running.stopping}>
               <Square className="size-4" aria-hidden="true" /> Cancel
             </Button>
@@ -292,7 +310,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         )}
 
         {running === null && (
-          <Button size="lg" onClick={() => void make()} disabled={picked === null || working !== null}>
+          <Button size="lg" onClick={() => void make()} disabled={picked === null || controlsLocked}>
             {working === 'make' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Box className="size-4" aria-hidden="true" />}
             Make it in 3D
           </Button>

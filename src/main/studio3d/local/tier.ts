@@ -5,6 +5,7 @@ import type { Studio3dComponentId, Studio3dModelId, Studio3dTier } from '../../.
 import { TRELLIS_MIN_DRIVER_MAJOR } from '../addon/manifest.ts'
 import type { InstalledState } from '../addon/state.ts'
 import { MIN_BLACKWELL_DRIVER_MAJOR } from '../model-picker.ts'
+import { capGpuJobMemoryMb, resolveStudio3dMemoryProfile } from './memory-profile.ts'
 import {
   TRELLIS_MEMORY_MB,
   TRELLIS_MIN_VRAM_BYTES,
@@ -70,7 +71,7 @@ const MODEL_ID_TO_TIER: Readonly<Record<Studio3dModelId, Studio3dTier>> = {
 }
 
 /** Selects the local Photo-to-3D runner for a hardware tier, or returns a clean procedural-only refusal. */
-export function selectLocalRunnerForTier(tier: Studio3dTier): LocalAiSelection {
+export function selectLocalRunnerForTier(tier: Studio3dTier, totalRamBytes?: number): LocalAiSelection {
   if (tier === 'procedural-only') {
     return {
       supported: false,
@@ -80,12 +81,21 @@ export function selectLocalRunnerForTier(tier: Studio3dTier): LocalAiSelection {
       message: LOCAL_AI_MESSAGES['procedural-only']
     }
   }
-  return { supported: true, spec: LOCAL_AI_SPECS[tier] }
+  const base = LOCAL_AI_SPECS[tier]
+  if (totalRamBytes === undefined) return { supported: true, spec: base }
+  const profile = resolveStudio3dMemoryProfile(totalRamBytes)
+  return {
+    supported: true,
+    spec: {
+      ...base,
+      memoryMb: capGpuJobMemoryMb(base.memoryMb, profile)
+    }
+  }
 }
 
 /** Selects the local Photo-to-3D runner from a Phase-1 Studio3dModelId. */
-export function selectLocalRunnerForModelId(modelId: Studio3dModelId): LocalAiSelection {
-  return selectLocalRunnerForTier(MODEL_ID_TO_TIER[modelId])
+export function selectLocalRunnerForModelId(modelId: Studio3dModelId, totalRamBytes?: number): LocalAiSelection {
+  return selectLocalRunnerForTier(MODEL_ID_TO_TIER[modelId], totalRamBytes)
 }
 
 /** Returns the add-on component IDs needed for a local AI runner (never includes mv-adapter). */

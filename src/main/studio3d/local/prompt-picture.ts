@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { lstat, readdir } from 'node:fs/promises'
+import { totalmem } from 'node:os'
 import { join } from 'node:path'
 import type { IpcInvoke } from '../../../shared/ipc.ts'
 import type { Studio3dJobCancel } from '../../../shared/model.ts'
@@ -10,6 +11,7 @@ import { decodePng, encodePng } from '../package/png.ts'
 import { gameEligibility, SAVE_AND_CLOSE } from '../run/guard.ts'
 import { readFileFacts } from '../run/facts.ts'
 import type { JobDeps, JobManager, JobRequest } from '../run/jobs.ts'
+import { capGpuJobMemoryMb, resolveStudio3dMemoryProfile, type Studio3dMemoryProfile } from './memory-profile.ts'
 import { readPlainOutputFile } from './output.ts'
 
 type Picture = IpcInvoke['studio3d:local-picture']
@@ -40,6 +42,7 @@ export async function pictureTool(paths: AddonPaths, cancelled: () => boolean) {
 }
 
 export const PICTURE_STEPS = 4
+export const PICTURE_MEMORY_MB = 12_288
 
 // Object-neutral on purpose: naming legs or feet makes vases and lamps grow them. Stays well under CLIP's 77 tokens.
 export function buildPicturePrompt(prompt: string): string {
@@ -53,15 +56,17 @@ export function buildPicturePrompt(prompt: string): string {
 export function pictureRequest(
   tool: NonNullable<Awaited<ReturnType<typeof pictureTool>>>,
   prompt: string,
-  seed = randomInt(1, 0x7fffffff)
+  seed = randomInt(1, 0x7fffffff),
+  memory: Studio3dMemoryProfile = resolveStudio3dMemoryProfile()
 ): JobRequest {
   return {
     ...tool,
     kind: 'gpu-tool',
     profile: 'appcontainer',
-    memoryMb: 12288,
+    memoryMb: capGpuJobMemoryMb(PICTURE_MEMORY_MB, memory),
     timeSec: 300,
     vramBytesNeeded: 4 * 1024 ** 3,
+    ...(memory.lowMemory ? { env: { OMP_NUM_THREADS: memory.extraEnv.OMP_NUM_THREADS! } } : {}),
     inputs: [
       { name: 'subject.txt', data: buildPicturePrompt(prompt) }
     ],
@@ -97,7 +102,8 @@ export function createPictureRunner(
   game: Pick<JobDeps, 'gameState'>,
   resolve: (cancelled: () => boolean) => ReturnType<typeof pictureTool>,
   getJobs: () => Promise<JobManager>,
-  read = readPlainOutputFile
+  read = readPlainOutputFile,
+  totalRamBytes: () => number = totalmem
 ) {
   type Run = { id: string; cancelled: boolean; jobs: JobManager | null }
   let active: Run | null = null
@@ -133,7 +139,8 @@ export function createPictureRunner(
         const jobs = await getJobs()
         if (run.cancelled) return stopped()
         run.jobs = jobs
-        const result = await jobs.start(pictureRequest(tool, req.prompt.trim()))
+        const memory = resolveStudio3dMemoryProfile(totalRamBytes())
+        const result = await jobs.start(pictureRequest(tool, req.prompt.trim(), undefined, memory))
         run.jobs = null
         if (result.status !== 'done') return failed(result.message)
         let png: Uint8Array

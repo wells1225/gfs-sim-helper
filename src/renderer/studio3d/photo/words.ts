@@ -41,6 +41,12 @@ export const TRY_AGAIN = 'That didn’t go through. Try again in a moment.'
 
 export const KEEP_CLOSED = 'This can take a few minutes. Keep The Sims 4 closed until it’s done.'
 
+export const KEEP_CLOSED_LOW_MEMORY =
+  'This can take a few minutes. Keep The Sims 4 and other heavy apps closed until it’s done.'
+
+export const LOW_MEMORY_NOTE =
+  'Memory-friendly mode is on for this PC. Save and close The Sims 4 and other heavy apps before making pictures or 3D items, and keep the game closed until it finishes.'
+
 export type EligibilityProblem = { text: string; tone: 'warn' | 'info'; setup: boolean }
 
 /** What she reads when create-preview says she can't start yet, or null when she can. */

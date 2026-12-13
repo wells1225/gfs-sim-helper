@@ -8,7 +8,7 @@ import { fakeApi, type FakeApi, type FakeApiAnswers } from '../../testing/fake-a
 import { reencodeToPng } from '../picture/reencode.ts'
 import { adjustPng } from './adjust.ts'
 import { PhotoMode } from './PhotoMode.tsx'
-import { GAME_OPEN, NEEDS_SETUP, NOT_READY, PHOTO_STEPS, STOPPED, stepOf, toneFilter } from './words.ts'
+import { GAME_OPEN, KEEP_CLOSED, KEEP_CLOSED_LOW_MEMORY, LOW_MEMORY_NOTE, NEEDS_SETUP, NOT_READY, PHOTO_STEPS, STOPPED, stepOf, toneFilter } from './words.ts'
 
 const REENCODED = new Uint8Array([137, 80, 78, 71, 1])
 const ADJUSTED = new Uint8Array([137, 80, 78, 71, 2])
@@ -51,12 +51,12 @@ function preview(eligibility: Studio3dCreatePreview['eligibility']): Studio3dCre
 
 const PICKED: FakeApiAnswers['studio3d:pick-image'] = { status: 'picked', name: 'blue vase', bytes: new Uint8Array([255, 216, 255]) }
 
-function renderPhoto(answers: FakeApiAnswers) {
+function renderPhoto(answers: FakeApiAnswers, options: { lowMemory?: boolean } = {}) {
   const api = fakeApi({ 'studio3d:pick-image': PICKED, ...answers })
   const onCreated = vi.fn()
   render(
     <ApiProvider value={api}>
-      <PhotoMode onCreated={onCreated} />
+      <PhotoMode onCreated={onCreated} lowMemory={options.lowMemory} />
     </ApiProvider>
   )
   return { api, onCreated }
@@ -454,6 +454,55 @@ describe('PhotoMode', () => {
     renderPhoto({ 'studio3d:pick-image': { status: 'refused', why: 'too-big' } })
     await user.click(screen.getByRole('button', { name: 'Choose a photo' }))
     expect(await screen.findByText('That picture is too big. Pick one under 25 MB.')).toBeInTheDocument()
+  })
+
+  it('shows memory-friendly save-and-close guidance in low-memory mode without changing larger profiles', async () => {
+    const user = userEvent.setup()
+    let finish: (result: Studio3dCreateResult) => void = () => {}
+    renderPhoto(
+      {
+        'studio3d:create-preview': preview({ kind: 'ok' }),
+        'studio3d:create': () => new Promise<Studio3dCreateResult>((resolve) => (finish = resolve))
+      },
+      { lowMemory: true }
+    )
+    expect(screen.getByTestId('studio3d-low-memory-note')).toHaveTextContent(LOW_MEMORY_NOTE)
+    expect(screen.getByText(/Pictures are made one at a time/)).toBeInTheDocument()
+    expectPlainWords()
+
+    await pickPhoto(user)
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    expect(await screen.findByText(KEEP_CLOSED_LOW_MEMORY)).toBeInTheDocument()
+    expectPlainWords()
+    act(() => finish({ status: 'ready', project: PROJECT }))
+    cleanup()
+
+    renderPhoto({
+      'studio3d:create-preview': preview({ kind: 'ok' }),
+      'studio3d:create': () => new Promise<Studio3dCreateResult>(() => {})
+    })
+    expect(screen.queryByTestId('studio3d-low-memory-note')).toBeNull()
+    await pickPhoto(user)
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    expect(await screen.findByText(KEEP_CLOSED)).toBeInTheDocument()
+  })
+
+  it('keeps Photo to 3D controls disabled while a local picture render is running so jobs stay sequential', async () => {
+    const user = userEvent.setup()
+    const pictures = heldPictures()
+    renderPhoto({ 'studio3d:local-picture': pictures.render, ...MAKE_3D }, { lowMemory: true })
+    await pickPhoto(user)
+    expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeEnabled()
+
+    await describeVase(user)
+    await user.click(screen.getByRole('button', { name: 'Make picture on this PC' }))
+    await waitFor(() => expect(pictures.held).toHaveLength(1))
+    expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Choose a different photo' })).toBeDisabled()
+
+    await act(async () => pictures.held[0]!.answer({ status: 'ready', png: option(1) }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Choose a different photo' })).toBeEnabled()
   })
 })
 

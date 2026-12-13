@@ -84,6 +84,7 @@ async function createWorld(options: {
   launcherOverride?: (args: readonly string[]) => LaunchAnswer
   colocatedPython?: boolean
   skipComponents?: string[]
+  totalRamBytes?: number
 } = {}): Promise<HarnessWorld> {
   const root = await mkdtemp(join(tmpdir(), 'sims-local-ai-'))
   const paths = studio3dPaths({ dataDir: join(root, 'SimsHelper') })
@@ -249,12 +250,14 @@ async function createWorld(options: {
       })
   })
 
+  const ramBytes = options.totalRamBytes ?? 32 * 1024 ** 3
   const deps: LocalAiDeps = {
     jobManager,
     paths,
     readInstalled: async () => installed,
     checkVcppRuntime: async () => options.vcpp ?? OK_VCPP,
     nvidiaDriver: options.driver !== undefined ? async () => options.driver! : async () => '581.20',
+    totalRamBytes: () => ramBytes,
     now: (() => {
       let t = 1000
       return () => (t += 250)
@@ -670,5 +673,92 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     await writeFile(big, new Uint8Array(2048))
     expect(await readPlainOutputFile(big, 1024)).toBeNull()
     expect(await readPlainOutputFile(big, 4096)).toHaveLength(2048)
+  })
+
+  it('applies automatic <= 10 GiB low-memory caps and lighter defaults on 15 GB and 16 GB PCs while preserving 24 GB+ profiles', async () => {
+    const GIB = 1024 ** 3
+
+    // 1. Tier spec helper reflects automatic caps for 15/16/24 GB without mutating larger profiles.
+    expect(selectLocalRunnerForTier('tight-local', 15 * GIB)).toMatchObject({ supported: true, spec: { memoryMb: 9216 } })
+    expect(selectLocalRunnerForTier('tight-local', 16 * GIB)).toMatchObject({ supported: true, spec: { memoryMb: 10_240 } })
+    expect(selectLocalRunnerForTier('tight-local', 24 * GIB)).toMatchObject({ supported: true, spec: { memoryMb: 12_288 } })
+    expect(selectLocalRunnerForTier('high-local', 24 * GIB)).toMatchObject({ supported: true, spec: { memoryMb: 16_384 } })
+
+    // 2. 15 GB usable RAM (16 GB PC with iGPU reservation) running tight-local TripoSR.
+    const w15 = await createWorld({
+      totalRamBytes: 15 * GIB,
+      vram: { status: 'ok', adapters: [{ name: 'RTX 5060', vendorId: 0x10de, dedicatedBytes: 8 * GIB, freeBytes: 6 * GIB }] },
+      outputGlb: makeTestGlb(false)
+    })
+    roots.push(w15.root)
+    expect((await runLocalPhotoTo3d('tight-local', { imagePng: makeTestPng() }, w15.deps)).status).toBe('ok')
+    const run15 = w15.launches[0]!.args
+    expect(Number(run15[run15.indexOf('--memory-mb') + 1])).toBe(9216)
+    expect(run15).toContain('OMP_NUM_THREADS=4')
+    expect(run15).toContain('OPENBLAS_NUM_THREADS=4')
+    const py15 = run15.slice(run15.indexOf('--') + 1)
+    expect(py15[py15.indexOf('--mc-resolution') + 1]).toBe('192')
+    expect(py15[py15.indexOf('--chunk-size') + 1]).toBe('4096')
+
+    // 3. 16 GB exact RAM + RTX 5060 8 GB running tight-local TripoSR.
+    const w16 = await createWorld({
+      totalRamBytes: 16 * GIB,
+      vram: { status: 'ok', adapters: [{ name: 'RTX 5060', vendorId: 0x10de, dedicatedBytes: 8 * GIB, freeBytes: 6 * GIB }] },
+      outputGlb: makeTestGlb(false)
+    })
+    roots.push(w16.root)
+    expect((await runLocalPhotoTo3d('tight-local', { imagePng: makeTestPng() }, w16.deps)).status).toBe('ok')
+    const run16 = w16.launches[0]!.args
+    const mem16 = Number(run16[run16.indexOf('--memory-mb') + 1])
+    expect(mem16).toBe(10_240)
+    expect(mem16).toBeLessThanOrEqual(10 * 1024)
+    const py16 = run16.slice(run16.indexOf('--') + 1)
+    expect(py16[py16.indexOf('--mc-resolution') + 1]).toBe('192')
+    expect(py16[py16.indexOf('--chunk-size') + 1]).toBe('4096')
+
+    // 4. 24 GB RAM preserves full TripoSR and trellis.cpp Q8/Q4 caps and defaults.
+    const w24 = await createWorld({ totalRamBytes: 24 * GIB, outputGlb: makeTestGlb(true) })
+    roots.push(w24.root)
+    expect((await runLocalPhotoTo3d('tight-local', { imagePng: makeTestPng() }, w24.deps)).status).toBe('ok')
+    const run24Tripo = w24.launches[0]!.args
+    expect(Number(run24Tripo[run24Tripo.indexOf('--memory-mb') + 1])).toBe(12_288)
+    expect(run24Tripo).not.toContain('OMP_NUM_THREADS=4')
+    const py24 = run24Tripo.slice(run24Tripo.indexOf('--') + 1)
+    expect(py24[py24.indexOf('--mc-resolution') + 1]).toBe('256')
+    expect(py24[py24.indexOf('--chunk-size') + 1]).toBe('8192')
+
+    expect((await runLocalPhotoTo3d('mid-local', { imagePng: makeTestPng() }, w24.deps)).status).toBe('ok')
+    const run24Q4 = w24.launches[2]!.args
+    expect(Number(run24Q4[run24Q4.indexOf('--memory-mb') + 1])).toBe(12_288)
+    const q4Tool24 = run24Q4.slice(run24Q4.indexOf('--') + 1)
+    expect(q4Tool24[q4Tool24.indexOf('--res') + 1]).toBe('1024')
+    expect(q4Tool24[q4Tool24.indexOf('--atlas') + 1]).toBe('1024')
+
+    expect((await runLocalPhotoTo3d('high-local', { imagePng: makeTestPng() }, w24.deps)).status).toBe('ok')
+    const run24Q8 = w24.launches[4]!.args
+    expect(Number(run24Q8[run24Q8.indexOf('--memory-mb') + 1])).toBe(16_384)
+    const q8Tool24 = run24Q8.slice(run24Q8.indexOf('--') + 1)
+    expect(q8Tool24[q8Tool24.indexOf('--res') + 1]).toBe('1024')
+    expect(q8Tool24[q8Tool24.indexOf('--atlas') + 1]).toBe('1024')
+
+    // 5. Low-memory trellis.cpp also respects <= 10 GiB cap and 512 defaults if invoked on 16 GB RAM.
+    const w16Trellis = await createWorld({ totalRamBytes: 16 * GIB, outputGlb: makeTestGlb(true) })
+    roots.push(w16Trellis.root)
+    expect((await runTrellis('q4', { imagePng: makeTestPng() }, w16Trellis.deps)).status).toBe('ok')
+    const run16Q4 = w16Trellis.launches[0]!.args
+    expect(Number(run16Q4[run16Q4.indexOf('--memory-mb') + 1])).toBe(10_240)
+    expect(run16Q4).toContain('OMP_NUM_THREADS=4')
+    const q4Tool16 = run16Q4.slice(run16Q4.indexOf('--') + 1)
+    expect(q4Tool16[q4Tool16.indexOf('--res') + 1]).toBe('512')
+    expect(q4Tool16[q4Tool16.indexOf('--atlas') + 1]).toBe('512')
+
+    // 6. Safety checks stay enforced in low-memory mode (game-running and vram-low still refuse).
+    const w16Game = await createWorld({ totalRamBytes: 16 * GIB, gameState: async () => 'running' })
+    roots.push(w16Game.root)
+    expect(await runLocalPhotoTo3d('tight-local', { imagePng: makeTestPng() }, w16Game.deps)).toMatchObject({
+      status: 'failed',
+      why: 'game-running'
+    })
+    expect(w16Game.launches).toEqual([])
   })
 })

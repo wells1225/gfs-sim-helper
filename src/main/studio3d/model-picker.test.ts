@@ -146,8 +146,22 @@ describe('studio3d model-picker', () => {
     ])
     expect(rec.components.some((c) => c.includes('TripoSR'))).toBe(true)
     expect(rec.warnings.some((w) => w.includes('below 24 GB'))).toBe(true)
+    expect(rec.tip).toContain('memory-friendly')
+    expect(rec.tip).toContain('Save and close The Sims 4')
     expect(rec.summary).toContain('about 5.5 GB')
     assertPlainLanguage(rec)
+
+    // 15 GB usable RAM (16 GB PC with iGPU reservation) also picks tight-local with the memory-friendly tip; 24 GB picks mid-local.
+    const rec15 = pickStudio3dModel(makeHardware({ systemRamGB: 15, freeDiskGB: 50 }))
+    expect(rec15.tier).toBe('tight-local')
+    expect(rec15.warningCodes).toEqual(['ram-below-mid'])
+    expect(rec15.tip).toContain('Save and close The Sims 4')
+    assertPlainLanguage(rec15)
+
+    const rec24 = pickStudio3dModel(makeHardware({ systemRamGB: 24, freeDiskGB: 50 }))
+    expect(rec24.tier).toBe('mid-local')
+    expect(rec24.tip).toBeNull()
+    assertPlainLanguage(rec24)
   })
 
   it('falls back to tight-local when >= 24 GB RAM has 15-19.9 GB free disk', () => {
