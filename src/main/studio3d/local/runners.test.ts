@@ -833,6 +833,16 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     expect(harness).toContain('_install_offline_hf_hub')
     expect(harness).toContain('_install_omegaconf_shim')
     expect(harness).toContain('yaml.safe_load')
+    expect(harness).toContain('def _orient_mesh_for_gltf(mesh):')
+    expect(harness).toContain('trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1.0, 0.0, 0.0])')
+    expect(harness).toContain('trimesh.transformations.rotation_matrix(np.pi / 2.0, [0.0, 1.0, 0.0])')
+    expect(harness).toContain('mesh.apply_transform(np.matmul(rot_y, rot_x))')
+    expect(harness.match(/_orient_mesh_for_gltf\(meshes\[0\]\)/g)).toHaveLength(1)
+    expect(harness).not.toContain('to_gradio_3d_orientation(')
+    expect(harness).toContain('mesh.export(args.output, file_type="glb", include_normals=True)')
+    expect(harness.indexOf('_orient_mesh_for_gltf(meshes[0])')).toBeLessThan(
+      harness.indexOf('mesh.export(args.output, file_type="glb", include_normals=True)')
+    )
 
     // Refuses canonical layout when dino-vitb16/config.json or tsr/system.py is missing
     w.installed.components.triposr.files = w.installed.components.triposr.files.filter(
