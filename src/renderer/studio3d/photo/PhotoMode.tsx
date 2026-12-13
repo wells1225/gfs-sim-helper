@@ -8,11 +8,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 import { Input } from '../../components/ui/input.tsx'
 import { Progress } from '../../components/ui/progress.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
+import {
+  buildChairDraftFromPhoto,
+  sampleChairColorsFromThumbnail,
+  type ChairArchetype,
+  type ChairDraft
+} from '../builder/chair-draft.ts'
 import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
 import { pickedProblem, TITLE_CHARS_AT_MOST, UNREADABLE_PICTURE } from '../words.ts'
 import { PromptPicture } from './PromptPicture.tsx'
 import { adjustPng } from './adjust.ts'
 import {
+  BUILD_USABLE_CHAIR_LABEL,
+  BUILD_USABLE_CHAIR_NOTE,
   eligibilityProblem,
   failureText,
   KEEP_CLOSED,
@@ -30,8 +38,8 @@ import {
   type PhotoTone
 } from './words.ts'
 
-type Picked = ReencodedPicture & { name: string }
-type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean }
+type Picked = ReencodedPicture & { name: string; prompt?: string }
+type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean; usableChair?: ChairArchetype }
 type Running = { jobId: string; progress: ProgressEvent | null; stopping: boolean }
 
 const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
@@ -40,7 +48,15 @@ const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
  * Photo to 3D: pick a photo, touch up its colors, say what it is, name it, make it. The local model, Blender and
  * the package step all run on her PC; she sees three plain steps and can cancel at any time.
  */
-export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (project: Studio3dProject) => void; lowMemory?: boolean }) {
+export function PhotoMode({
+  onCreated,
+  lowMemory = false,
+  onBuildUsableChair
+}: {
+  onCreated: (project: Studio3dProject) => void
+  lowMemory?: boolean
+  onBuildUsableChair?: (draft: ChairDraft) => void
+}) {
   const api = useApi()
   const titleId = useId()
   const [picked, setPicked] = useState<Picked | null>(null)
@@ -56,6 +72,7 @@ export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (projec
   const pictureBusyRef = useRef(false)
   const stopping = useRef(false)
   const mounted = useRef(true)
+  const draftSeq = useRef(0)
 
   const handlePictureBusy = useCallback((next: boolean) => {
     pictureBusyRef.current = next
@@ -143,7 +160,11 @@ export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (projec
         setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
       } else {
         const text = failureText(result)
-        setProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false })
+        const usableChair: ChairArchetype | undefined =
+          result.status === 'failed' && result.why === 'does-not-fit' && (kind === 'armchair' || kind === 'dining-chair')
+            ? kind
+            : undefined
+        setProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false, usableChair })
       }
     } catch {
       if (mounted.current) setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
@@ -168,6 +189,24 @@ export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (projec
       stopping.current = false
       if (mounted.current) setRunning((current) => (current?.jobId === jobId ? { ...current, stopping: false } : current))
     }
+  }
+
+  async function openUsableChairBuilder(archetype: ChairArchetype) {
+    if (onBuildUsableChair === undefined) return
+    const sampledRgb = picked !== null ? await sampleChairColorsFromThumbnail(picked.thumbnail) : null
+    if (!mounted.current) return
+    const cleanTitle = title.trim() || picked?.name || ''
+    const hintText = [title, picked?.prompt, picked?.name].filter((s): s is string => typeof s === 'string' && s.trim() !== '').join(' | ')
+    draftSeq.current += 1
+    onBuildUsableChair(
+      buildChairDraftFromPhoto({
+        requestId: draftSeq.current,
+        archetype,
+        title: cleanTitle,
+        hintText,
+        sampledRgb
+      })
+    )
   }
 
   const step = stepOf(running?.progress ?? null)
@@ -303,6 +342,14 @@ export function PhotoMode({ onCreated, lowMemory = false }: { onCreated: (projec
                   onClick={() => document.querySelector(SETUP_CARD)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })}
                 >
                   Go to setup
+                </Button>
+              </div>
+            )}
+            {problem.usableChair !== undefined && onBuildUsableChair !== undefined && (
+              <div className="mt-2 space-y-2">
+                <p className="text-sm">{BUILD_USABLE_CHAIR_NOTE}</p>
+                <Button size="sm" variant="outline" onClick={() => void openUsableChairBuilder(problem.usableChair!)}>
+                  {BUILD_USABLE_CHAIR_LABEL}
                 </Button>
               </div>
             )}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { ModularBuilder } from './builder/ModularBuilder.tsx'
+import type { ChairDraft } from './builder/chair-draft.ts'
 import { Creations } from './creations/Creations.tsx'
 import { DescribeMode } from './describe/DescribeMode.tsx'
 import { PhotoMode } from './photo/PhotoMode.tsx'
@@ -14,6 +15,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [lowMemory, setLowMemory] = useState(false)
+  const [builderDraft, setBuilderDraft] = useState<ChairDraft | null>(null)
   const asked = useRef(0)
 
   const refresh = useCallback(async () => {
@@ -67,6 +69,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         }}
       />
       <ModularBuilder
+        draft={builderDraft}
         onCreated={(project) => {
           setOpenId(project.id)
           void refresh()
@@ -87,6 +90,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         <p className="text-sm text-muted-foreground">Local pictures and Photo to 3D each need a one-time download. You choose which tools to install.</p>
         <PhotoMode
           lowMemory={lowMemory}
+          onBuildUsableChair={setBuilderDraft}
           onCreated={(project) => {
             setOpenId(project.id)
             void refresh()

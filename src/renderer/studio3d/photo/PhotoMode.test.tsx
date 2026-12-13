@@ -51,12 +51,15 @@ function preview(eligibility: Studio3dCreatePreview['eligibility']): Studio3dCre
 
 const PICKED: FakeApiAnswers['studio3d:pick-image'] = { status: 'picked', name: 'blue vase', bytes: new Uint8Array([255, 216, 255]) }
 
-function renderPhoto(answers: FakeApiAnswers, options: { lowMemory?: boolean } = {}) {
+function renderPhoto(
+  answers: FakeApiAnswers,
+  options: { lowMemory?: boolean; onBuildUsableChair?: (draft: unknown) => void } = {}
+) {
   const api = fakeApi({ 'studio3d:pick-image': PICKED, ...answers })
   const onCreated = vi.fn()
   render(
     <ApiProvider value={api}>
-      <PhotoMode onCreated={onCreated} lowMemory={options.lowMemory} />
+      <PhotoMode onCreated={onCreated} lowMemory={options.lowMemory} onBuildUsableChair={options.onBuildUsableChair} />
     </ApiProvider>
   )
   return { api, onCreated }
@@ -523,6 +526,82 @@ describe('PhotoMode', () => {
       title: 'blue vase',
       imagePng: REENCODED
     })
+  })
+
+  it('offers an explicit Build a usable chair action only on chair does-not-fit while keeping photo retry intact', async () => {
+    const user = userEvent.setup()
+    const onBuildUsableChair = vi.fn()
+    const { api } = renderPhoto(
+      {
+        'studio3d:pick-image': { status: 'picked', name: 'pink velvet armchair with gold legs', bytes: new Uint8Array([255, 216, 255]) },
+        'studio3d:create-preview': preview({ kind: 'ok' }),
+        'studio3d:create': {
+          status: 'failed',
+          projectId: null,
+          why: 'does-not-fit',
+          message: "This doesn't fit as an armchair, try Dining Chair or Decor."
+        }
+      },
+      { onBuildUsableChair }
+    )
+    await user.click(screen.getByRole('button', { name: 'Choose a photo' }))
+    await screen.findByRole('img', { name: 'Your photo: pink velvet armchair with gold legs' })
+    await user.click(screen.getByRole('radio', { name: 'Armchair' }))
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+
+    expect(await screen.findByText(/doesn't fit as an armchair/)).toBeInTheDocument()
+    expect(screen.getByText(/standard chair shape.*similar colors/i)).toBeInTheDocument()
+    expect(screen.getByText(/exact shape/i)).toBeInTheDocument()
+    expect(onBuildUsableChair).not.toHaveBeenCalled()
+    expectPlainWords()
+
+    // Original photo and Make it in 3D retry stay intact.
+    expect(screen.getByRole('img', { name: 'Your photo: pink velvet armchair with gold legs' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeEnabled()
+
+    const callsBefore = api.calls.length
+    await user.click(screen.getByRole('button', { name: 'Build a usable chair' }))
+    await waitFor(() => expect(onBuildUsableChair).toHaveBeenCalledTimes(1))
+    expect(onBuildUsableChair.mock.calls[0]![0]).toMatchObject({
+      title: 'pink velvet armchair with gold legs',
+      design: {
+        archetype: 'armchair',
+        materials: { seat: 'blush', arms: 'blush', back: 'blush', legs: 'brass' }
+      }
+    })
+    // Clicking Build a usable chair never starts preview/create automatically.
+    expect(api.calls).toHaveLength(callsBefore)
+  })
+
+  it('does not offer Build a usable chair for non-chair does-not-fit or non-fit chair failures', async () => {
+    const user = userEvent.setup()
+    const onBuildUsableChair = vi.fn()
+    renderPhoto(
+      {
+        'studio3d:create-preview': preview({ kind: 'ok' }),
+        'studio3d:create': { status: 'failed', projectId: null, why: 'does-not-fit', message: 'Try Decor.' }
+      },
+      { onBuildUsableChair }
+    )
+    await pickPhoto(user)
+    await user.click(screen.getByRole('radio', { name: 'Lamp' }))
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    expect(await screen.findByText('Try Decor.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Build a usable chair' })).toBeNull()
+    cleanup()
+
+    renderPhoto(
+      {
+        'studio3d:create-preview': preview({ kind: 'ok' }),
+        'studio3d:create': { status: 'failed', projectId: null, why: 'game-running', message: 'Close The Sims 4.' }
+      },
+      { onBuildUsableChair }
+    )
+    await pickPhoto(user)
+    await user.click(screen.getByRole('radio', { name: 'Chair' }))
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    expect(await screen.findByText(GAME_OPEN)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Build a usable chair' })).toBeNull()
   })
 })
 

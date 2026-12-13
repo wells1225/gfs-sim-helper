@@ -5,7 +5,7 @@ import { Input } from '../../components/ui/input.tsx'
 import { cn } from '../../lib/utils.ts'
 import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
 
-type Picture = ReencodedPicture & { name: string }
+type Picture = ReencodedPicture & { name: string; prompt?: string }
 
 export const MAX_VARIATIONS = 4
 export const BATCH_VARIATIONS = 3
@@ -144,7 +144,7 @@ export function PromptPicture({
           return
         }
         if (result.status === 'failed') return stop(result.message)
-        const picture = { ...(await reencodeToPng(result.png, PREVIEW_SIDE)), name: text.slice(0, 60) }
+        const picture = { ...(await reencodeToPng(result.png, PREVIEW_SIDE)), name: text.slice(0, 60), prompt: text }
         if (stale()) return
         numberRef.current += 1
         const variation = { id: current.jobId, number: numberRef.current, picture }
