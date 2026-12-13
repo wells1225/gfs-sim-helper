@@ -11,6 +11,7 @@
 import { join } from 'node:path'
 import type { Studio3dComponentId } from '../../../shared/model.ts'
 import { BLENDER_OFFLINE_ENV, resolvePinnedBlender } from '../blender/pipeline.ts'
+import { SANDBOX_SAFE_PYTHON_ENV } from '../local/python-runtime.ts'
 import { TRELLIS_LAUNCHER_REL, TRELLIS_RUNTIME_COMPONENT, TRELLIS_SANDBOX_ENV } from '../local/trellis.ts'
 import type { PcAddonSmokeTest } from '../pc-check.ts'
 import type { JobManager, JobOutcome, JobRequest } from '../run/jobs.ts'
@@ -35,8 +36,15 @@ export const SMOKE_FAILED_DETAIL =
 
 const PROBE_TIME_SEC = 60
 const PROBE_MEMORY_MB = 1024
+const PYTHON_PROBE_TIME_SEC = 120
+const PYTHON_PROBE_MEMORY_MB = 4096
 // --help loads no model and no CUDA kernels; a token floor so admit.ts still asks the game and the GPU first.
 const TRELLIS_PROBE_VRAM_BYTES = 256 * 1024 * 1024
+const PYTHON_PROBE_CODE = [
+  'import sys, torch, torchvision, mcubes, numpy, scipy, trimesh, transformers, tokenizers, huggingface_hub, PIL, einops, yaml',
+  'assert sys.version_info[:2] == (3, 11)',
+  'assert "sm_120" in torch.cuda.get_arch_list()'
+].join('; ')
 
 const NOT_RUN: SmokeTestReport = { result: 'not-run', failed: [] }
 
@@ -85,9 +93,38 @@ function trellisProbe(toolsDir: string, installed: InstalledState): SmokeProbe |
   }
 }
 
+function pythonProbe(toolsDir: string, installed: InstalledState): SmokeProbe | null {
+  const component = manifestComponent('python')
+  const record = installed.components.python
+  if (component === undefined || component.launcher === null || record === undefined || record.version !== component.version) {
+    return null
+  }
+  const exe = record.files.find((file) => file.path === component.launcher)
+  if (exe === undefined) return null
+  const topFolder = component.launcher.split('/')[0]!
+  return {
+    componentId: 'python',
+    request: {
+      kind: 'smoke-test',
+      toolDir: join(toolsDir, topFolder),
+      exe: { path: join(toolsDir, ...exe.path.split('/')), bytes: exe.bytes, sha256: exe.sha256 },
+      inputs: [],
+      harness: [],
+      args: () => ['-I', '-c', PYTHON_PROBE_CODE],
+      memoryMb: PYTHON_PROBE_MEMORY_MB,
+      timeSec: PYTHON_PROBE_TIME_SEC,
+      profile: 'appcontainer',
+      env: SANDBOX_SAFE_PYTHON_ENV,
+      vramBytesNeeded: TRELLIS_PROBE_VRAM_BYTES
+    }
+  }
+}
+
 /** One probe per installed tool the app starts, at its pinned version, in install order. */
 export function smokeProbes(toolsDir: string, installed: InstalledState): SmokeProbe[] {
-  return [blenderProbe(toolsDir, installed), trellisProbe(toolsDir, installed)].filter((probe) => probe !== null)
+  return [blenderProbe(toolsDir, installed), trellisProbe(toolsDir, installed), pythonProbe(toolsDir, installed)].filter(
+    (probe) => probe !== null
+  )
 }
 
 type Verdict = 'passed' | 'failed' | 'not-run'

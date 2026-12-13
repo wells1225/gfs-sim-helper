@@ -22,6 +22,8 @@ export const PURPOSE: Readonly<Record<Studio3dComponentId, string>> = {
 export const INSTALLED_BYTES: Readonly<Partial<Record<Studio3dComponentId, number>>> = {
   blender: 945_123_791,
   autoremesher: 54_805_072,
+  python: 4_670_802_868,
+  triposr: 1_677_334_336,
   'sd-turbo': 5_310_939_798,
   'trellis-cpp': 866_002_256,
   'trellis2-q8': 9_997_159_776,

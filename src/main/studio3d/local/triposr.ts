@@ -52,6 +52,7 @@ export interface TripoSrRuntimePaths {
   pythonExe: PinnedFile
   triposrDir: string
   weightsDir: string
+  dinoConfigPath: string
   hfCacheDir: string
 }
 
@@ -61,6 +62,7 @@ export interface TripoSrArgOptions {
   outputGlbPath: string
   triposrDir: string
   weightsDir: string
+  dinoConfigPath?: string
   hfCacheDir: string
   workDir: string
   mcResolution?: number
@@ -77,13 +79,18 @@ export interface TripoSrArgOptions {
  * 3. Stubs optional `rembg` and `imageio` before importing `tsr.system` (upstream `tsr/utils.py` has top-level
  *    `import imageio` and `import rembg`, which are excluded because `--no-remove-bg` is always enforced).
  * 4. Resolves both flat `tools/triposr/tsr/` and unstripped codeload `tools/triposr/TripoSR-<sha>/tsr/`.
- * 5. No `--bake-texture` (no `moderngl`; exports vertex-colored GLB for Portable Blender 3D-7).
+ * 5. Enforces `weights_only=True` on `torch.load` (refuses `weights_only=False`; no unsafe pickle deserialization).
+ * 6. Provides a `yaml.safe_load`-backed `omegaconf` shim (eliminates sdist-only `antlr4-python3-runtime`) and
+ *    offline pinned `facebook/dino-vitb16/config.json` resolution without any network access.
+ * 7. No `--bake-texture` (no `moderngl`; exports vertex-colored GLB for Portable Blender 3D-7).
  */
 export function buildTripoSrHarnessSource(): string {
   return [
     '# Sims Helper TripoSR local runner harness (Spike K4 verified).',
     'import argparse',
+    'import dataclasses',
     'import os',
+    'import re',
     'import sys',
     'import types',
     '',
@@ -108,6 +115,120 @@ export function buildTripoSrHarnessSource(): string {
     '            if os.path.isdir(os.path.join(candidate, "tsr")):',
     '                return candidate',
     '    return triposr_dir',
+    '',
+    'def _install_safe_torch_load():',
+    '    import torch',
+    '    _orig_load = torch.load',
+    '    def _safe_torch_load(*args, **kwargs):',
+    '        if kwargs.get("weights_only") is False:',
+    '            raise RuntimeError("Unsafe pickle loading (weights_only=False) is disabled in Sims Helper")',
+    '        kwargs["weights_only"] = True',
+    '        return _orig_load(*args, **kwargs)',
+    '    torch.load = _safe_torch_load',
+    '',
+    'def _install_offline_hf_hub(dino_config_path):',
+    '    import huggingface_hub',
+    '    def _offline_hf_hub_download(repo_id=None, filename=None, **_kwargs):',
+    '        if (',
+    '            repo_id == "facebook/dino-vitb16"',
+    '            and filename == "config.json"',
+    '            and dino_config_path',
+    '            and os.path.isfile(dino_config_path)',
+    '        ):',
+    '            return dino_config_path',
+    '        raise RuntimeError("Offline mode blocked unpinned download: " + str(repo_id) + "/" + str(filename))',
+    '    huggingface_hub.hf_hub_download = _offline_hf_hub_download',
+    '',
+    'def _install_omegaconf_shim():',
+    '    if "omegaconf" in sys.modules:',
+    '        return',
+    '    import yaml',
+    '    _INTERP_EXACT = re.compile(r"^\\$\\{([A-Za-z0-9_.]+)\\}$")',
+    '    class DictConfig(dict):',
+    '        def __getattr__(self, key):',
+    '            try:',
+    '                return self[key]',
+    '            except KeyError as exc:',
+    '                raise AttributeError(key) from exc',
+    '        def __setattr__(self, key, value):',
+    '            self[key] = _wrap(value)',
+    '    def _wrap(value):',
+    '        if isinstance(value, DictConfig):',
+    '            return value',
+    '        if isinstance(value, dict):',
+    '            return DictConfig({k: _wrap(v) for k, v in value.items()})',
+    '        if isinstance(value, list):',
+    '            return [_wrap(v) for v in value]',
+    '        return value',
+    '    def _lookup(root, dotted):',
+    '        cur = root',
+    '        for part in dotted.split("."):',
+    '            if isinstance(cur, dict) and part in cur:',
+    '                cur = cur[part]',
+    '            else:',
+    '                raise KeyError("Unresolved config interpolation: " + dotted)',
+    '        return cur',
+    '    def _resolve_node(root, node, depth=0):',
+    '        if depth > 16:',
+    '            raise RuntimeError("Cyclic config interpolation")',
+    '        if isinstance(node, dict):',
+    '            for k, v in list(node.items()):',
+    '                node[k] = _resolve_node(root, v, depth + 1)',
+    '            return node',
+    '        if isinstance(node, list):',
+    '            return [_resolve_node(root, v, depth + 1) for v in node]',
+    '        if isinstance(node, str):',
+    '            m = _INTERP_EXACT.match(node)',
+    '            if m:',
+    '                return _resolve_node(root, _lookup(root, m.group(1)), depth + 1)',
+    '        return node',
+    '    def _structured(schema):',
+    '        if dataclasses.is_dataclass(schema):',
+    '            out = DictConfig()',
+    '            for f in dataclasses.fields(schema):',
+    '                if f.default is not dataclasses.MISSING:',
+    '                    out[f.name] = _wrap(f.default)',
+    '                elif f.default_factory is not dataclasses.MISSING:',
+    '                    out[f.name] = _wrap(f.default_factory())',
+    '                else:',
+    '                    out[f.name] = None',
+    '            return out',
+    '        return _wrap(schema if isinstance(schema, dict) else {})',
+    '    def _merge_two(base, over):',
+    '        out = DictConfig({k: _wrap(v) for k, v in base.items()})',
+    '        if over is None:',
+    '            return out',
+    '        for k, v in over.items():',
+    '            if isinstance(v, dict) and isinstance(out.get(k), dict):',
+    '                out[k] = _merge_two(out[k], v)',
+    '            else:',
+    '                out[k] = _wrap(v)',
+    '        return out',
+    '    class OmegaConf:',
+    '        @staticmethod',
+    '        def load(path):',
+    '            with open(path, "r", encoding="utf-8") as fh:',
+    '                loaded = yaml.safe_load(fh)',
+    '            if not isinstance(loaded, dict):',
+    '                raise RuntimeError("TripoSR config.yaml must be a YAML mapping")',
+    '            return _wrap(loaded)',
+    '        @staticmethod',
+    '        def resolve(cfg):',
+    '            _resolve_node(cfg, cfg, 0)',
+    '        @staticmethod',
+    '        def structured(schema):',
+    '            return _structured(schema)',
+    '        @staticmethod',
+    '        def merge(*configs):',
+    '            acc = DictConfig()',
+    '            for cfg in configs:',
+    '                if cfg is not None:',
+    '                    acc = _merge_two(acc, cfg)',
+    '            return acc',
+    '    mod = types.ModuleType("omegaconf")',
+    '    mod.DictConfig = DictConfig',
+    '    mod.OmegaConf = OmegaConf',
+    '    sys.modules["omegaconf"] = mod',
     '',
     'def _install_disabled_optional_stubs():',
     '    # Upstream tsr/utils.py imports rembg and imageio at top level; both are excluded in K4.',
@@ -168,6 +289,7 @@ export function buildTripoSrHarnessSource(): string {
     '    parser.add_argument("--output", required=True)',
     '    parser.add_argument("--triposr-dir", required=True)',
     '    parser.add_argument("--weights-dir", required=True)',
+    '    parser.add_argument("--dino-config", default="")',
     '    parser.add_argument("--hf-cache-dir", default="")',
     '    parser.add_argument("--work-dir", required=True)',
     '    parser.add_argument("--no-remove-bg", action="store_true")',
@@ -190,6 +312,10 @@ export function buildTripoSrHarnessSource(): string {
     '    import torch',
     '    if not torch.cuda.is_available():',
     '        raise RuntimeError("no CUDA-capable device available for TripoSR")',
+    '    _install_safe_torch_load()',
+    '    dino_config = args.dino_config or os.path.join(args.weights_dir, "dino-vitb16", "config.json")',
+    '    _install_offline_hf_hub(dino_config)',
+    '    _install_omegaconf_shim()',
     '    _install_disabled_optional_stubs()',
     '    _install_pymcubes_shim()',
     '    _patch_triposr_isosurface()',
@@ -247,7 +373,7 @@ export function buildTripoSrArgs(options: TripoSrArgOptions): string[] {
     throw new Error(`TripoSR chunkSize must be an integer in 1024..32768, got ${String(chunkSize)}`)
   }
 
-  return [
+  const args = [
     '-I',
     options.harnessPath,
     '--input',
@@ -257,7 +383,15 @@ export function buildTripoSrArgs(options: TripoSrArgOptions): string[] {
     '--triposr-dir',
     options.triposrDir,
     '--weights-dir',
-    options.weightsDir,
+    options.weightsDir
+  ]
+  if (options.dinoConfigPath !== undefined) {
+    if (options.dinoConfigPath.trim() === '' || options.dinoConfigPath.startsWith('-') || options.dinoConfigPath.includes('\0')) {
+      throw new Error(`TripoSR dinoConfigPath is invalid: ${String(options.dinoConfigPath)}`)
+    }
+    args.push('--dino-config', options.dinoConfigPath)
+  }
+  args.push(
     '--hf-cache-dir',
     options.hfCacheDir,
     '--work-dir',
@@ -271,7 +405,8 @@ export function buildTripoSrArgs(options: TripoSrArgOptions): string[] {
     String(foregroundRatio),
     '--chunk-size',
     String(chunkSize)
-  ]
+  )
+  return args
 }
 
 function resolveInstalledTripoSr(
@@ -279,6 +414,7 @@ function resolveInstalledTripoSr(
   toolsDir: string
 ): { ok: true; runtime: TripoSrRuntimePaths } | { ok: false; detail: string } {
   const triposrManifest = manifestComponent('triposr')
+  const pythonManifest = manifestComponent('python')
   const triposr = installed.components.triposr
   if (triposr === undefined) {
     return { ok: false, detail: 'triposr component is not installed' }
@@ -286,20 +422,61 @@ function resolveInstalledTripoSr(
   if (triposrManifest !== undefined && triposr.version !== triposrManifest.version) {
     return { ok: false, detail: `triposr is installed at ${triposr.version}, expected ${triposrManifest.version}` }
   }
+
   const triposrPaths = new Set(triposr.files.map((f) => f.path))
-  if (!triposrPaths.has('triposr-weights/model.ckpt') || !triposrPaths.has('triposr-weights/config.yaml')) {
+  const hasScopedWeights =
+    triposrPaths.has('triposr/weights/model.ckpt') && triposrPaths.has('triposr/weights/config.yaml')
+  const hasLegacyWeights =
+    triposrPaths.has('triposr-weights/model.ckpt') && triposrPaths.has('triposr-weights/config.yaml')
+  if (!hasScopedWeights && !hasLegacyWeights) {
     return { ok: false, detail: 'triposr weights (model.ckpt / config.yaml) are missing from installed records' }
   }
+  if (hasScopedWeights && (!triposrPaths.has('triposr/weights/dino-vitb16/config.json') || !triposrPaths.has('triposr/tsr/system.py'))) {
+    return { ok: false, detail: 'triposr source or DINO config is missing from installed records' }
+  }
 
-  // Support either a dedicated 'python' component (tools/python/python.exe) or a co-located
-  // python runtime inside the 'triposr' component (tools/triposr/python/python.exe).
+  const weightsDir = hasScopedWeights ? join(toolsDir, 'triposr', 'weights') : join(toolsDir, 'triposr-weights')
+  const dinoConfigPath = join(weightsDir, 'dino-vitb16', 'config.json')
+  const hfCacheDir = join(weightsDir, 'hf-cache')
+  const expectedPythonVersion = pythonManifest?.version ?? PYTHON_EMBED_PIN.version
+
+  // Canonical AppContainer layout: `python` component installed under `tools/triposr/python/` so a single
+  // `toolDir = tools/triposr` grant covers python.exe, site-packages, tsr/, weights/, and dino-vitb16/.
   const pythonComp = installed.components.python
-  const dedicatedExe = pythonComp?.files.find((f) => f.path === 'python/python.exe')
-  if (pythonComp !== undefined && dedicatedExe !== undefined) {
-    if (pythonComp.version !== PYTHON_EMBED_PIN.version) {
+  const scopedPythonExe = pythonComp?.files.find((f) => f.path === 'triposr/python/python.exe')
+  if (pythonComp !== undefined && scopedPythonExe !== undefined) {
+    if (pythonComp.version !== expectedPythonVersion) {
       return {
         ok: false,
-        detail: `python is installed at ${pythonComp.version}, expected ${PYTHON_EMBED_PIN.version}`
+        detail: `python is installed at ${pythonComp.version}, expected ${expectedPythonVersion}`
+      }
+    }
+    const toolDir = join(toolsDir, 'triposr')
+    return {
+      ok: true,
+      runtime: {
+        toolDir,
+        pythonDir: join(toolDir, 'python'),
+        pythonExe: {
+          path: join(toolsDir, ...scopedPythonExe.path.split('/')),
+          bytes: scopedPythonExe.bytes,
+          sha256: scopedPythonExe.sha256
+        },
+        triposrDir: toolDir,
+        weightsDir,
+        dinoConfigPath,
+        hfCacheDir
+      }
+    }
+  }
+
+  // Legacy layouts: dedicated `tools/python/python.exe` or co-located inside the `triposr` component.
+  const dedicatedExe = pythonComp?.files.find((f) => f.path === 'python/python.exe')
+  if (pythonComp !== undefined && dedicatedExe !== undefined) {
+    if (pythonComp.version !== expectedPythonVersion) {
+      return {
+        ok: false,
+        detail: `python is installed at ${pythonComp.version}, expected ${expectedPythonVersion}`
       }
     }
     const pythonDir = join(toolsDir, 'python')
@@ -314,8 +491,9 @@ function resolveInstalledTripoSr(
           sha256: dedicatedExe.sha256
         },
         triposrDir: join(toolsDir, 'triposr'),
-        weightsDir: join(toolsDir, 'triposr-weights'),
-        hfCacheDir: join(toolsDir, 'triposr-weights', 'hf-cache')
+        weightsDir,
+        dinoConfigPath,
+        hfCacheDir
       }
     }
   }
@@ -334,8 +512,9 @@ function resolveInstalledTripoSr(
           sha256: colocatedExe.sha256
         },
         triposrDir: toolDir,
-        weightsDir: join(toolsDir, 'triposr-weights'),
-        hfCacheDir: join(toolsDir, 'triposr-weights', 'hf-cache')
+        weightsDir,
+        dinoConfigPath,
+        hfCacheDir
       }
     }
   }
@@ -434,6 +613,7 @@ export async function runTripoSr(
       outputGlbPath: 'output.glb',
       triposrDir: resolved.runtime.triposrDir,
       weightsDir: resolved.runtime.weightsDir,
+      dinoConfigPath: resolved.runtime.dinoConfigPath,
       hfCacheDir: resolved.runtime.hfCacheDir,
       workDir: 'work',
       mcResolution: effectiveMcResolution,
@@ -447,6 +627,7 @@ export async function runTripoSr(
         outputGlbPath: join(workDir, 'output.glb'),
         triposrDir: resolved.runtime.triposrDir,
         weightsDir: resolved.runtime.weightsDir,
+        dinoConfigPath: resolved.runtime.dinoConfigPath,
         hfCacheDir: resolved.runtime.hfCacheDir,
         workDir,
         mcResolution: effectiveMcResolution,

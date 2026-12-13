@@ -761,4 +761,92 @@ describe('tier wiring, trellis.cpp Q8/Q4, TripoSR, and output validation', () =>
     })
     expect(w16Game.launches).toEqual([])
   })
+
+  it('runs canonical tools/triposr/ install layout (python + triposr) with AppContainer single toolDir, weights_only=True, offline DINO config, and 16 GB caps', async () => {
+    const GIB = 1024 ** 3
+    const w = await createWorld({
+      totalRamBytes: 16 * GIB,
+      vram: { status: 'ok', adapters: [{ name: 'RTX 5060', vendorId: 0x10de, dedicatedBytes: 8 * GIB, freeBytes: 6 * GIB }] },
+      outputGlb: makeTestGlb(false)
+    })
+    roots.push(w.root)
+
+    // Populate the canonical installer layout under tools/triposr/
+    const pyDir = join(w.paths.toolsDir, 'triposr', 'python')
+    const tsrDir = join(w.paths.toolsDir, 'triposr', 'tsr')
+    const weightsDir = join(w.paths.toolsDir, 'triposr', 'weights')
+    const dinoDir = join(weightsDir, 'dino-vitb16')
+    await mkdir(join(pyDir, 'Lib', 'site-packages'), { recursive: true })
+    await mkdir(tsrDir, { recursive: true })
+    await mkdir(dinoDir, { recursive: true })
+
+    const pyExeBytes = new TextEncoder().encode('fake-canonical-python311-exe')
+    await writeFile(join(pyDir, 'python.exe'), pyExeBytes)
+    await writeFile(join(pyDir, 'python311.dll'), 'dll')
+    await writeFile(join(pyDir, 'python311.zip'), 'zip')
+    await writeFile(join(pyDir, 'python311._pth'), buildPythonPthContent())
+    await writeFile(join(tsrDir, 'system.py'), 'class TSR: pass\n')
+    await writeFile(join(weightsDir, 'model.ckpt'), 'weights')
+    await writeFile(join(weightsDir, 'config.yaml'), 'cond_image_size: 512\n')
+    await writeFile(join(dinoDir, 'config.json'), '{}')
+
+    w.installed.components.python = {
+      version: '3.11.9',
+      files: [{ path: 'triposr/python/python.exe', bytes: pyExeBytes.byteLength, sha256: sha256Hex(pyExeBytes) }]
+    }
+    w.installed.components.triposr = {
+      version: '107cefdc244c39106fa830359024f6a2f1c78871',
+      files: [
+        { path: 'triposr/tsr/system.py', bytes: 16, sha256: 'a'.repeat(64) },
+        { path: 'triposr/weights/model.ckpt', bytes: 7, sha256: 'b'.repeat(64) },
+        { path: 'triposr/weights/config.yaml', bytes: 21, sha256: 'c'.repeat(64) },
+        { path: 'triposr/weights/dino-vitb16/config.json', bytes: 2, sha256: 'd'.repeat(64) }
+      ]
+    }
+
+    const res = await runLocalPhotoTo3d('tight-local', { imagePng: makeTestPng() }, w.deps)
+    expect(res.status).toBe('ok')
+    const runArgs = w.launches[0]!.args
+    expect(runArgs[runArgs.indexOf('--tool-dir') + 1]).toBe(join(w.paths.toolsDir, 'triposr'))
+    expect(runArgs[runArgs.indexOf('--exe') + 1]).toBe(join(pyDir, 'python.exe'))
+    expect(Number(runArgs[runArgs.indexOf('--memory-mb') + 1])).toBe(10_240)
+    expect(runArgs).toContain('OMP_NUM_THREADS=4')
+    const pyArgs = runArgs.slice(runArgs.indexOf('--') + 1)
+    expect(pyArgs[pyArgs.indexOf('--triposr-dir') + 1]).toBe(join(w.paths.toolsDir, 'triposr'))
+    expect(pyArgs[pyArgs.indexOf('--weights-dir') + 1]).toBe(weightsDir)
+    expect(pyArgs[pyArgs.indexOf('--dino-config') + 1]).toBe(join(dinoDir, 'config.json'))
+    expect(pyArgs[pyArgs.indexOf('--mc-resolution') + 1]).toBe('192')
+    expect(pyArgs[pyArgs.indexOf('--chunk-size') + 1]).toBe('4096')
+
+    // Harness enforces weights_only=True, offline hf_hub_download, and yaml.safe_load omegaconf shim
+    const harness = buildTripoSrHarnessSource()
+    expect(harness).toContain('_install_safe_torch_load')
+    expect(harness).toContain('kwargs["weights_only"] = True')
+    expect(harness).toContain('_install_offline_hf_hub')
+    expect(harness).toContain('_install_omegaconf_shim')
+    expect(harness).toContain('yaml.safe_load')
+
+    // Refuses canonical layout when dino-vitb16/config.json or tsr/system.py is missing
+    w.installed.components.triposr.files = w.installed.components.triposr.files.filter(
+      (f) => f.path !== 'triposr/weights/dino-vitb16/config.json'
+    )
+    expect(await runTripoSr({ imagePng: makeTestPng() }, w.deps)).toMatchObject({
+      status: 'failed',
+      why: 'not-installed'
+    })
+
+    // Refuses invalid --dino-config argument values
+    expect(() =>
+      buildTripoSrArgs({
+        harnessPath: 'h.py',
+        inputPngPath: 'a.png',
+        outputGlbPath: 'b.glb',
+        triposrDir: 't',
+        weightsDir: 'w',
+        dinoConfigPath: '--bad',
+        hfCacheDir: 'c',
+        workDir: 'wd'
+      })
+    ).toThrow(/dinoConfigPath/)
+  })
 })

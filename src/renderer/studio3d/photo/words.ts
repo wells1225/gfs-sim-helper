@@ -6,7 +6,8 @@ export const PHOTO_KINDS = [
   { archetype: 'table-plant', name: 'Plant or flowers', detail: 'A potted plant or a bunch of flowers for a table.' },
   { archetype: 'lamp', name: 'Lamp', detail: 'A table or floor lamp.' },
   { archetype: 'side-table', name: 'Table', detail: 'A small table to put things on.' },
-  { archetype: 'dining-chair', name: 'Chair', detail: 'A chair your Sims can sit on.' }
+  { archetype: 'dining-chair', name: 'Chair', detail: 'A chair your Sims can sit on.' },
+  { archetype: 'armchair', name: 'Armchair', detail: 'A comfy chair for the living room.' }
 ] as const
 
 export type PhotoKind = (typeof PHOTO_KINDS)[number]['archetype']

@@ -17,17 +17,17 @@ vi.mock('../run/launch.ts', () => ({ sandboxLauncher: { start: async () => ({ st
 const TOOLS = join('C:', 'Users', 'lila', 'AppData', 'Local', 'SimsHelper', 'addons', 'studio3d', 'tools')
 const SHA = 'a'.repeat(64)
 
-function launcher(id: 'blender' | 'trellis-cpp'): string {
+function launcher(id: 'blender' | 'trellis-cpp' | 'python'): string {
   const path = ADDON_MANIFEST.components.find((c) => c.id === id)?.launcher
   if (!path) throw new Error(`no launcher for ${id}`)
   return path
 }
 
-function version(id: 'blender' | 'trellis-cpp'): string {
+function version(id: 'blender' | 'trellis-cpp' | 'python'): string {
   return ADDON_MANIFEST.components.find((c) => c.id === id)!.version
 }
 
-function installedWith(ids: readonly ('blender' | 'trellis-cpp')[], overrides: { blenderVersion?: string } = {}): InstalledState {
+function installedWith(ids: readonly ('blender' | 'trellis-cpp' | 'python')[], overrides: { blenderVersion?: string } = {}): InstalledState {
   const state: InstalledState = { format: 1, components: {} }
   for (const id of ids) {
     state.components[id] = {
@@ -105,6 +105,24 @@ describe('smokeProbes', () => {
     expect(request.toolDir).toBe(join(TOOLS, 'trellis-cpp'))
     expect(request.exe.path).toBe(join(TOOLS, ...launcher('trellis-cpp').split('/')))
     expect(request.args({ inputDir: 'I', workDir: 'W' })).toEqual(['--help'])
+  })
+
+  it('probes the embeddable Python runtime inside tools/triposr with isolated mode and sm_120 check', () => {
+    const probes = smokeProbes(TOOLS, installedWith(['blender', 'python']))
+    expect(probes.map((p) => p.componentId)).toEqual(['blender', 'python'])
+    const request = probes[1]!.request
+    expect(request.kind).toBe('smoke-test')
+    expect(request.vramBytesNeeded).toBeGreaterThan(0)
+    expect(request.toolDir).toBe(join(TOOLS, 'triposr'))
+    expect(request.exe.path).toBe(join(TOOLS, 'triposr', 'python', 'python.exe'))
+    const args = request.args({ inputDir: 'I', workDir: 'W' })
+    expect(args[0]).toBe('-I')
+    expect(args[1]).toBe('-c')
+    expect(args[2]).toContain('sm_120')
+    expect(args[2]).toContain('mcubes')
+    expect(args[2]).toContain('yaml')
+    expect(request.memoryMb).toBe(4096)
+    expect(request.env?.HF_HUB_OFFLINE).toBe('1')
   })
 })
 

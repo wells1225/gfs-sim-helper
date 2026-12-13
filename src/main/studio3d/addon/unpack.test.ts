@@ -8,9 +8,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { appPaths } from '../../app-paths.ts'
 import type { Gate, GateDeps } from '../../ports.ts'
 import { runGate } from '../../safety/gate.ts'
+import { validatePythonPthContent, validatePythonRuntimeLayout } from '../local/python-runtime.ts'
 import type { AddonManifestComponent, AddonManifestFile } from './manifest.ts'
 import { addonPaths, type AddonPaths } from './state.ts'
-import { placeFile, unpackZip } from './unpack.ts'
+import { finalizePythonRuntime, placeFile, unpackZip } from './unpack.ts'
 import { treeSha256 } from './verify.ts'
 
 const roots: string[] = []
@@ -210,5 +211,45 @@ describe('placeFile', () => {
       pinNote: null
     }
     expect(await placeFile(w, file, join(w.paths.downloadsDir, 'x.part'))).toMatchObject({ status: 'refused', why: 'check-failed' })
+  })
+})
+
+describe('finalizePythonRuntime and nested unpackTo', () => {
+  it('unpacks Python into a nested folder, rewrites python311._pth through the gate, and updates its record', async () => {
+    const w = await world()
+    const pyFiles = {
+      'python.exe': new TextEncoder().encode('exe'),
+      'python311.dll': new TextEncoder().encode('dll'),
+      'python311.zip': new TextEncoder().encode('zip'),
+      'python311._pth': new TextEncoder().encode('python311.zip\r\n.\r\n#import site\r\n')
+    }
+    const { zip, file } = pinnedZip(pyFiles)
+    const nested = { ...file, unpackTo: 'triposr/python' }
+    const { result } = await unpack(w, nested, await put(w, zip))
+    expect(result.status).toBe('done')
+    if (result.status !== 'done') return
+
+    const finalized = await finalizePythonRuntime(w, result.records)
+    expect(finalized.status).toBe('done')
+    if (finalized.status !== 'done') return
+
+    const pyDir = join(w.paths.toolsDir, 'triposr', 'python')
+    expect(await validatePythonRuntimeLayout(pyDir)).toEqual({ ok: true })
+    const pthDisk = await readFile(join(pyDir, 'python311._pth'))
+    expect(validatePythonPthContent(pthDisk.toString('utf8')).ok).toBe(true)
+    const pthRecord = finalized.records.find((r) => r.path === 'triposr/python/python311._pth')
+    expect(pthRecord).toEqual({
+      path: 'triposr/python/python311._pth',
+      bytes: pthDisk.byteLength,
+      sha256: sha(pthDisk)
+    })
+  })
+
+  it('refuses finalizePythonRuntime when python311._pth was not unpacked', async () => {
+    const w = await world()
+    expect(await finalizePythonRuntime(w, [{ path: 'triposr/python/python.exe', bytes: 3, sha256: sha(SMALL) }])).toMatchObject({
+      status: 'refused',
+      why: 'check-failed'
+    })
   })
 })

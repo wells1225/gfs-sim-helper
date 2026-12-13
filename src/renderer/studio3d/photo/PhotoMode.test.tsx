@@ -504,6 +504,26 @@ describe('PhotoMode', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Make it in 3D' })).toBeEnabled())
     expect(screen.getByRole('button', { name: 'Choose a different photo' })).toBeEnabled()
   })
+
+  it('offers Armchair in plain words and sends archetype armchair on preview', async () => {
+    const user = userEvent.setup()
+    const armchairProject = { ...PROJECT, archetype: 'armchair' as const, title: 'Reading Chair' }
+    const { api, onCreated } = renderPhoto({
+      'studio3d:create-preview': preview({ kind: 'ok' }),
+      'studio3d:create': { status: 'ready', project: armchairProject }
+    })
+    await pickPhoto(user)
+    await user.click(screen.getByRole('radio', { name: 'Armchair' }))
+    expectPlainWords()
+    await user.click(screen.getByRole('button', { name: 'Make it in 3D' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(armchairProject))
+    expect(api.calls.find((c) => c.channel === 'studio3d:create-preview')?.req).toEqual({
+      mode: 'photo',
+      archetype: 'armchair',
+      title: 'blue vase',
+      imagePng: REENCODED
+    })
+  })
 })
 
 describe('stepOf', () => {

@@ -23,8 +23,8 @@ import { PYTHON_EMBED_PIN } from './python-runtime.ts'
 import { checkLocalRunnerReadiness } from './tier.ts'
 import { LOCAL_AI_MESSAGES, type LocalAiFailureCode, type LocalAiInput, type LocalAiOutcome } from './types.ts'
 
-/** The five kinds she can pick, each fitted by Blender to one archetype's envelope. */
-export const PHOTO_ARCHETYPES = ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair'] as const
+/** The six kinds she can pick, each fitted by Blender to one archetype's envelope. */
+export const PHOTO_ARCHETYPES = ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair', 'armchair'] as const
 export type PhotoArchetype = (typeof PHOTO_ARCHETYPES)[number]
 
 export function isPhotoArchetype(value: unknown): value is PhotoArchetype {
@@ -36,7 +36,8 @@ const PHOTO_PRICE: Readonly<Record<PhotoArchetype, number>> = {
   'table-plant': 60,
   lamp: 120,
   'side-table': 150,
-  'dining-chair': 180
+  'dining-chair': 180,
+  armchair: 350
 }
 
 const PHOTO_DESCRIPTION = 'Made from your own photo with Sims Helper.'
