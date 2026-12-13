@@ -122,6 +122,32 @@ describe('photoEligibility', () => {
     expect(await photoEligibility(makeDeps({ gameState: async () => 'unknown' }).deps)).toEqual({ kind: 'game-running' })
     expect(await photoEligibility(makeDeps({ gameState: async () => Promise.reject(new Error('x')) }).deps)).toEqual({ kind: 'game-running' })
   })
+
+  it('requires blender, python, and triposr at pinned versions for tight-local', async () => {
+    const tightOk = makeDeps({
+      tier: async () => 'tight-local',
+      readInstalled: async () => installed(['blender', 'python', 'triposr'])
+    }).deps
+    expect(await photoEligibility(tightOk)).toEqual({ kind: 'ok' })
+
+    const missingPython = makeDeps({
+      tier: async () => 'tight-local',
+      readInstalled: async () => installed(['blender', 'triposr'])
+    }).deps
+    expect(await photoEligibility(missingPython)).toEqual({ kind: 'needs-addon', components: ['python'] })
+
+    const missingTriposr = makeDeps({
+      tier: async () => 'tight-local',
+      readInstalled: async () => installed(['blender', 'python'])
+    }).deps
+    expect(await photoEligibility(missingTriposr)).toEqual({ kind: 'needs-addon', components: ['triposr'] })
+
+    const missingBoth = makeDeps({
+      tier: async () => 'tight-local',
+      readInstalled: async () => installed(['blender'])
+    }).deps
+    expect(await photoEligibility(missingBoth)).toEqual({ kind: 'needs-addon', components: ['python', 'triposr'] })
+  })
 })
 
 describe('handlePhotoCreate', () => {
@@ -217,6 +243,15 @@ describe('handlePhotoCreate', () => {
   it('keeps the project id she is remaking in its failures', async () => {
     const { deps } = makeDeps({ save: async () => null })
     expect(await handlePhotoCreate({ ...ITEM, projectId: PROJECT.id }, PROJECT.id, deps, createPhotoRuns(deps.cancelJob))).toMatchObject({ projectId: PROJECT.id })
+  })
+
+  it('supports armchair end-to-end with Blender archetype fit and armchair catalog price', async () => {
+    const { deps } = makeDeps()
+    const armchairItem: PhotoCreateItem = { ...ITEM, archetype: 'armchair', title: 'Reading Chair' }
+    const result = await handlePhotoCreate(armchairItem, PROJECT.id, deps, createPhotoRuns(deps.cancelJob))
+    expect(result).toEqual({ status: 'ready', project: PROJECT })
+    expect(vi.mocked(deps.runBlender).mock.calls[0]![0]).toMatchObject({ archetype: 'armchair' })
+    expect(vi.mocked(deps.compile).mock.calls[0]![0]).toMatchObject({ title: 'Reading Chair', price: 350, donor: DONOR })
   })
 })
 
@@ -314,8 +349,8 @@ describe('createPhotoRuns', () => {
 })
 
 describe('isPhotoArchetype', () => {
-  it('takes the five photo kinds and nothing else', () => {
-    for (const a of ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair']) expect(isPhotoArchetype(a)).toBe(true)
-    for (const a of ['rug', 'wall-painting', 'armchair', 'floor-plant', '', null]) expect(isPhotoArchetype(a)).toBe(false)
+  it('takes the six photo kinds and nothing else', () => {
+    for (const a of ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair', 'armchair']) expect(isPhotoArchetype(a)).toBe(true)
+    for (const a of ['rug', 'wall-painting', 'floor-plant', '', null]) expect(isPhotoArchetype(a)).toBe(false)
   })
 })

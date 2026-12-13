@@ -3,9 +3,11 @@
 // streamed through fflate (zip.ts). A small file is written in one go; a large one goes through a flat
 // downloads\<name>.part and is moved into place, so it is never held whole in memory. The tree hash of what was
 // unpacked must match the manifest. A plain file ('none') is moved from its part into its folder.
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { openForRead } from '../../fs-read.ts'
 import type { Gate, WriteOp } from '../../ports.ts'
+import { buildPythonPthContent, PYTHON_EMBED_PIN, validatePythonPthContent } from '../local/python-runtime.ts'
 import type { AddonManifestComponent, AddonManifestFile } from './manifest.ts'
 import { componentPartPrefix, type AddonPaths } from './state.ts'
 import { checkArchiveListing, checkPinned, checkTree, type InstalledFileRecord } from './verify.ts'
@@ -54,7 +56,7 @@ export async function unpackZip(
   file: AddonManifestFile,
   zipPath: string
 ): Promise<UnpackResult> {
-  const root = join(deps.paths.toolsDir, file.unpackTo)
+  const root = join(deps.paths.toolsDir, ...file.unpackTo.split('/'))
   let unpackPart: string | null = null // a large file on its way, taken away if the unpack stops
   let reader
   try {
@@ -167,7 +169,7 @@ export async function placeFile(
   if (!pinned.ok || file.bytes === null || file.sha256 === null) {
     return { status: 'refused', why: 'check-failed', detail: 'the file is not pinned' }
   }
-  const folder = join(deps.paths.toolsDir, file.unpackTo)
+  const folder = join(deps.paths.toolsDir, ...file.unpackTo.split('/'))
   try {
     await run(deps.gate, [
       { op: 'mkdir', path: folder },
@@ -177,4 +179,43 @@ export async function placeFile(
     return { status: 'refused', why: 'gate', detail: err instanceof Error ? err.message : 'the gate failed' }
   }
   return { status: 'done', records: [{ path: `${file.unpackTo}/${file.name}`, bytes: file.bytes, sha256: file.sha256 }] }
+}
+
+/**
+ * Enables `Lib\site-packages` and `import site` in the unpacked embeddable Python's `python311._pth` through the
+ * gate, ensures `Lib\site-packages` exists, and updates the matching installed-file record to the finalized bytes
+ * and SHA-256 so isolated `python.exe -I` discovers all unpacked wheels cleanly.
+ */
+export async function finalizePythonRuntime(
+  deps: Pick<UnpackDeps, 'gate' | 'paths'>,
+  records: readonly InstalledFileRecord[]
+): Promise<UnpackResult> {
+  const suffix = `/${PYTHON_EMBED_PIN.pthFilename}`
+  const index = records.findIndex((record) => record.path.endsWith(suffix))
+  if (index < 0) {
+    return { status: 'refused', why: 'check-failed', detail: `${PYTHON_EMBED_PIN.pthFilename} was not unpacked` }
+  }
+  const pthRecord = records[index]!
+  const pythonRelDir = pthRecord.path.slice(0, -suffix.length)
+  const content = buildPythonPthContent()
+  const checked = validatePythonPthContent(content)
+  if (!checked.ok) {
+    return { status: 'refused', why: 'check-failed', detail: checked.detail }
+  }
+  const data = new TextEncoder().encode(content)
+  const sha256 = createHash('sha256').update(data).digest('hex')
+  const pythonDir = join(deps.paths.toolsDir, ...pythonRelDir.split('/'))
+  const sitePackagesDir = join(pythonDir, ...PYTHON_EMBED_PIN.sitePackagesRelPath.split('/'))
+  const pthPath = join(pythonDir, PYTHON_EMBED_PIN.pthFilename)
+  try {
+    await run(deps.gate, [
+      { op: 'mkdir', path: sitePackagesDir },
+      { op: 'write', path: pthPath, data, mode: 'replace' }
+    ])
+  } catch (err) {
+    return { status: 'refused', why: 'gate', detail: err instanceof Error ? err.message : 'the gate failed' }
+  }
+  const updated = [...records]
+  updated[index] = { path: pthRecord.path, bytes: data.byteLength, sha256 }
+  return { status: 'done', records: updated }
 }

@@ -43,7 +43,7 @@ import {
   type InstalledState
 } from './state.ts'
 import { SMOKE_FAILED_DETAIL, type SmokeTestReport } from './smoke-test.ts'
-import { placeFile, unpackZip } from './unpack.ts'
+import { finalizePythonRuntime, placeFile, unpackZip } from './unpack.ts'
 import type { InstalledFileRecord } from './verify.ts'
 
 export interface InstallerDeps {
@@ -341,9 +341,16 @@ export function createAddonInstaller(deps: InstallerDeps): AddonInstaller {
       if (placed.status !== 'done') throw new Stop(placed.why, placed.detail)
       records.push(...placed.records)
     }
+    let finalRecords = records
+    if (component.id === 'python') {
+      stopIfCancelled(signal)
+      const finalized = await finalizePythonRuntime(deps, records)
+      if (finalized.status !== 'done') throw new Stop(finalized.why, finalized.detail)
+      finalRecords = finalized.records
+    }
     stopIfCancelled(signal)
     const after = await readInstalled(deps.paths)
-    after.components[component.id] = { version: component.version, files: records }
+    after.components[component.id] = { version: component.version, files: finalRecords }
     await gateOk(writeInstalled(deps.gate, deps.paths, after))
   }
 

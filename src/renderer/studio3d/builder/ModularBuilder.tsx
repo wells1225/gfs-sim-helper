@@ -1,5 +1,5 @@
 import { Check, Hammer, LoaderCircle, Sparkles } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
@@ -9,6 +9,7 @@ import { Input } from '../../components/ui/input.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
 import { Viewer } from '../viewer/Viewer.tsx'
 import { TITLE_CHARS_AT_MOST } from '../words.ts'
+import type { ChairDraft } from './chair-draft.ts'
 import {
   buildModularMesh,
   defaultDesign,
@@ -31,17 +32,35 @@ export function previewOf(design: ModularDesign): Studio3dPreviewMesh {
 }
 
 /** Step by step: pick a kind, a style and color for each part, a size and a name, then make it. Works on every PC. */
-export function ModularBuilder({ onCreated }: { onCreated: (project: Studio3dProject) => void }) {
+export function ModularBuilder({
+  onCreated,
+  draft = null
+}: {
+  onCreated: (project: Studio3dProject) => void
+  draft?: ChairDraft | null
+}) {
   const api = useApi()
   const titleId = useId()
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const [design, setDesign] = useState<ModularDesign>(() => defaultDesign('lamp'))
   const [title, setTitle] = useState('')
   const [open, setOpen] = useState(false)
   const [working, setWorking] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const busy = useRef(false)
+  const lastDraftId = useRef<number | null>(null)
   const kind = MODULAR_KINDS[design.archetype]
   const mesh = useMemo(() => (open ? previewOf(design) : null), [design, open])
+
+  useEffect(() => {
+    if (draft === null || draft.requestId === lastDraftId.current) return
+    lastDraftId.current = draft.requestId
+    setDesign(draft.design)
+    setTitle(draft.title)
+    setProblem(null)
+    setOpen(true)
+    cardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }, [draft])
 
   const choose = (archetype: ModularArchetype) => {
     setDesign(defaultDesign(archetype))
@@ -84,7 +103,7 @@ export function ModularBuilder({ onCreated }: { onCreated: (project: Studio3dPro
   }
 
   return (
-    <Card data-testid="studio3d-builder">
+    <Card ref={cardRef} data-testid="studio3d-builder">
       <CardHeader>
         <CardTitle>{BUILDER_TITLE}</CardTitle>
         <CardDescription>{BUILDER_DESCRIPTION}</CardDescription>
