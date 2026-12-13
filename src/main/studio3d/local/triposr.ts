@@ -4,6 +4,7 @@
 // (stubbing rembg/imageio so tsr/utils.py imports cleanly without onnxruntime), and no --bake-texture
 // (bypassing moderngl; vertex-colored GLB for Portable Blender 3D-7 cleanup/baking).
 import { createHash } from 'node:crypto'
+import { totalmem } from 'node:os'
 import { join } from 'node:path'
 import { manifestComponent } from '../addon/manifest.ts'
 import { readInstalled, type InstalledState } from '../addon/state.ts'
@@ -11,6 +12,7 @@ import { isDriverAtLeast, MIN_BLACKWELL_DRIVER_MAJOR, MIN_BLACKWELL_DRIVER_MINOR
 import { decodePng } from '../package/png.ts'
 import type { PinnedFile } from '../run/admit-types.ts'
 import type { JobRequest } from '../run/jobs.ts'
+import { capGpuJobMemoryMb, resolveStudio3dMemoryProfile } from './memory-profile.ts'
 import {
   diagnoseRunnerLog,
   MAX_LOG_TAIL_BYTES,
@@ -207,7 +209,10 @@ export function buildTripoSrHarnessSource(): string {
     '    model.to(device)',
     '    with torch.no_grad():',
     '        scene_codes = model([image], device=device)',
-    '    meshes = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=args.mc_resolution)',
+    '        meshes = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=args.mc_resolution)',
+    '    del scene_codes',
+    '    del model',
+    '    torch.cuda.empty_cache()',
     '    if not meshes:',
     '        raise RuntimeError("TripoSR produced no meshes")',
     '    meshes[0].export(args.output, file_type="glb")',
@@ -416,7 +421,10 @@ export async function runTripoSr(
     }
   }
 
-  // 6. Validate CLI args and prepare pinned Python harness for admit.ts re-hashing.
+  // 6. Resolve automatic memory profile and validate CLI args before entering the job manager.
+  const memory = resolveStudio3dMemoryProfile((deps.totalRamBytes ?? totalmem)())
+  const effectiveMcResolution = input.mcResolution ?? memory.triposrMcResolution
+  const effectiveChunkSize = input.chunkSize ?? memory.triposrChunkSize
   const harness = tripoSrHarnessArtifact()
   let buildArgsForDirs: (where: { inputDir: string; workDir: string }) => string[]
   try {
@@ -428,9 +436,9 @@ export async function runTripoSr(
       weightsDir: resolved.runtime.weightsDir,
       hfCacheDir: resolved.runtime.hfCacheDir,
       workDir: 'work',
-      mcResolution: input.mcResolution,
+      mcResolution: effectiveMcResolution,
       foregroundRatio: input.foregroundRatio,
-      chunkSize: input.chunkSize
+      chunkSize: effectiveChunkSize
     })
     buildArgsForDirs = ({ inputDir, workDir }) =>
       buildTripoSrArgs({
@@ -441,9 +449,9 @@ export async function runTripoSr(
         weightsDir: resolved.runtime.weightsDir,
         hfCacheDir: resolved.runtime.hfCacheDir,
         workDir,
-        mcResolution: input.mcResolution,
+        mcResolution: effectiveMcResolution,
         foregroundRatio: input.foregroundRatio,
-        chunkSize: input.chunkSize
+        chunkSize: effectiveChunkSize
       })
   } catch (err) {
     return {
@@ -465,10 +473,10 @@ export async function runTripoSr(
     ],
     harness: [{ name: harness.name, bytes: harness.bytes.byteLength, sha256: harness.sha256 }],
     args: buildArgsForDirs,
-    memoryMb: TRIPOSR_MEMORY_MB,
+    memoryMb: capGpuJobMemoryMb(TRIPOSR_MEMORY_MB, memory),
     timeSec: TRIPOSR_TIME_SEC,
     profile: 'appcontainer',
-    env: SANDBOX_SAFE_PYTHON_ENV,
+    env: memory.lowMemory ? { ...SANDBOX_SAFE_PYTHON_ENV, ...memory.extraEnv } : SANDBOX_SAFE_PYTHON_ENV,
     vramBytesNeeded: TRIPOSR_MIN_VRAM_BYTES
   }
 

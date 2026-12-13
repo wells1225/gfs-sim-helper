@@ -40,7 +40,17 @@ function stoppedAfter(done: number): string {
     : `Stopped after ${done} options. You can still use any finished option below.`
 }
 
-export function PromptPicture({ disabled, onUse }: { disabled: boolean; onUse: (picture: Picture) => void }) {
+export function PromptPicture({
+  disabled,
+  lowMemory = false,
+  onBusyChange,
+  onUse
+}: {
+  disabled: boolean
+  lowMemory?: boolean
+  onBusyChange?: (busy: boolean) => void
+  onUse: (picture: Picture) => void
+}) {
   const api = useApi()
   const [prompt, setPrompt] = useState('')
   const [choices, setChoices] = useState<Choices>(NO_CHOICES)
@@ -52,6 +62,19 @@ export function PromptPicture({ disabled, onUse }: { disabled: boolean; onUse: (
   const numberRef = useRef(0)
   const working = run.kind !== 'idle'
   const active = choices.list.find((v) => v.id === choices.activeId) ?? null
+  const onBusyChangeRef = useRef(onBusyChange)
+  onBusyChangeRef.current = onBusyChange
+
+  useEffect(() => {
+    onBusyChangeRef.current?.(working)
+  }, [working])
+
+  useEffect(
+    () => () => {
+      onBusyChangeRef.current?.(false)
+    },
+    []
+  )
 
   useEffect(
     () =>
@@ -174,7 +197,11 @@ export function PromptPicture({ disabled, onUse }: { disabled: boolean; onUse: (
   return (
     <section className="space-y-3 rounded-lg border bg-muted/30 p-4" aria-label="Local pictures">
       <h3 className="font-medium">Make a picture from words on this PC</h3>
-      <p className="text-sm">Save and close The Sims 4 first. Keep it closed until your picture and 3D preview are finished.</p>
+      <p className="text-sm">
+        {lowMemory
+          ? 'Save and close The Sims 4 and other heavy apps first. Pictures are made one at a time, so keep the game closed until your picture and 3D preview are finished.'
+          : 'Save and close The Sims 4 first. Keep it closed until your picture and 3D preview are finished.'}
+      </p>
       <p className="text-sm text-muted-foreground">Your words stay here. No credits or online rendering. Powered by Stability AI.</p>
       <Input
         id="local-picture-prompt"

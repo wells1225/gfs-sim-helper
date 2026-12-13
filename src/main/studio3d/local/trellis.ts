@@ -1,6 +1,7 @@
 // Pure-TS trellis.cpp Q8/Q4 CLI runner adapter (PR 3D-11, Spike K3 & K4).
 // Uses trellis-cli.exe (one-shot CLI; zero loopback server) through 3D-6's JobManager + OS sandbox + admit.ts.
 // Validates input PNG with package/png.ts and raw output GLB with package/glb.ts before returning.
+import { totalmem } from 'node:os'
 import { join } from 'node:path'
 import type { Studio3dComponentId } from '../../../shared/model.ts'
 import { manifestComponent, TRELLIS_MIN_DRIVER_MAJOR } from '../addon/manifest.ts'
@@ -8,6 +9,7 @@ import { readInstalled, type InstalledState } from '../addon/state.ts'
 import { isDriverAtLeast } from '../model-picker.ts'
 import { decodePng } from '../package/png.ts'
 import type { JobOutcome, JobRequest } from '../run/jobs.ts'
+import { capGpuJobMemoryMb, resolveStudio3dMemoryProfile } from './memory-profile.ts'
 import {
   diagnoseRunnerLog,
   MAX_LOG_TAIL_BYTES,
@@ -285,7 +287,10 @@ export async function runTrellis(
     return { status: 'failed', why: 'vcpp-too-old', runner, message: vcpp.message, detail: vcpp.detail }
   }
 
-  // 5. Build and validate CLI arguments before entering the job manager.
+  // 5. Resolve automatic memory profile and validate CLI arguments before entering the job manager.
+  const memory = resolveStudio3dMemoryProfile((deps.totalRamBytes ?? totalmem)())
+  const effectiveResolution = input.resolution ?? memory.trellisResolution
+  const effectiveAtlasSize = input.atlasSize ?? memory.trellisAtlasSize
   let buildArgsForDirs: (where: { inputDir: string; workDir: string }) => string[]
   try {
     // Dry-run option validation so bad options fail fast before writing the outbox.
@@ -293,9 +298,9 @@ export async function runTrellis(
       inputPngPath: 'input.png',
       outputGlbPath: 'output.glb',
       modelsDir: resolved.modelsDir,
-      resolution: input.resolution,
+      resolution: effectiveResolution,
       bgRemoval: input.bgRemoval,
-      atlasSize: input.atlasSize,
+      atlasSize: effectiveAtlasSize,
       decimationGrid: input.decimationGrid,
       steps: input.steps,
       seed: input.seed,
@@ -306,9 +311,9 @@ export async function runTrellis(
         inputPngPath: join(inputDir, 'input.png'),
         outputGlbPath: join(workDir, 'output.glb'),
         modelsDir: resolved.modelsDir,
-        resolution: input.resolution,
+        resolution: effectiveResolution,
         bgRemoval: input.bgRemoval,
-        atlasSize: input.atlasSize,
+        atlasSize: effectiveAtlasSize,
         decimationGrid: input.decimationGrid,
         steps: input.steps,
         seed: input.seed,
@@ -331,10 +336,10 @@ export async function runTrellis(
     inputs: [{ name: 'input.png', data: input.imagePng }],
     harness: [],
     args: buildArgsForDirs,
-    memoryMb: TRELLIS_MEMORY_MB[quant],
+    memoryMb: capGpuJobMemoryMb(TRELLIS_MEMORY_MB[quant], memory),
     timeSec: TRELLIS_TIME_SEC,
     profile: 'appcontainer',
-    env: TRELLIS_SANDBOX_ENV,
+    env: memory.lowMemory ? { ...TRELLIS_SANDBOX_ENV, OMP_NUM_THREADS: memory.extraEnv.OMP_NUM_THREADS! } : TRELLIS_SANDBOX_ENV,
     vramBytesNeeded: TRELLIS_MIN_VRAM_BYTES[quant]
   }
 

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../shared/model.ts'
 import { ApiProvider } from '../api.tsx'
-import { fakeApi, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { fakeApi, sampleStudio3dPcCheck, type FakeApiAnswers } from '../testing/fake-api.ts'
 import { Studio3dScreen } from './Studio3dScreen.tsx'
 
 vi.mock('./picture/reencode.ts', () => ({
@@ -234,5 +234,16 @@ describe('Studio3dScreen picture mode', () => {
     await user.click(screen.getByRole('button', { name: 'Yes, delete Sunny Rug' }))
     expect(await screen.findByText(/Nothing here yet/)).toBeInTheDocument()
     expect(screen.queryByText(/didn’t go through/)).not.toBeInTheDocument()
+  })
+
+  it('shows low-memory player guidance when the PC check picked tight-local and hides it on larger profiles', async () => {
+    renderScreen({ 'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'tight-local' }) } })
+    expect(await screen.findByTestId('studio3d-low-memory-note')).toHaveTextContent(/Memory-friendly mode/)
+    expectPlainWords()
+    cleanup()
+
+    renderScreen({ 'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'mid-local' }) } })
+    expect(await screen.findByText(/Nothing here yet/)).toBeInTheDocument()
+    expect(screen.queryByTestId('studio3d-low-memory-note')).toBeNull()
   })
 })

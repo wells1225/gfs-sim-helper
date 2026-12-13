@@ -13,6 +13,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const api = useApi()
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  const [lowMemory, setLowMemory] = useState(false)
   const asked = useRef(0)
 
   const refresh = useCallback(async () => {
@@ -28,6 +29,21 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    let active = true
+    void api
+      .invoke('studio3d:pc-status')
+      .then((status) => {
+        if (active) setLowMemory(status?.lastCheck?.tier === 'tight-local')
+      })
+      .catch(() => {
+        // Leave standard UI note if PC status could not be read.
+      })
+    return () => {
+      active = false
+    }
+  }, [api])
 
   return (
     <section aria-labelledby="studio3d-title" className="space-y-6">
@@ -70,6 +86,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         </h2>
         <p className="text-sm text-muted-foreground">Local pictures and Photo to 3D each need a one-time download. You choose which tools to install.</p>
         <PhotoMode
+          lowMemory={lowMemory}
           onCreated={(project) => {
             setOpenId(project.id)
             void refresh()

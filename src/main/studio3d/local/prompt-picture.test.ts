@@ -9,13 +9,14 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodePng } from '../package/png.ts'
 import type { JobManager, JobRequest } from '../run/jobs.ts'
-import { buildPicturePrompt, createPictureRunner, pictureRequest, pictureTool } from './prompt-picture.ts'
+import { resolveStudio3dMemoryProfile } from './memory-profile.ts'
+import { buildPicturePrompt, createPictureRunner, PICTURE_MEMORY_MB, pictureRequest, pictureTool } from './prompt-picture.ts'
 
 const closed = { gameState: async () => 'not-running' as const }
 const req = { jobId: 'pic-1', prompt: 'ceramic lamp --output bad.png' }
 const tool = { toolDir: '/tools/sd-turbo', exe: { path: '/tools/sd-turbo/sd-cli.exe', bytes: 3, sha256: 'a'.repeat(64) } }
 const png = (side: number) => encodePng({ width: side, height: side, rgba: new Uint8Array(side * side * 4) })
-function fixture(bytes: Uint8Array | null) {
+function fixture(bytes: Uint8Array | null, totalRamBytes: () => number = () => 32 * 1024 ** 3) {
   const jobs: JobManager = {
     start: vi.fn(async (_request: JobRequest) => ({ status: 'done' as const, exitCode: 0, jobId: 'sandbox', workDir: '/work' })),
     cleanup: vi.fn(async () => true),
@@ -30,7 +31,8 @@ function fixture(bytes: Uint8Array | null) {
       closed,
       async () => tool,
       async () => jobs,
-      read
+      read,
+      totalRamBytes
     )
   }
 }
@@ -178,5 +180,35 @@ describe('local picture', () => {
       ).status
     ).toBe('failed')
     expect(get).not.toHaveBeenCalled()
+  })
+
+  it('caps local picture job memory at <= 10 GiB on 15 GB and 16 GB PCs while preserving 12 GiB on 24 GB+ PCs', async () => {
+    const GIB = 1024 ** 3
+
+    const f15 = fixture(png(512), () => 15 * GIB)
+    expect((await f15.runner.render(req)).status).toBe('ready')
+    const [req15] = vi.mocked(f15.jobs.start).mock.calls[0]!
+    expect(req15.memoryMb).toBe(9216)
+    expect(req15.memoryMb).toBeLessThanOrEqual(10 * 1024)
+    expect(req15.env).toEqual({ OMP_NUM_THREADS: '4' })
+    expect(req15.vramBytesNeeded).toBe(4 * GIB)
+
+    const f16 = fixture(png(512), () => 16 * GIB)
+    expect((await f16.runner.render(req)).status).toBe('ready')
+    const [req16] = vi.mocked(f16.jobs.start).mock.calls[0]!
+    expect(req16.memoryMb).toBe(10_240)
+    expect(req16.memoryMb).toBeLessThanOrEqual(10 * 1024)
+    expect(req16.env).toEqual({ OMP_NUM_THREADS: '4' })
+    expect(req16.args({ inputDir: '/input', workDir: '/work' })).toContain('--clip-on-cpu')
+    expect(req16.args({ inputDir: '/input', workDir: '/work' })).toContain('--vae-on-cpu')
+
+    const f24 = fixture(png(512), () => 24 * GIB)
+    expect((await f24.runner.render(req)).status).toBe('ready')
+    const [req24] = vi.mocked(f24.jobs.start).mock.calls[0]!
+    expect(req24.memoryMb).toBe(PICTURE_MEMORY_MB)
+    expect(req24.env).toBeUndefined()
+
+    expect(pictureRequest(tool, 'lamp', 7, resolveStudio3dMemoryProfile(16 * GIB)).memoryMb).toBe(10_240)
+    expect(pictureRequest(tool, 'lamp', 7, resolveStudio3dMemoryProfile(24 * GIB)).memoryMb).toBe(PICTURE_MEMORY_MB)
   })
 })

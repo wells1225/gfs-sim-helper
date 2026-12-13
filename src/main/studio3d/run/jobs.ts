@@ -65,11 +65,13 @@ export const JOB_MESSAGES = {
   'game-running': SAVE_AND_CLOSE,
   'game-unknown': SAVE_AND_CLOSE,
   'vram-unknown': "Sims Helper couldn't check your graphics card's memory, so it didn't start this job.",
-  'vram-low': "Your graphics card doesn't have enough free memory right now. Close other programs and try again.",
+  'vram-low':
+    "Your graphics card doesn't have enough free memory right now. Save and close The Sims 4 and other open apps, then try again.",
   'game-started': 'The job stopped because The Sims 4 may be open. Save and close the game, then try again.',
   cancelled: 'Stopped. Nothing was changed.',
   timeout: 'The 3D job took too long, so it was stopped. Nothing was changed.',
-  memory: 'The 3D job ran out of memory, so it was stopped. Nothing was changed.',
+  memory:
+    'The 3D job ran out of memory, so it was stopped. Nothing was changed. Save and close The Sims 4 and other open apps, then try again.',
   launcher: "The 3D tools couldn't start on this PC. Nothing was changed.",
   'sandbox-refused': "The 3D tools couldn't start on this PC. Nothing was changed."
 } as const

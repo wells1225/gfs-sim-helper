@@ -136,6 +136,7 @@ export interface LocalAiDeps {
   readLogTail?: (absPath: string, maxBytes: number) => Promise<string>
   nvidiaDriver?: () => Promise<string | null>
   validatePythonLayout?: (pythonDir: string) => Promise<{ ok: true } | { ok: false; detail: string }>
+  totalRamBytes?: () => number
   now?: () => number
 }
 
@@ -152,15 +153,16 @@ export const LOCAL_AI_MESSAGES: Readonly<Record<LocalAiFailureCode, string>> = {
     'Your NVIDIA graphics driver needs an update before this 3D model tool can run. Update the NVIDIA driver and try again.',
   'invalid-input':
     'That image could not be read as a valid PNG picture. Pick another photo and try again.',
-  'game-running': 'Close The Sims 4 first, then try again.',
-  'game-unknown': "Sims Helper couldn't tell whether The Sims 4 is open. Close it if it is, then try again.",
+  'game-running': 'Save and close The Sims 4 first, then try again. Keep it closed until the job finishes.',
+  'game-unknown': "Sims Helper couldn't tell whether The Sims 4 is open. Save and close it if it is, then try again.",
   'vram-low':
-    "Your graphics card doesn't have enough free memory right now. Close other programs and try again.",
+    "Your graphics card doesn't have enough free memory right now. Save and close The Sims 4 and other open apps, then try again.",
   'vram-unknown':
     "Sims Helper couldn't check your graphics card's memory, so it didn't start this 3D job.",
   busy: 'Another 3D job is still running. Wait for it to finish, then try again.',
   timeout: 'Building the 3D shape took too long, so it was stopped. Nothing was changed.',
-  memory: 'Building the 3D shape ran out of memory, so it was stopped. Nothing was changed.',
+  memory:
+    'Building the 3D shape ran out of memory, so it was stopped. Nothing was changed. Save and close The Sims 4 and other open apps, then try again.',
   'sandbox-unavailable': "The 3D tools couldn't start safely on this PC. Nothing was changed.",
   'runner-failed':
     "The local 3D builder couldn't finish turning this photo into a 3D shape. Try a clearer photo on a plain background.",

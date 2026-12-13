@@ -18,10 +18,10 @@ import type { AppContext } from '../../ports.ts'
 import { truncateCodePoints } from '../../requests/names.ts'
 import { oneAtATime } from '../../safety/lock.ts'
 import { readInstalled } from '../addon/state.ts'
-import { resolvePinnedBlender, runBlenderPipeline } from '../blender/pipeline.ts'
+import { DEFAULT_MEMORY_MB, resolvePinnedBlender, runBlenderPipeline } from '../blender/pipeline.ts'
 import type { DescribeSandbox } from '../engine/sandbox.ts'
 import { projectLock, type InstallSource } from '../install/install.ts'
-import { runLocalPhotoTo3d } from '../local/index.ts'
+import { capBlenderJobMemoryMb, resolveStudio3dMemoryProfile, runLocalPhotoTo3d } from '../local/index.ts'
 import {
   createPhotoRuns,
   handlePhotoCreate,
@@ -164,8 +164,12 @@ export function createMadeCreator(ctx: AppContext, sandbox: () => DescribeSandbo
         paths,
         nvidiaDriver: async () => (await ctx.host.probeNvidiaGpu?.())?.driverVersion ?? null
       }),
-    runBlender: async (request, blender) =>
-      runBlenderPipeline(request, { jobs: await sandbox().jobManager(), blenderToolDir: blender.toolDir, blenderExe: blender.exe }),
+    runBlender: async (request, blender) => {
+      const memory = resolveStudio3dMemoryProfile()
+      const cappedMemoryMb = capBlenderJobMemoryMb(request.memoryMb ?? DEFAULT_MEMORY_MB, memory)
+      const nextRequest = cappedMemoryMb < (request.memoryMb ?? DEFAULT_MEMORY_MB) ? { ...request, memoryMb: cappedMemoryMb } : request
+      return runBlenderPipeline(nextRequest, { jobs: await sandbox().jobManager(), blenderToolDir: blender.toolDir, blenderExe: blender.exe })
+    },
     compile: (input) => compileObjectPackage(input),
     donorFor: (archetype) => donorFor(archetype),
     save: (built) => savePhoto(built),
