@@ -1,5 +1,4 @@
 import { askPlan, changePlan, planModel, planState, type PlanSource } from './plan.ts'
-import { askMuse, type MuseTransport } from './muse.ts'
 import type { Handlers } from '../../shared/ipc.ts'
 import type { AssistPreview, KeyStatus } from '../../shared/model.ts'
 import type { AppContext } from '../ports.ts'
@@ -14,7 +13,7 @@ export type AssistChannel =
   | 'assist:clear-key'
 
 // No handler here logs a request or passes on an error: `assist:set-key` carries the key.
-export function assistHandlers(ctx: AppContext, muse?: MuseTransport, runtime?: PlanSource): Handlers<AssistChannel> {
+export function assistHandlers(ctx: AppContext, runtime?: PlanSource): Handlers<AssistChannel> {
   // The newest preview she was shown. `assist:send` sends only this text, so the renderer cannot change it.
   let revision = 0
   let kept: AssistPreview | null = null
@@ -39,8 +38,8 @@ export function assistHandlers(ctx: AppContext, muse?: MuseTransport, runtime?: 
     async 'assist:status'() {
       const key = await keyStatus()
       const plan = await planState(await runtime)
-      const offer = assistOffer(ctx.session.scan, muse || plan === 'ready' ? 'set' : key)
-      return { key, offer, ...(runtime ? { plan } : {}), ...(muse ? { museAvailable: true } : {}) }
+      const offer = assistOffer(ctx.session.scan, plan === 'ready' ? 'set' : key)
+      return { key, offer, ...(runtime ? { plan } : {}) }
     },
 
     async 'assist:preview'(req) {
@@ -51,7 +50,7 @@ export function assistHandlers(ctx: AppContext, muse?: MuseTransport, runtime?: 
       if (
         req !== undefined &&
         (!req ||
-          (req.provider !== 'claude' && req.provider !== 'muse' && req.provider !== 'chatgpt') ||
+          (req.provider !== 'claude' && req.provider !== 'chatgpt') ||
           typeof req.question !== 'string' ||
           req.question.length > 500)
       )
@@ -61,7 +60,7 @@ export function assistHandlers(ctx: AppContext, muse?: MuseTransport, runtime?: 
       const [plan, key] = await Promise.all([planState(await runtime), keyStatus()])
       const target = provider === 'chatgpt' ? await planModel(await runtime, plan) : {}
       if (current !== revision || ctx.session.scan !== scan) return null
-      kept = { ...preview, ...target, plan, provider, claudeAvailable: key === 'set', museAvailable: !!muse }
+      kept = { ...preview, ...target, plan, provider, claudeAvailable: key === 'set' }
       return { ...kept }
     },
 
@@ -73,9 +72,6 @@ export function assistHandlers(ctx: AppContext, muse?: MuseTransport, runtime?: 
       }
       kept = null
       if (preview.provider === 'chatgpt') return askPlan(await runtime, preview)
-      if (preview.provider === 'muse') {
-        return muse ? askMuse(muse, preview) : { status: 'no-answer', why: 'no-key' }
-      }
       return ask(ctx.keyStore, preview)
     },
 

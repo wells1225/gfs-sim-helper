@@ -1,4 +1,17 @@
-import { ArrowLeft, Lightbulb, LoaderCircle, RefreshCw, Send } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowLeft,
+  ExternalLink,
+  Gauge,
+  KeyRound,
+  Lightbulb,
+  LoaderCircle,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  WifiOff
+} from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AssistPreview, AssistProvider } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
@@ -7,7 +20,10 @@ import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { useNav } from '../nav.tsx'
+import { ExpandablePanel } from './ExpandablePanel.tsx'
+import { ProviderSelect, type ProviderOption } from './ProviderSelect.tsx'
 import { NO_ANSWER_WORDS, type NoAnswerWhy } from './words.ts'
+import './assist.css'
 
 type Step =
   | { step: 'loading' }
@@ -16,10 +32,27 @@ type Step =
   | { step: 'answered'; text: string }
   | { step: 'no-answer'; why: NoAnswerWhy }
 
-const destinations = {
+const destinations: Record<AssistProvider, string> = {
   claude: 'Claude (Anthropic API)',
-  muse: 'Muse Ember 1.1 (Meta API)',
   chatgpt: 'ChatGPT (OpenAI)'
+}
+
+function NoAnswerIcon({ why }: { why: NoAnswerWhy }) {
+  switch (why) {
+    case 'offline':
+      return <WifiOff className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    case 'limit-reached':
+      return <Gauge className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    case 'no-key':
+    case 'key-rejected':
+      return <KeyRound className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    case 'plan-access':
+      return <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    case 'preview-expired':
+      return <RefreshCw className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    default:
+      return <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+  }
 }
 
 export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: AssistProvider }) {
@@ -29,16 +62,28 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
   const [provider, setProvider] = useState<AssistProvider>(initialProvider)
   const [question, setQuestion] = useState('')
   const [reviewedQuestion, setReviewedQuestion] = useState('')
+  const [usageBusy, setUsageBusy] = useState(false)
   const [usageFailed, setUsageFailed] = useState(false)
-  const manageUsage = () => {
-    setUsageFailed(false)
-    api.invoke('assist:plan', 'usage').then(
-      (result) => setUsageFailed(result === 'failed'),
-      () => setUsageFailed(true)
-    )
-  }
+
   const live = useRef(true)
   const reqId = useRef(0)
+
+  const manageUsage = () => {
+    setUsageFailed(false)
+    setUsageBusy(true)
+    api.invoke('assist:plan', 'usage').then(
+      (result) => {
+        if (!live.current) return
+        setUsageBusy(false)
+        setUsageFailed(result === 'failed')
+      },
+      () => {
+        if (!live.current) return
+        setUsageBusy(false)
+        setUsageFailed(true)
+      }
+    )
+  }
 
   const loadPreview = useCallback(
     (destination: AssistProvider = 'claude', draft = '') => {
@@ -65,6 +110,7 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
 
   useEffect(() => {
     live.current = true
+    setProvider(initialProvider)
     loadPreview(initialProvider)
     return () => {
       live.current = false
@@ -72,8 +118,10 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
     }
   }, [loadPreview, initialProvider])
 
-  const needsReview =
-    state.step === 'preview' && (question !== reviewedQuestion || provider !== (state.preview.provider ?? 'claude'))
+  const providerChanged = state.step === 'preview' && provider !== (state.preview.provider ?? 'claude')
+  const questionChanged = state.step === 'preview' && question !== reviewedQuestion
+  const needsReview = providerChanged || questionChanged
+
   const send = (preview: AssistPreview) => {
     if (needsReview) return
     const id = ++reqId.current
@@ -96,16 +144,18 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
   const backToCheckUp = () => go({ screen: 'check-up' })
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-4 py-6">
+    <main className="assist-scope mx-auto flex max-w-2xl flex-col gap-4 py-6">
       {state.step === 'loading' && (
-        <p role="status" className="flex items-center gap-2 text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-          Getting the summary ready…
-        </p>
+        <Card className="assist-card gap-3 p-5">
+          <p role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
+            <LoaderCircle className="assist-spin size-4 shrink-0" aria-hidden="true" />
+            Getting the summary ready…
+          </p>
+        </Card>
       )}
 
       {state.step === 'no-scan' && (
-        <Card className="gap-4 p-6">
+        <Card className="assist-card assist-reveal gap-4 p-6">
           <CardHeader>
             <CardTitle>Run a check-up first</CardTitle>
             <CardDescription>
@@ -118,111 +168,171 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
         </Card>
       )}
 
-      {state.step === 'preview' && (
-        <Card className="gap-4 p-6">
-          <CardHeader>
-            <CardTitle>Here is exactly what will be sent</CardTitle>
-            <CardDescription>
-              Your game version, recent error details, mod names and optional question go to {destinations[provider]}{' '}
-              only when you click Send. Your saves and Tray files stay on this PC.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <label className="flex flex-col gap-1">
-              AI helper
-              <select
-                className="rounded border bg-background p-2"
+      {state.step === 'preview' && (() => {
+        const providerOptions: ProviderOption[] = [
+          {
+            value: 'chatgpt',
+            name: 'ChatGPT',
+            subtitle: 'Personal plan · OpenAI',
+            statusText: state.preview.plan === 'ready' ? 'Ready' : 'Connect first',
+            disabled: state.preview.plan !== 'ready'
+          },
+          {
+            value: 'claude',
+            name: 'Claude',
+            subtitle: 'Anthropic API · Separate billing',
+            statusText: state.preview.claudeAvailable === false ? 'Not set up' : 'Ready',
+            disabled: state.preview.claudeAvailable === false
+          }
+        ]
+
+        const reviewMessage =
+          providerChanged && questionChanged
+            ? `Helper switched to ${destinations[provider]} and your question changed. Review the updated summary before sending.`
+            : providerChanged
+              ? `Helper switched to ${destinations[provider]}. Nothing was sent yet — review the updated summary first.`
+              : 'Your question changed. Review the updated summary before sending.'
+
+        return (
+          <Card className="assist-card assist-reveal gap-4 p-6">
+            <CardHeader>
+              <CardTitle>Here is exactly what will be sent</CardTitle>
+              <CardDescription>
+                Your game version, recent error details, mod names and optional question go to {destinations[provider]}{' '}
+                only when you click Send. Your saves and Tray files stay on this PC.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3.5">
+              <ProviderSelect
+                label="AI helper"
                 value={provider}
+                options={providerOptions}
                 disabled={state.sending}
-                onChange={(event) => setProvider(event.target.value as AssistProvider)}
-              >
-                <option value="chatgpt" disabled={state.preview.plan !== 'ready'}>
-                  ChatGPT · Personal plan{state.preview.plan === 'ready' ? '' : ' (connect first)'}
-                </option>
-                <option value="claude" disabled={state.preview.claudeAvailable === false}>
-                  Claude · Anthropic API{state.preview.claudeAvailable === false ? ' (not set up)' : ''}
-                </option>
-                <option value="muse" disabled={!state.preview.museAvailable}>
-                  Muse Ember 1.1 · Meta API{state.preview.museAvailable ? '' : ' (not set up)'}
-                </option>
-              </select>
-            </label>
-            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm">
-              {provider === 'chatgpt' ? (
-                <>
-                  <span>Using ChatGPT plan{!needsReview && state.preview.model && ` · ${state.preview.model}`}</span>
-                  <Button size="sm" variant="outline" onClick={manageUsage}>
-                    Manage usage
-                  </Button>
-                </>
-              ) : (
-                <span>Separate API charges may apply.</span>
-              )}
-              <Button
-                className="ml-auto"
-                size="sm"
-                variant="ghost"
-                disabled={state.sending}
-                onClick={() => go({ screen: 'ai-helpers' })}
-              >
-                AI helpers
-              </Button>
-            </div>
-            <label className="flex flex-col gap-1">
-              Your question (optional)
-              <textarea
-                className="rounded border bg-background p-2"
-                value={question}
-                maxLength={500}
-                disabled={state.sending}
-                onChange={(event) => setQuestion(event.target.value)}
-                placeholder="Why does my household keep sending me back to the map?"
+                onChange={setProvider}
               />
-            </label>
-            <p className="text-sm text-muted-foreground">
-              Leave out personal details and review the summary before sending.
-            </p>
-            {needsReview ? (
-              <Button variant="outline" onClick={() => loadPreview(provider, question)}>
-                Review updated summary
-              </Button>
-            ) : (
-              <pre
-                data-testid="assist-preview"
-                aria-label="What will be sent"
-                tabIndex={0}
-                className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/60 p-3 font-mono text-sm text-foreground/90"
+
+              <div
+                key={provider}
+                className="assist-status-swap flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/55 px-3 py-2 text-sm"
               >
-                {state.preview.text}
-              </pre>
-            )}
-          </CardContent>
-          <CardFooter className="gap-2">
-            <Button
-              onClick={() => send(state.preview)}
-              disabled={
-                state.sending ||
-                needsReview ||
-                (provider === 'claude' && state.preview.claudeAvailable === false) ||
-                (provider === 'chatgpt' && !state.preview.model)
-              }
-            >
-              {state.sending ? (
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                {provider === 'chatgpt' ? (
+                  <>
+                    <span className="font-medium text-foreground">
+                      Using ChatGPT plan{!needsReview && state.preview.model && ` · ${state.preview.model}`}
+                    </span>
+                    <Button size="sm" variant="outline" disabled={usageBusy} onClick={manageUsage}>
+                      {usageBusy ? (
+                        <>
+                          <LoaderCircle className="assist-spin" aria-hidden="true" />
+                          Opening…
+                        </>
+                      ) : (
+                        <>
+                          Manage usage <ExternalLink aria-hidden="true" />
+                        </>
+                      )}
+                    </Button>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">Separate API charges may apply.</span>
+                )}
+                <Button
+                  className="ml-auto"
+                  size="sm"
+                  variant="ghost"
+                  disabled={state.sending}
+                  onClick={() => go({ screen: 'ai-helpers' })}
+                >
+                  AI helpers
+                </Button>
+              </div>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
+                  <span>Your question (optional)</span>
+                  <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                    {question.length} / 500
+                  </span>
+                </span>
+                <textarea
+                  className="assist-textarea min-h-20 rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground disabled:opacity-50"
+                  value={question}
+                  maxLength={500}
+                  disabled={state.sending}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  placeholder="Why does my household keep sending me back to the map?"
+                />
+              </label>
+
+              <p className="text-sm text-muted-foreground">
+                Leave out personal details and review the summary before sending.
+              </p>
+
+              {needsReview ? (
+                <div
+                  role="status"
+                  className="assist-reveal flex flex-col items-start gap-2.5 rounded-xl border border-severity-warn-border bg-severity-warn-bg p-3.5 text-sm text-severity-warn"
+                >
+                  <p className="font-medium leading-snug">{reviewMessage}</p>
+                  <Button variant="outline" size="sm" onClick={() => loadPreview(provider, question)}>
+                    <RefreshCw aria-hidden="true" />
+                    Review updated summary
+                  </Button>
+                </div>
               ) : (
-                <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                <div className="assist-reveal flex flex-col gap-2">
+                  <pre
+                    data-testid="assist-preview"
+                    aria-label="What will be sent"
+                    tabIndex={0}
+                    className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/60 p-3 font-mono text-sm text-foreground/90"
+                  >
+                    {state.preview.text}
+                  </pre>
+                  <ExpandablePanel
+                    label="What stays on your PC"
+                    openLabel="Hide privacy details"
+                    triggerClassName="px-2 py-1 text-xs"
+                    contentClassName="px-2 pt-1 text-xs leading-relaxed"
+                  >
+                    <p className="flex items-start gap-2">
+                      <ShieldCheck className="mt-0.5 size-4 shrink-0 text-severity-ok" aria-hidden="true" />
+                      <span>
+                        Only the summary text above is sent when you click Send. Your Saves, Tray files, and mods stay
+                        untouched on this PC.
+                      </span>
+                    </p>
+                  </ExpandablePanel>
+                </div>
               )}
-              {state.sending ? 'Sending…' : 'Send'}
-            </Button>
-            <Button variant="outline" onClick={backToCheckUp} disabled={state.sending}>
-              Cancel
-            </Button>
-          </CardFooter>
-        </Card>
-      )}
+            </CardContent>
+            <CardFooter className="flex-wrap gap-2">
+              <Button
+                onClick={() => send(state.preview)}
+                disabled={
+                  state.sending ||
+                  needsReview ||
+                  (provider === 'claude' && state.preview.claudeAvailable === false) ||
+                  (provider === 'chatgpt' && !state.preview.model)
+                }
+              >
+                {state.sending ? (
+                  <LoaderCircle className="assist-spin size-4" aria-hidden="true" />
+                ) : (
+                  <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                {state.sending ? 'Sending…' : 'Send'}
+              </Button>
+              <Button variant="outline" onClick={backToCheckUp} disabled={state.sending}>
+                Cancel
+              </Button>
+            </CardFooter>
+          </Card>
+        )
+      })()}
 
       {state.step === 'answered' && (
-        <Card className="gap-4 p-6">
+        <Card className="assist-card assist-reveal gap-4 p-6">
           <CardHeader className="gap-2">
             <Badge variant="info" className="self-start">
               <Lightbulb aria-hidden="true" />
@@ -256,18 +366,32 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
         (() => {
           const copy = NO_ANSWER_WORDS[state.why] ?? NO_ANSWER_WORDS.error
           return (
-            <>
-              <Alert variant="info">
-                <AlertTitle>{copy.title}</AlertTitle>
-                <AlertDescription>
-                  {provider === 'chatgpt' && state.why === 'limit-reached'
-                    ? 'Check your ChatGPT plan usage or wait for your limit to reset. No other helper was used.'
-                    : copy.detail}
-                </AlertDescription>
+            <div className="assist-reveal flex flex-col gap-3">
+              <Alert variant="info" className="flex-row items-start gap-3">
+                <NoAnswerIcon why={state.why} />
+                <div className="flex min-w-0 flex-col gap-1">
+                  <AlertTitle>{copy.title}</AlertTitle>
+                  <AlertDescription>
+                    {provider === 'chatgpt' && state.why === 'limit-reached'
+                      ? 'Check your ChatGPT plan usage or wait for your limit to reset. No other helper was used.'
+                      : copy.detail}
+                  </AlertDescription>
+                </div>
               </Alert>
               <div className="flex flex-wrap gap-2">
                 {provider === 'chatgpt' && state.why === 'limit-reached' && (
-                  <Button onClick={manageUsage}>Manage usage</Button>
+                  <Button disabled={usageBusy} onClick={manageUsage}>
+                    {usageBusy ? (
+                      <>
+                        <LoaderCircle className="assist-spin" aria-hidden="true" />
+                        Opening usage…
+                      </>
+                    ) : (
+                      <>
+                        Manage usage <ExternalLink aria-hidden="true" />
+                      </>
+                    )}
+                  </Button>
                 )}
                 {provider === 'chatgpt' && (
                   <Button variant="outline" onClick={() => go({ screen: 'ai-helpers' })}>
@@ -287,10 +411,16 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
                   Back to the check-up
                 </Button>
               </div>
-            </>
+            </div>
           )
         })()}
-      {usageFailed && <p role="alert">Couldn’t open ChatGPT settings. Visit ChatGPT and choose Settings → Usage.</p>}
+
+      {usageFailed && (
+        <Alert variant="warn" className="assist-reveal flex-row items-start gap-2.5">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <AlertDescription>Couldn’t open ChatGPT settings. Visit ChatGPT and choose Settings → Usage.</AlertDescription>
+        </Alert>
+      )}
     </main>
   )
 }

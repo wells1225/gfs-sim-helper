@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import type { KeyStatus, Scan } from '../../shared/model.ts'
+import type { AssistProvider, KeyStatus, Scan } from '../../shared/model.ts'
 import { sampleFinding, sampleScan } from '../../shared/testing/sample.ts'
 import type { AppContext, AssistMessage, AssistReply, KeyStore } from '../ports.ts'
 import { makeRedactor } from '../redact.ts'
@@ -217,41 +217,56 @@ describe('the key never leaves through a handler', () => {
 })
 
 describe('provider-bound questions', () => {
-  it('redacts the question, sends the exact preview once to Muse and ignores renderer overrides', async () => {
-    const { store, sent } = fakeKeyStore()
-    const muse = vi.fn(async () => ({
-      status: 200,
-      body: { status: 'completed', output: [
-        { type: 'reasoning', content: [{ type: 'output_text', text: 'internal' }] },
-        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'My best guess.' }] }
-      ] }
-    }))
-    const handlers = assistHandlers(makeCtx(store), muse)
+  it('redacts the question, sends the exact preview once to Claude and ignores renderer overrides', async () => {
+    const { store, sent } = fakeKeyStore('set', { status: 'text', text: 'My best guess.' })
+    const client = {
+      getSession: vi.fn(async () => ({ status: 'connected' as const, sharing: true, identity: { email: 'private' } })),
+      listModels: vi.fn(async () => [{ slug: 'plan-model', displayName: 'Plan model' }]),
+      streamResponse: vi.fn(async () => ({ text: 'Unused ChatGPT answer' })),
+      signIn: vi.fn(), disconnect: vi.fn(), cancelSignIn: vi.fn()
+    }
+    const handlers = assistHandlers(makeCtx(store), { client, usage: vi.fn() })
     const preview = await handlers['assist:preview']({
-      provider: 'muse', question: 'Why does it freeze? player@example.org C:\\Users\\Lila\\Documents\\private'
+      provider: 'claude',
+      question: 'Why does it freeze? player@example.org C:\\Users\\Lila\\Documents\\private'
     })
-    expect(preview).toMatchObject({ provider: 'muse', museAvailable: true })
+    expect(preview).toMatchObject({ provider: 'claude', claudeAvailable: true })
     expect(preview!.text).toContain('Player question: Why does it freeze?')
     expect(preview!.text).not.toMatch(/player@example|private|Lila/)
-    const req = { previewId: preview!.id, provider: 'claude', text: 'other' }
+    const req = { previewId: preview!.id, provider: 'chatgpt', text: 'other' }
     const [answer, duplicate] = await Promise.all([handlers['assist:send'](req), handlers['assist:send'](req)])
     expect(answer).toEqual({ status: 'answered', text: 'My best guess.' })
     expect(duplicate).toEqual({ status: 'no-answer', why: 'preview-expired' })
-    expect(muse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      model: 'muse-ember-1.1', input: preview!.text, store: false
-    }), expect.any(AbortSignal))
-    expect(sent).toEqual([])
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.user).toBe(preview!.text)
+    expect(client.listModels).not.toHaveBeenCalled()
+    expect(client.streamResponse).not.toHaveBeenCalled()
   })
 
-  it('never falls back to Claude when Muse is unavailable, limited or returns a partial answer', async () => {
-    const { store, sent } = fakeKeyStore()
-    for (const muse of [undefined, async () => ({ status: 429, body: {} }),
-      async () => ({ status: 200, body: { status: 'incomplete', output: [] } })]) {
-      const handlers = assistHandlers(makeCtx(store), muse)
-      const preview = await handlers['assist:preview']({ provider: 'muse', question: '' })
-      expect(await handlers['assist:send']({ previewId: preview!.id })).toMatchObject({ status: 'no-answer' })
+  it('rejects stale muse preview requests, invalidates prior previews, and calls neither Claude nor ChatGPT', async () => {
+    const { store, sent } = fakeKeyStore('set')
+    const client = {
+      getSession: vi.fn(async () => ({ status: 'connected' as const, sharing: true, identity: { email: 'private' } })),
+      listModels: vi.fn(async () => [{ slug: 'plan-model', displayName: 'Plan model' }]),
+      streamResponse: vi.fn(async () => ({ text: 'Unused ChatGPT answer' })),
+      signIn: vi.fn(), disconnect: vi.fn(), cancelSignIn: vi.fn()
     }
+    const handlers = assistHandlers(makeCtx(store), { client, usage: vi.fn() })
+    const prior = await handlers['assist:preview']({ provider: 'claude', question: '' })
+    expect(prior).not.toBeNull()
+
+    const stale = await handlers['assist:preview']({
+      provider: 'muse' as unknown as AssistProvider,
+      question: 'Why did it crash?'
+    })
+    expect(stale).toBeNull()
+    expect(await handlers['assist:send']({ previewId: prior!.id })).toEqual({
+      status: 'no-answer',
+      why: 'preview-expired'
+    })
     expect(sent).toEqual([])
+    expect(client.listModels).not.toHaveBeenCalled()
+    expect(client.streamResponse).not.toHaveBeenCalled()
   })
 
   it('invalidates the old preview when a question is too long', async () => {
@@ -261,20 +276,6 @@ describe('provider-bound questions', () => {
     expect(await handlers['assist:preview']({ provider: 'claude', question: 'a'.repeat(501) })).toBeNull()
     expect(await handlers['assist:send']({ previewId: first!.id })).toMatchObject({ why: 'preview-expired' })
     expect(sent).toEqual([])
-  })
-
-  it('times out even if the transport ignores cancellation', async () => {
-    vi.useFakeTimers()
-    try {
-      const { store } = fakeKeyStore()
-      const handlers = assistHandlers(makeCtx(store), () => new Promise(() => {}))
-      const preview = await handlers['assist:preview']({ provider: 'muse', question: '' })
-      const answer = handlers['assist:send']({ previewId: preview!.id })
-      await vi.advanceTimersByTimeAsync(45_000)
-      expect(await answer).toEqual({ status: 'no-answer', why: 'offline' })
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })
 
@@ -288,7 +289,7 @@ describe('ChatGPT plan', () => {
       signIn: vi.fn(), disconnect: vi.fn(), cancelSignIn: vi.fn()
     }
     const usage = vi.fn()
-    const handlers = assistHandlers(makeCtx(store, sampleScan({ findings: [] })), undefined, { client, usage })
+    const handlers = assistHandlers(makeCtx(store, sampleScan({ findings: [] })), { client, usage })
     return { handlers, client, sent, usage }
   }
 

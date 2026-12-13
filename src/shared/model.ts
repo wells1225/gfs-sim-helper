@@ -503,12 +503,11 @@ export type PlanState = 'unavailable' | 'disconnected' | 'connecting' | 'reauth_
 
 export interface AssistStatus {
   plan?: PlanState
-  museAvailable?: boolean
   key: KeyStatus
   offer: 'offer' | 'hide'
 }
 
-export type AssistProvider = 'claude' | 'muse' | 'chatgpt'
+export type AssistProvider = 'claude' | 'chatgpt'
 
 export interface AssistPreview {
   provider?: AssistProvider
@@ -516,7 +515,6 @@ export interface AssistPreview {
   planProblem?: 'limit-reached' | 'plan-access' | 'error'
   claudeAvailable?: boolean
   plan?: PlanState
-  museAvailable?: boolean
   id: string
   text: string
 } // text: exactly what will be sent
