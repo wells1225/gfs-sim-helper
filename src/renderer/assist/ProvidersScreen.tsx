@@ -11,8 +11,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
-  Wand2
+  Sparkles
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AssistStatus, PlanAction, PlanState } from '../../shared/model.ts'
@@ -149,9 +148,7 @@ export function ProvidersScreen() {
   const signingIn = busy === 'connect' || busy === 'enable' || plan === 'connecting'
   const effectivePlan: PlanState = signingIn ? 'connecting' : plan
   const badgeMeta = planBadgeMeta[effectivePlan]
-  const readyCount = status
-    ? Number(status.plan === 'ready') + Number(status.key === 'set') + Number(Boolean(status.museAvailable))
-    : 0
+  const readyCount = status ? Number(status.plan === 'ready') + Number(status.key === 'set') : 0
 
   const showSetupSteps = plan !== 'unavailable' && effectivePlan !== 'ready'
   const step1Done = effectivePlan === 'permission'
@@ -371,7 +368,7 @@ export function ProvidersScreen() {
                     a separate API key.
                   </li>
                   <li>
-                    If you hit a usage limit, Sims Helper stops and tells you — it never switches to Claude or Muse
+                    If you hit a usage limit, Sims Helper stops and tells you — it never switches to Claude
                     automatically.
                   </li>
                 </ul>
@@ -381,109 +378,84 @@ export function ProvidersScreen() {
 
           <Card className="assist-card gap-3 p-6">
             <CardHeader>
-              <CardTitle>API connections</CardTitle>
+              <CardTitle>API connection</CardTitle>
               <CardDescription>
-                These services bill separately for requests. Sims Helper never switches to one automatically.
+                Claude bills separately for requests through Anthropic. Sims Helper never switches to it automatically.
               </CardDescription>
             </CardHeader>
             <CardContent className="gap-3">
-              {(
-                [
-                  {
-                    provider: 'claude' as const,
-                    name: 'Claude',
-                    companyLabel: 'Anthropic API',
-                    available: status.key === 'set',
-                    statusLabel:
-                      status.key === 'set'
-                        ? 'Ready'
-                        : status.key === 'encryption-unavailable'
-                          ? 'Unavailable'
-                          : 'Not set up',
-                    statusVariant: (status.key === 'set'
-                      ? 'ok'
-                      : status.key === 'encryption-unavailable'
-                        ? 'warn'
-                        : 'secondary') as NonNullable<BadgeProps['variant']>,
-                    detail:
-                      status.key === 'set'
-                        ? 'An encrypted key is stored on this PC. Your key is never shown here.'
-                        : status.key === 'encryption-unavailable'
-                          ? "This PC can't store an encrypted key right now, so Claude isn't available."
-                          : 'Not set up on this PC yet. Let Tyler know if you want Claude turned on.',
-                    billingNote:
-                      'Requests are billed separately by Anthropic. You always review the exact summary before sending.'
-                  },
-                  {
-                    provider: 'muse' as const,
-                    name: 'Muse Ember 1.1',
-                    companyLabel: 'Meta API',
-                    available: Boolean(status.museAvailable),
-                    statusLabel: status.museAvailable ? 'Ready' : 'Not set up',
-                    statusVariant: (status.museAvailable ? 'ok' : 'secondary') as NonNullable<BadgeProps['variant']>,
-                    detail: status.museAvailable
-                      ? 'Configured on this PC and ready when you choose it.'
-                      : 'Not set up on this PC yet.',
-                    billingNote:
-                      'Requests are billed separately by Meta. You always review the exact summary before sending.'
-                  }
-                ] as const
-              ).map((item) => (
-                <div
-                  key={item.provider}
-                  className={cn(
-                    'assist-card rounded-xl border border-border bg-background/50 p-3.5',
-                    item.available && 'assist-card-active'
-                  )}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={cn(
-                          'flex size-8 shrink-0 items-center justify-center rounded-lg',
-                          item.available ? 'bg-accent text-accent-foreground' : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {item.provider === 'claude' ? (
-                          <Cpu className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                        ) : (
-                          <Wand2 className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                        )}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-medium text-foreground">{item.name}</p>
-                          <Badge variant={item.statusVariant}>
-                            {item.available && <CheckCircle2 aria-hidden="true" />}
-                            {item.statusLabel}
-                          </Badge>
-                        </div>
-                        <p className="text-sm text-muted-foreground">{item.companyLabel}</p>
-                      </div>
-                    </div>
-                    {item.available && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => go({ screen: 'ask-for-help', provider: item.provider })}
-                      >
-                        Ask {item.name} <ArrowRight aria-hidden="true" />
-                      </Button>
+              {(() => {
+                const claudeAvailable = status.key === 'set'
+                const claudeStatusLabel =
+                  status.key === 'set'
+                    ? 'Ready'
+                    : status.key === 'encryption-unavailable'
+                      ? 'Unavailable'
+                      : 'Not set up'
+                const claudeStatusVariant: NonNullable<BadgeProps['variant']> =
+                  status.key === 'set' ? 'ok' : status.key === 'encryption-unavailable' ? 'warn' : 'secondary'
+                const claudeDetail =
+                  status.key === 'set'
+                    ? 'An encrypted key is stored on this PC. Your key is never shown here.'
+                    : status.key === 'encryption-unavailable'
+                      ? "This PC can't store an encrypted key right now, so Claude isn't available."
+                      : 'Not set up on this PC yet. Let Tyler know if you want Claude turned on.'
+
+                return (
+                  <div
+                    className={cn(
+                      'assist-card rounded-xl border border-border bg-background/50 p-3.5',
+                      claudeAvailable && 'assist-card-active'
                     )}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={cn(
+                            'flex size-8 shrink-0 items-center justify-center rounded-lg',
+                            claudeAvailable ? 'bg-accent text-accent-foreground' : 'bg-muted text-muted-foreground'
+                          )}
+                        >
+                          <Cpu className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-medium text-foreground">Claude</p>
+                            <Badge variant={claudeStatusVariant}>
+                              {claudeAvailable && <CheckCircle2 aria-hidden="true" />}
+                              {claudeStatusLabel}
+                            </Badge>
+                          </div>
+                          <p className="text-sm text-muted-foreground">Anthropic API</p>
+                        </div>
+                      </div>
+                      {claudeAvailable && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => go({ screen: 'ask-for-help', provider: 'claude' })}
+                        >
+                          Ask Claude <ArrowRight aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="mt-2 border-t border-border/60 pt-1.5">
+                      <ExpandablePanel
+                        label="Claude details"
+                        openLabel="Hide Claude details"
+                        triggerClassName="w-full px-2 py-1 text-xs"
+                        contentClassName="space-y-1 px-2 pt-1.5 text-xs leading-relaxed"
+                      >
+                        <p className="text-foreground/90">{claudeDetail}</p>
+                        <p>
+                          Requests are billed separately by Anthropic. You always review the exact summary before
+                          sending.
+                        </p>
+                      </ExpandablePanel>
+                    </div>
                   </div>
-                  <div className="mt-2 border-t border-border/60 pt-1.5">
-                    <ExpandablePanel
-                      label={`${item.name} details`}
-                      openLabel={`Hide ${item.name} details`}
-                      triggerClassName="w-full px-2 py-1 text-xs"
-                      contentClassName="space-y-1 px-2 pt-1.5 text-xs leading-relaxed"
-                    >
-                      <p className="text-foreground/90">{item.detail}</p>
-                      <p>{item.billingNote}</p>
-                    </ExpandablePanel>
-                  </div>
-                </div>
-              ))}
+                )
+              })()}
             </CardContent>
           </Card>
 

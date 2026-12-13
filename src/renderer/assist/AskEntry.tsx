@@ -10,8 +10,7 @@ import './assist.css'
 
 const providerLabels: Record<AssistProvider, string> = {
   chatgpt: 'ChatGPT ready',
-  claude: 'Claude ready',
-  muse: 'Muse Ember 1.1 ready'
+  claude: 'Claude ready'
 }
 
 /** Shown under the check-up cards only when main says `offer`: a helper is available and nothing clear was found. */
@@ -26,7 +25,8 @@ export function AskEntry({ scan }: { scan: Scan }) {
     api.invoke('assist:status').then(
       (status) => {
         if (live && status.offer === 'offer') {
-          setProvider(status.key === 'set' ? 'claude' : status.plan === 'ready' ? 'chatgpt' : 'muse')
+          if (status.key === 'set') setProvider('claude')
+          else if (status.plan === 'ready') setProvider('chatgpt')
         }
       },
       () => {

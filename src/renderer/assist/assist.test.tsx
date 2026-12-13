@@ -74,6 +74,21 @@ describe('AskEntry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask for help' }))
     expect(screen.getByTestId('route')).toHaveTextContent('ask-for-help')
   })
+
+  it('offers ChatGPT when plan is ready without a Claude key, and hides when neither provider is ready', async () => {
+    const planApi = fakeApi({ 'assist:status': { key: 'not-set', plan: 'ready', offer: 'offer' } })
+    renderWith(planApi, <AskEntry scan={sampleScan()} />)
+    expect(await screen.findByText('ChatGPT ready')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for help' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('ask-for-help')
+
+    cleanup()
+    const noneApi = fakeApi({ 'assist:status': { key: 'not-set', plan: 'disconnected', offer: 'offer' } })
+    renderWith(noneApi, <AskEntry scan={sampleScan()} />)
+    await waitFor(() => expect(channels(noneApi)).toContain('assist:status'))
+    await act(async () => {})
+    expect(screen.queryByRole('button', { name: /ask for help/i })).toBeNull()
+  })
 })
 
 function askApi(answer: AssistAnswer | ((req: { previewId: string }) => AssistAnswer), extra: FakeApiAnswers = {}) {
@@ -346,7 +361,9 @@ it('requires a fresh preview before sending a question to a different provider',
     'assist:preview': (req) => ({
       id: req?.provider ?? 'claude',
       provider: req?.provider ?? 'claude',
-      museAvailable: true,
+      plan: 'ready',
+      claudeAvailable: true,
+      model: req?.provider === 'chatgpt' ? 'plan-model' : undefined,
       text: req?.question || PREVIEW_TEXT
     }),
     'assist:send': { status: 'answered', text: 'My best guess.' }
@@ -354,7 +371,8 @@ it('requires a fresh preview before sending a question to a different provider',
   renderWith(api, <AskScreen />)
   const combobox = await screen.findByRole('combobox', { name: 'AI helper' })
   fireEvent.click(combobox)
-  fireEvent.click(screen.getByRole('option', { name: /Muse Ember 1\.1/ }))
+  expect(screen.queryByRole('option', { name: /Muse/i })).toBeNull()
+  fireEvent.click(screen.getByRole('option', { name: /ChatGPT/ }))
   // Switching provider triggers no IPC calls on its own.
   expect(channels(api)).toEqual(['assist:preview'])
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Why did it freeze?' } })
@@ -365,63 +383,77 @@ it('requires a fresh preview before sending a question to a different provider',
   expect(channels(api)).toEqual(['assist:preview', 'assist:preview'])
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByTestId('assist-answer')).toHaveTextContent('My best guess.')
-  expect(api.calls.at(-1)?.req).toEqual({ previewId: 'muse' })
+  expect(api.calls.at(-1)?.req).toEqual({ previewId: 'chatgpt' })
 })
 
 describe('Provider selector accessibility and safety', () => {
   it('supports keyboard navigation, skips disabled providers, and avoids accidental actions', async () => {
-    const api = fakeApi({
-      'assist:preview': (req) => ({
-        id: `preview-${req?.provider ?? 'claude'}`,
-        provider: req?.provider ?? 'claude',
+    const disabledApi = fakeApi({
+      'assist:preview': {
+        id: 'preview-claude',
+        provider: 'claude',
         plan: 'disconnected',
         claudeAvailable: true,
-        museAvailable: true,
         text: PREVIEW_TEXT
-      }),
+      },
       'assist:send': { status: 'answered', text: 'Unused' }
     })
-    renderWith(api, <AskScreen />)
-    const combobox = await screen.findByRole('combobox', { name: 'AI helper' })
-    expect(combobox).toHaveAttribute('aria-expanded', 'false')
+    renderWith(disabledApi, <AskScreen />)
+    const lockedBox = await screen.findByRole('combobox', { name: 'AI helper' })
+    expect(lockedBox).toHaveAttribute('aria-expanded', 'false')
 
-    // Open with ArrowDown, move past disabled ChatGPT to Muse, and commit with Enter.
-    fireEvent.keyDown(combobox, { key: 'ArrowDown' })
-    expect(combobox).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.keyDown(lockedBox, { key: 'ArrowDown' })
+    expect(lockedBox).toHaveAttribute('aria-expanded', 'true')
     const chatgptOption = screen.getByRole('option', { name: /ChatGPT/ })
     expect(chatgptOption).toHaveAttribute('aria-disabled', 'true')
     expect(chatgptOption.className).not.toMatch(/opacity-/)
 
-    // Clicking disabled option does not switch or close into an accidental action.
+    // Clicking disabled option does not switch or trigger an accidental action.
     fireEvent.click(chatgptOption)
-    expect(combobox).toHaveAttribute('aria-expanded', 'true')
-    expect(combobox).toHaveTextContent('Claude')
+    expect(lockedBox).toHaveAttribute('aria-expanded', 'true')
+    expect(lockedBox).toHaveTextContent('Claude')
+    expect(channels(disabledApi)).toEqual(['assist:preview'])
 
+    // With both ChatGPT and Claude ready, keyboard navigation switches cleanly without sending.
+    cleanup()
+    const readyApi = fakeApi({
+      'assist:preview': {
+        id: 'preview-claude',
+        provider: 'claude',
+        plan: 'ready',
+        claudeAvailable: true,
+        text: PREVIEW_TEXT
+      },
+      'assist:send': { status: 'answered', text: 'Unused' }
+    })
+    renderWith(readyApi, <AskScreen />)
+    const combobox = await screen.findByRole('combobox', { name: 'AI helper' })
     fireEvent.keyDown(combobox, { key: 'ArrowDown' })
+    fireEvent.keyDown(combobox, { key: 'ArrowUp' })
     fireEvent.keyDown(combobox, { key: 'Enter' })
     expect(combobox).toHaveAttribute('aria-expanded', 'false')
-    expect(combobox).toHaveTextContent('Muse Ember 1.1')
+    expect(combobox).toHaveTextContent('ChatGPT')
 
     // Switching did not send or call assist:plan.
-    expect(channels(api)).toEqual(['assist:preview'])
+    expect(channels(readyApi)).toEqual(['assist:preview'])
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect(screen.queryByTestId('assist-preview')).toBeNull()
 
     // Open again and press Escape: closes without changing selection.
     fireEvent.keyDown(combobox, { key: ' ' })
     expect(combobox).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.keyDown(combobox, { key: 'Home' })
+    fireEvent.keyDown(combobox, { key: 'End' })
     fireEvent.keyDown(combobox, { key: 'Escape' })
     expect(combobox).toHaveAttribute('aria-expanded', 'false')
-    expect(combobox).toHaveTextContent('Muse Ember 1.1')
+    expect(combobox).toHaveTextContent('ChatGPT')
 
     // Open again and press Tab: closes without changing selection so tab order stays natural.
     fireEvent.click(combobox)
     expect(combobox).toHaveAttribute('aria-expanded', 'true')
     fireEvent.keyDown(combobox, { key: 'Tab' })
     expect(combobox).toHaveAttribute('aria-expanded', 'false')
-    expect(combobox).toHaveTextContent('Muse Ember 1.1')
-    expect(channels(api)).toEqual(['assist:preview'])
+    expect(combobox).toHaveTextContent('ChatGPT')
+    expect(channels(readyApi)).toEqual(['assist:preview'])
   })
 
   it('closes the provider dropdown on outside click without changing provider', async () => {
@@ -431,7 +463,6 @@ describe('Provider selector accessibility and safety', () => {
         provider: 'claude',
         plan: 'ready',
         claudeAvailable: true,
-        museAvailable: true,
         text: PREVIEW_TEXT
       }
     })
@@ -472,7 +503,7 @@ describe('AI helpers', () => {
     renderWith(api, <ProvidersScreen />)
     const connect = await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
     expect(screen.getByText('Anthropic API')).toBeInTheDocument()
-    expect(screen.getByText('Meta API')).toBeInTheDocument()
+    expect(screen.queryByText(/Muse|Meta API/i)).toBeNull()
     expect(screen.getByText(/Local rendering/)).toBeInTheDocument()
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(channels(api)).toEqual(['assist:status'])
@@ -514,15 +545,14 @@ describe('AI helpers', () => {
 
   it('toggles expandable provider details smoothly without triggering IPC or exposing key inputs', async () => {
     const api = fakeApi({
-      'assist:status': { key: 'set', offer: 'hide', plan: 'ready', museAvailable: true }
+      'assist:status': { key: 'set', offer: 'hide', plan: 'ready' }
     })
     const { container } = renderWith(api, <ProvidersScreen />)
     await screen.findByRole('button', { name: 'Ask ChatGPT' })
-    expect(screen.getByText('3 helpers ready')).toBeInTheDocument()
+    expect(screen.getByText('2 helpers ready')).toBeInTheDocument()
 
     const planToggle = screen.getByRole('button', { name: 'Plan details & privacy' })
     const claudeToggle = screen.getByRole('button', { name: 'Claude details' })
-    const museToggle = screen.getByRole('button', { name: 'Muse Ember 1.1 details' })
 
     const planRegion = document.getElementById(planToggle.getAttribute('aria-controls') ?? '')
     const claudeRegion = document.getElementById(claudeToggle.getAttribute('aria-controls') ?? '')
@@ -534,7 +564,6 @@ describe('AI helpers', () => {
 
     fireEvent.click(planToggle)
     fireEvent.click(claudeToggle)
-    fireEvent.click(museToggle)
 
     expect(screen.getByRole('button', { name: 'Hide plan details' })).toHaveAttribute('aria-expanded', 'true')
     expect(planRegion).toHaveAttribute('data-open', 'true')
@@ -550,7 +579,7 @@ describe('AI helpers', () => {
 
   it('shows clear status and error transitions for reauth_required, ineligible, local-only, and unavailable', async () => {
     const api = fakeApi({
-      'assist:status': { key: 'encryption-unavailable', offer: 'hide', plan: 'reauth_required', museAvailable: false },
+      'assist:status': { key: 'encryption-unavailable', offer: 'hide', plan: 'reauth_required' },
       'assist:plan': (action) => (action === 'connect' ? 'ineligible' : 'local-only')
     })
     renderWith(api, <ProvidersScreen />)
@@ -628,7 +657,7 @@ describe('AI helpers', () => {
     for (const key of ['not-set', 'encryption-unavailable'] as const) {
       cleanup()
       const api = fakeApi({
-        'assist:status': { key, offer: 'hide', plan: 'disconnected', museAvailable: false }
+        'assist:status': { key, offer: 'hide', plan: 'disconnected' }
       })
       const { container } = renderWith(api, <ProvidersScreen />)
       await screen.findByRole('button', { name: 'Sign in with ChatGPT' })

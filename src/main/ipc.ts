@@ -31,7 +31,7 @@ export function collectHandlers(ctx: AppContext, plan?: PlanSource): Handlers<ke
     scanHandlers(ctx),
     fixHandlers(ctx),
     fiftyHandlers(ctx),
-    assistHandlers(ctx, undefined, plan),
+    assistHandlers(ctx, plan),
     updateHandlers(ctx),
     shareHandlers(ctx),
     saveCopiesHandlers(ctx),

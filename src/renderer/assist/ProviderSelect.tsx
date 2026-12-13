@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Cpu, Sparkles, Wand2 } from 'lucide-react'
+import { Check, ChevronDown, Cpu, Sparkles } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { AssistProvider } from '../../shared/model.ts'
 import { cn } from '@/lib/utils'
@@ -27,8 +27,6 @@ function ProviderIcon({ provider }: { provider: AssistProvider }) {
       return <Sparkles className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
     case 'claude':
       return <Cpu className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-    case 'muse':
-      return <Wand2 className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
   }
 }
 

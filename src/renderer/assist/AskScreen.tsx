@@ -34,7 +34,6 @@ type Step =
 
 const destinations: Record<AssistProvider, string> = {
   claude: 'Claude (Anthropic API)',
-  muse: 'Muse Ember 1.1 (Meta API)',
   chatgpt: 'ChatGPT (OpenAI)'
 }
 
@@ -184,13 +183,6 @@ export function AskScreen({ initialProvider = 'claude' }: { initialProvider?: As
             subtitle: 'Anthropic API · Separate billing',
             statusText: state.preview.claudeAvailable === false ? 'Not set up' : 'Ready',
             disabled: state.preview.claudeAvailable === false
-          },
-          {
-            value: 'muse',
-            name: 'Muse Ember 1.1',
-            subtitle: 'Meta API · Separate billing',
-            statusText: state.preview.museAvailable ? 'Ready' : 'Not set up',
-            disabled: !state.preview.museAvailable
           }
         ]
 
