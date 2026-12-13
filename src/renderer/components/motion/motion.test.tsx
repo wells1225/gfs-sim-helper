@@ -383,6 +383,7 @@ describe('Before/after comparison and one-time first creation confetti', () => {
       'src',
       'data:image/png;base64,iVBORw0KGgo='
     )
+    expect(screen.getByTestId('creation-after-label')).toHaveTextContent('After: 3D view')
     expect(screen.getByTestId('studio3d-viewer')).toBeInTheDocument()
     // Toggling comparison keeps the exact same Viewer scene mounted (no WebGL context reset).
     expect(viewerMounts.mock.calls.length).toBe(initialMounts)

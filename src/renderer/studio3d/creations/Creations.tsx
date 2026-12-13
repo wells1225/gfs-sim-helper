@@ -241,22 +241,30 @@ function CreationCard({
                       data-testid="creation-before-panel"
                       className="motion-expand-enter flex flex-col gap-2"
                     >
+                      <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                        {sourcePreview.kind === 'photo' ? 'Before: Original photo' : 'Before: Original picture'}
+                      </span>
                       <div className="flex h-72 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40 p-2">
-                        <TiltPreview className="flex h-full w-full items-center justify-center">
+                        <TiltPreview className="flex size-full items-center justify-center">
                           <img
                             src={sourcePreview.thumbnail}
                             alt={`${sourcePreview.kind === 'photo' ? 'Original photo' : 'Original picture'} for ${project.title}`}
-                            className="motion-image-reveal max-h-full max-w-full rounded-md object-contain"
+                            className="motion-image-reveal size-full rounded-md object-contain"
                             style={sourcePreview.filter ? { filter: sourcePreview.filter } : undefined}
                           />
                         </TiltPreview>
                       </div>
-                      <span className="text-sm text-muted-foreground">
-                        {sourcePreview.kind === 'photo' ? 'Before: Original photo' : 'Before: Original picture'}
-                      </span>
                     </div>
                   )}
-                  <div className={cn('min-w-0', justCreated && 'motion-ai-reveal')}>
+                  <div className={cn('flex min-w-0 flex-col gap-2', justCreated && 'motion-ai-reveal')}>
+                    {comparing && sourcePreview && (
+                      <span
+                        data-testid="creation-after-label"
+                        className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                      >
+                        After: 3D view
+                      </span>
+                    )}
                     <Viewer mesh={mesh} label={project.title} />
                   </div>
                 </div>

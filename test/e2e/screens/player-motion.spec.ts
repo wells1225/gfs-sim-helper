@@ -29,19 +29,126 @@ const CHECK_PC_FIRST: Studio3dAddonStatus = {
   busy: false
 }
 
-function vasePictureBytes(): number[] {
-  const width = 48
-  const height = 64
+/**
+ * Clearly synthetic test artwork (192x240): warm linen mat, oak border, terracotta tabletop,
+ * sage ceramic vase, and simple botanical stems, reused identically for both the Before source PNG
+ * and the After 3D framed wall-painting texture.
+ */
+function syntheticVaseArtwork(): { width: number; height: number; rgba: Uint8Array } {
+  const width = 192
+  const height = 240
   const rgba = new Uint8Array(width * height * 4)
+
+  const setPixel = (x: number, y: number, r: number, g: number, b: number) => {
+    const o = (y * width + x) * 4
+    rgba[o] = r
+    rgba[o + 1] = g
+    rgba[o + 2] = b
+    rgba[o + 3] = 255
+  }
+
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const dx = (x - width / 2) / (10 + 8 * Math.sin((y / height) * Math.PI))
-      const inside = y > 8 && y < 60 && dx * dx < 1
-      const o = (y * width + x) * 4
-      rgba.set(inside ? [66, 134, 118, 255] : [244, 240, 232, 255], o)
+      // Warm oak outer frame border
+      const border = x < 14 || x >= width - 14 || y < 14 || y >= height - 14
+      if (border) {
+        const shade = ((x + y) % 12 < 6 ? 1 : -1) * 5
+        setPixel(x, y, 166 + shade, 122 + shade, 82 + shade)
+        continue
+      }
+      // Subtle inner frame bevel
+      const bevel = x < 17 || x >= width - 17 || y < 17 || y >= height - 17
+      if (bevel) {
+        setPixel(x, y, 224, 214, 198)
+        continue
+      }
+
+      // Warm sunlit cream canvas background with soft vertical warmth
+      const t = y / height
+      let r = Math.round(248 - t * 10)
+      let g = Math.round(242 - t * 12)
+      let b = Math.round(229 - t * 14)
+
+      // Soft warm terracotta arch behind the vase
+      const archDx = (x - width / 2) / 56
+      const archDy = (y - 104) / 56
+      if ((y >= 104 && y <= 188 && Math.abs(x - width / 2) <= 56) || (y < 104 && archDx * archDx + archDy * archDy <= 1)) {
+        r = 236
+        g = 216
+        b = 195
+      }
+
+      // Tabletop shelf
+      if (y >= 186) {
+        r = 196
+        g = 154
+        b = 120
+      }
+
+      // Simple eucalyptus/leaf sprigs rising from the vase neck
+      const stem1X = width / 2 - 14 + (110 - y) * 0.28
+      const stem2X = width / 2 + 12 - (110 - y) * 0.22
+      const stem3X = width / 2 + (110 - y) * 0.04
+      if (y >= 46 && y <= 114) {
+        if (Math.abs(x - stem1X) < 1.8 || Math.abs(x - stem2X) < 1.8 || Math.abs(x - stem3X) < 1.8) {
+          r = 68
+          g = 112
+          b = 84
+        }
+      }
+      const leaves: readonly [number, number, number, number][] = [
+        [width / 2 - 22, 68, 12, 7],
+        [width / 2 - 30, 86, 11, 6],
+        [width / 2 + 24, 74, 12, 7],
+        [width / 2 + 18, 92, 10, 6],
+        [width / 2, 54, 9, 12],
+        [width / 2 - 6, 76, 9, 7],
+        [width / 2 + 8, 66, 9, 7]
+      ]
+      for (const [lx, ly, rx, ry] of leaves) {
+        const dx = (x - lx) / rx
+        const dy = (y - ly) / ry
+        if (dx * dx + dy * dy <= 1) {
+          r = 86
+          g = 138
+          b = 104
+        }
+      }
+
+      // Ceramic vase silhouette (neck + rounded belly + foot)
+      if (y >= 108 && y <= 190) {
+        const v = (y - 108) / 82
+        let halfW: number
+        if (v < 0.16) {
+          halfW = 15 - v * 20
+        } else {
+          halfW = 12 + 28 * Math.sin(((v - 0.12) / 0.88) * Math.PI * 0.92)
+        }
+        const dx = x - width / 2
+        if (Math.abs(dx) <= halfW) {
+          // Simple directional shading across the rounded ceramic surface
+          const shade = (dx / Math.max(1, halfW)) * -22
+          r = Math.max(0, Math.min(255, Math.round(68 + shade)))
+          g = Math.max(0, Math.min(255, Math.round(134 + shade)))
+          b = Math.max(0, Math.min(255, Math.round(118 + shade)))
+          // Rim highlight
+          if (v < 0.06) {
+            r = Math.min(255, r + 24)
+            g = Math.min(255, g + 24)
+            b = Math.min(255, b + 20)
+          }
+        }
+      }
+
+      setPixel(x, y, r, g, b)
     }
   }
-  return Array.from(encodePng({ width, height, rgba }))
+
+  return { width, height, rgba }
+}
+
+function vasePictureBytes(art: { width: number; height: number; rgba: Uint8Array }): number[] {
+  return Array.from(encodePng(art))
 }
 
 function sampleProject(): Studio3dProject {
@@ -64,17 +171,60 @@ function sampleProject(): Studio3dProject {
   }
 }
 
-function sampleMesh(): Studio3dPreviewMesh {
-  return {
+/** Matching 3D framed wall-painting box (front artwork + wooden-edge sides + back) using plain arrays for IPC stubbing. */
+function sampleMesh(art: { width: number; height: number; rgba: Uint8Array }): Studio3dPreviewMesh {
+  const hw = 0.44
+  const hh = 0.55
+  const d = 0.045
+  // 6 box faces (24 vertices, 12 triangles): front face maps full artwork UV (0..1), sides sample the warm oak border UV (0.02..0.04).
+  const positions = [
+    // Front (+Z)
+    -hw, 0, d, hw, 0, d, hw, hh * 2, d, -hw, hh * 2, d,
+    // Back (-Z)
+    hw, 0, 0, -hw, 0, 0, -hw, hh * 2, 0, hw, hh * 2, 0,
+    // Right (+X)
+    hw, 0, d, hw, 0, 0, hw, hh * 2, 0, hw, hh * 2, d,
+    // Left (-X)
+    -hw, 0, 0, -hw, 0, d, -hw, hh * 2, d, -hw, hh * 2, 0,
+    // Top (+Y)
+    -hw, hh * 2, d, hw, hh * 2, d, hw, hh * 2, 0, -hw, hh * 2, 0,
+    // Bottom (-Y)
+    -hw, 0, 0, hw, 0, 0, hw, 0, d, -hw, 0, d
+  ]
+  const normals = [
+    0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+    0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
+    1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
+    -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
+    0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+    0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0
+  ]
+  const uvs = [
+    // Front (+Z): row 0 is top of image (v=0 at top, v=1 at bottom)
+    0, 1, 1, 1, 1, 0, 0, 0,
+    // Back & sides sample oak border pixels
+    0.02, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02,
+    0.02, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02,
+    0.02, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02,
+    0.02, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02,
+    0.02, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02
+  ]
+  const indices: number[] = []
+  for (let face = 0; face < 6; face += 1) {
+    const b = face * 4
+    indices.push(b, b + 1, b + 2, b, b + 2, b + 3)
+  }
+  const plain = {
     projectId: 's3-20261213-120000-vase',
     lod: 0,
-    positions: new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0, 1, 0]),
-    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-    uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]),
-    indices: new Uint32Array([0, 1, 2]),
-    texture: null,
-    bounds: { min: [-0.5, 0, -0.05], max: [0.5, 1, 0.05] }
+    positions,
+    normals,
+    uvs,
+    indices,
+    texture: { width: art.width, height: art.height, rgba: Array.from(art.rgba) },
+    bounds: { min: [-hw, 0, 0], max: [hw, hh * 2, d] }
   }
+  return plain as unknown as Studio3dPreviewMesh
 }
 
 interface BrowserStorageLike {
@@ -182,8 +332,9 @@ test('About persisted Reduce animations setting and OS preference in built Elect
 test('Studio3D favorite persistence, before/after comparison, sort dropdown, and narrow layout', async () => {
   const running: LaunchedApp = await launchApp()
   try {
+    const artwork = syntheticVaseArtwork()
     const project = sampleProject()
-    const mesh = sampleMesh()
+    const mesh = sampleMesh(artwork)
     await stubIpc(running.app, {
       'journal:recovery': NOTHING_RECOVERED,
       'settings:get': { welcome: 'seen', folderPath: null },
@@ -218,7 +369,7 @@ test('Studio3D favorite persistence, before/after comparison, sort dropdown, and
           return { status: 'ready', project: proj }
         })
       },
-      { bytes: vasePictureBytes(), proj: project }
+      { bytes: vasePictureBytes(artwork), proj: project }
     )
 
     await clearStorage(running.page)
@@ -252,6 +403,7 @@ test('Studio3D favorite persistence, before/after comparison, sort dropdown, and
     // Open Before & after comparison and capture light, dark, and narrow screenshots.
     await running.page.getByRole('button', { name: 'Before & after' }).click()
     await expect(running.page.getByTestId('creation-before-panel')).toBeVisible()
+    await expect(running.page.getByTestId('creation-after-label')).toHaveText('After: 3D view')
     await running.page.getByTestId(`creation-card-${project.id}`).scrollIntoViewIfNeeded()
 
     await capture(running.page, 'studio3d-compare-light', { colorScheme: 'light', reducedMotion: 'no-preference' })

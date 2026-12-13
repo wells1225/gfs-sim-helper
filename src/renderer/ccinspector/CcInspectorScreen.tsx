@@ -701,25 +701,24 @@ export function CcInspectorScreen() {
                   {items.map((item) => {
                     const pkg = packagesById[item.packageId]
                     const label = item.name ?? (pkg ? fileNameOf(pkg.relPath) : 'Custom item')
-                    const thumbKey = `item:${item.id}`
-                    const thumbPending = visibleKeys.has(thumbKey) && !(thumbKey in thumbs)
-                    const thumbUrl = thumbs[thumbKey] ?? null
+                    const thumbUrl = thumbs[`item:${item.id}`] ?? null
                     const isSelected = selectedItem?.id === item.id
                     return (
                       <button
                         key={item.id}
-                        data-thumb-key={thumbKey}
+                        data-thumb-key={`item:${item.id}`}
                         type="button"
                         onClick={() => setSelectedItem(item)}
                         className={`flex flex-col overflow-hidden rounded-xl border text-left transition-colors cursor-pointer ${
                           isSelected ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card hover:bg-accent/40'
                         }`}
                       >
-                        <div className="flex aspect-square w-full items-center justify-center bg-muted/40">
+                        <div className="motion-thumb-slot relative flex aspect-square w-full items-center justify-center bg-muted/40">
+                          {visibleKeys.has(`item:${item.id}`) && !(`item:${item.id}` in thumbs) && (
+                            <Skeleton className="absolute inset-0 z-10 rounded-none" />
+                          )}
                           {thumbUrl ? (
-                            <img src={thumbUrl} alt={label} className="motion-image-reveal size-full object-cover" />
-                          ) : thumbPending ? (
-                            <Skeleton className="size-full rounded-none" />
+                            <img src={thumbUrl} alt={label} className="size-full object-cover" />
                           ) : item.kind === 'cas' ? (
                             <Shirt className="size-8 text-muted-foreground/60" />
                           ) : (

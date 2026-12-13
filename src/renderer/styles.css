@@ -547,7 +547,8 @@
   animation: motion-error-shake-b 300ms ease-out 1;
 }
 
-.motion-image-reveal {
+.motion-image-reveal,
+.motion-thumb-slot > img {
   animation: motion-image-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
