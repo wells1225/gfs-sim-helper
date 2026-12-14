@@ -176,14 +176,23 @@ describe('job manager', () => {
     expect(w.holds.released).toBe(1)
   })
 
-  it('does not watch the game for a Blender job', async () => {
-    const w = world({ launch: 'wait', game: async () => 'running' })
+  it.each(['running', 'unknown'] as const)('checks again after admission when state is %s', async state => {
+    const w = world({ game: async () => state })
+    const result = await createJobManager(w.deps).start(request('gpu-tool'))
+    expect(result).toMatchObject({ status: 'refused', why: 'game-running' })
+    expect(w.launches).toHaveLength(0)
+    expect(w.holds).toEqual({ taken: 1, released: 1 })
+  })
+
+  it('stops Blender too when the game state becomes unknown', async () => {
+    let state: GameRunState = 'not-running'
+    const w = world({ launch: 'wait', game: async () => state })
     const job = createJobManager(w.deps).start(request('blender'))
     await vi.waitFor(() => expect(w.launches.length).toBe(1))
+    state = 'unknown'
     await w.tick()
-    expect(w.launches[0]!.signal.aborted).toBe(false)
-    w.answer({ status: 'answered', stdout: '{"status":"exited","boundary":"appcontainer+job","exitCode":0}' })
-    expect((await job).status).toBe('done')
+    expect(await job).toMatchObject({ status: 'stopped', why: 'game-started' })
+    expect(w.launches[0]!.signal.aborted).toBe(true)
   })
 
   it('cancel stops the running job', async () => {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { manifestComponent } from '../addon/manifest.ts'
 import {
   buildPythonAuditHookSource,
   buildPythonPthContent,
@@ -42,7 +43,7 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
     expect(PYTHON_EMBED_PIN.pthFilename).toBe('python311._pth')
   })
 
-  it('records all exact Spike K4 cp311 package pins and excludes dropped packages', () => {
+  it('records the complete verified cp311 wheel closure matching the add-on manifest 1:1 and excludes dropped packages', () => {
     const byName = new Map(TRIPOSR_K4_PACKAGE_PINS.map((p) => [p.name, p]))
     expect(byName.get('torch')?.version).toBe('2.11.0+cu128')
     expect(byName.get('torch')?.streamingZip64).toBe(true)
@@ -52,9 +53,24 @@ describe('embeddable Python 3.11.9 runtime & K4 pins', () => {
     expect(byName.get('scipy')?.version).toBe('1.17.1')
     expect(byName.get('trimesh')?.version).toBe('5.2.2')
     expect(byName.get('huggingface-hub')?.version).toBe('0.26.5')
-    expect(byName.get('glcontext')?.version).toBe('2.5.0')
-    expect(byName.get('antlr4-python3-runtime')?.version).toBe('4.9.3')
-    expect(byName.get('antlr4-python3-runtime')?.archiveKind).toBe('zip')
+    expect(byName.get('PyYAML')?.version).toBe('6.0.4')
+    expect(byName.get('networkx')?.version).toBe('3.6.1')
+    expect(byName.get('mpmath')?.version).toBe('1.3.0')
+    expect(byName.get('setuptools')?.version).toBe('81.0.0')
+
+    for (const pin of TRIPOSR_K4_PACKAGE_PINS) {
+      expect(pin.archiveKind).toBe('wheel')
+      expect(pin.bytes).toBeGreaterThan(0)
+      expect(pin.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+
+    const pyManifest = manifestComponent('python')!
+    const wheelFiles = pyManifest.files.filter((f) => f.name.endsWith('.whl'))
+    expect(wheelFiles).toHaveLength(TRIPOSR_K4_PACKAGE_PINS.length)
+    for (let i = 0; i < wheelFiles.length; i += 1) {
+      expect(wheelFiles[i]!.bytes).toBe(TRIPOSR_K4_PACKAGE_PINS[i]!.bytes)
+      expect(wheelFiles[i]!.sha256).toBe(TRIPOSR_K4_PACKAGE_PINS[i]!.sha256)
+    }
 
     for (const dropped of ['torchmcubes', 'rembg', 'onnxruntime', 'moderngl', 'nvdiffrast', 'pymeshlab', 'mv-adapter']) {
       expect(byName.has(dropped)).toBe(false)

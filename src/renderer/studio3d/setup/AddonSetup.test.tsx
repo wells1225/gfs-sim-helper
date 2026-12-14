@@ -302,4 +302,44 @@ describe('AddonSetup', () => {
     expect(await screen.findByText(message)).toBeInTheDocument()
     expect(screen.getByTestId('studio3d-addon-interrupted')).toBeInTheDocument()
   })
+
+  it('shows tight-local 3D Helper Runtime and Lightweight 3D Builder in plain words with real download and installed sizes', async () => {
+    const py = item({ id: 'python', name: '3D Helper Runtime', version: '3.11.9', downloadBytes: 2_849_251_853 })
+    const triposr = item({
+      id: 'triposr',
+      name: 'Lightweight 3D Builder',
+      version: '107cefdc244c39106fa830359024f6a2f1c78871',
+      downloadBytes: 1_677_334_336
+    })
+    const tightBefore = status({
+      tier: 'tight-local',
+      components: [BLENDER, SKILLS, REMESHER, py, triposr],
+      totalDownloadBytes: 405_726_688 + 21_529_937 + 2_849_251_853 + 1_677_334_336
+    })
+    const { unmount } = renderSetup({ 'studio3d:addon-status': tightBefore })
+    const list = await screen.findByTestId('studio3d-addon-items')
+    expect(within(list).getByTestId('studio3d-addon-item-python')).toHaveTextContent('3D Helper Runtime')
+    expect(within(list).getByTestId('studio3d-addon-item-python')).toHaveTextContent('2.8 GB')
+    expect(within(list).getByTestId('studio3d-addon-item-triposr')).toHaveTextContent('Lightweight 3D Builder')
+    expect(within(list).getByTestId('studio3d-addon-item-triposr')).toHaveTextContent('1.7 GB')
+    expect(screen.getByRole('button', { name: 'Install all (5.0 GB)' })).toBeEnabled()
+    expectPlainWords()
+    unmount()
+
+    const tightAfter = status({
+      tier: 'tight-local',
+      components: [
+        { ...BLENDER, installedVersion: '1', state: 'installed' },
+        SKILLS,
+        { ...REMESHER, installedVersion: '1', state: 'installed' },
+        { ...py, installedVersion: '3.11.9', state: 'installed' },
+        { ...triposr, installedVersion: triposr.version, state: 'installed' }
+      ],
+      totalDownloadBytes: 0
+    })
+    renderSetup({ 'studio3d:addon-status': tightAfter })
+    expect(await screen.findByText('Your 3D tools are ready.')).toBeInTheDocument()
+    expect(screen.getByTestId('studio3d-addon-remove')).toHaveTextContent('Remove 3D Add-on (free 7.3 GB)')
+    expectPlainWords()
+  })
 })

@@ -191,6 +191,10 @@ export interface IpcInvoke {
   'studio3d:pick-image': { req: void; res: Studio3dPickedImage } // main's own dialog; never returns the path
   'studio3d:create-preview': { req: Studio3dCreateRequest; res: Studio3dCreatePreview }
   'studio3d:create': { req: { previewId: string }; res: Studio3dCreateResult }
+  'studio3d:local-picture': {
+    req: { jobId: string; prompt: string }
+    res: { status: 'ready'; png: Uint8Array } | { status: 'needs-setup' } | { status: 'failed'; message: string }
+  }
   'studio3d:job-cancel': { req: { jobId: string }; res: Studio3dJobCancel } // jobId: the create preview's id
   'studio3d:qa-sheet': { req: { jobId: string; round: 1 | 2; png: Uint8Array }; res: Studio3dCreateResult }
   'studio3d:install': { req: { projectId: string }; res: FixOutcome } // backup first, Undo in History
@@ -321,6 +325,7 @@ export const INVOKE_CHANNELS = [
   'studio3d:pick-image',
   'studio3d:create-preview',
   'studio3d:create',
+  'studio3d:local-picture',
   'studio3d:job-cancel',
   'studio3d:qa-sheet',
   'studio3d:install',

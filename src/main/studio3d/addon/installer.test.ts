@@ -17,6 +17,7 @@ import { SMOKE_FAILED_DETAIL, type SmokeTestReport } from './smoke-test.ts'
 import { ADDON_MANIFEST, type AddonManifest, type AddonManifestComponent, type AddonManifestFile } from './manifest.ts'
 import { addonPaths, MARKER_NAME, type AddonPaths } from './state.ts'
 import { treeSha256 } from './verify.ts'
+import { buildPythonPthContent, validatePythonRuntimeLayout } from '../local/python-runtime.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -180,6 +181,23 @@ const installed = async (w: World): Promise<Record<string, { version: string }>>
   JSON.parse(await readFile(w.paths.installedFile, 'utf8')).components
 
 describe('add-on installer', () => {
+  it('installs the optional picture tools alone, with weights beside the executable', async () => {
+    const w = await world('mid-local')
+    const source = manifest()
+    const zip = source.components[0]!.files[0]!
+    const picture = component('sd-turbo', 'Pictures', [
+      { ...zip, unpackTo: 'sd-turbo' },
+      plainFile(URLS.plain, 'sd_turbo.safetensors', PLAIN, 'sd-turbo')
+    ])
+    const { installer: tools } = installer(w, { manifest: { ...source, components: [...source.components, picture] } })
+    expect(await tools.install('sd-turbo')).toMatchObject({ status: 'done' })
+    expect(Object.keys(await installed(w))).toEqual(['sd-turbo'])
+    expect(await exists(join(w.paths.toolsDir, 'sd-turbo', 'sd_turbo.safetensors'))).toBe(true)
+    expect((await tools.status()).components.some((c) => c.id === 'sd-turbo' && c.state === 'installed')).toBe(true)
+    expect((await tools.remove()).status).toBe('done')
+    expect(await exists(join(w.paths.toolsDir, 'sd-turbo'))).toBe(false)
+  })
+
   it('is not ready before a PC check, and installs nothing', async () => {
     const w = await world(null)
     const { installer: it_ } = installer(w)
@@ -888,5 +906,144 @@ describe('add-on handlers', () => {
     const off = studio3dAddonHandlers(context(w, []), { enabled: false, reportOutcome })
     expect(await off['studio3d:addon-install']({ by: 'install-all' })).toMatchObject({ status: 'refused', why: 'not-ready' })
     expect(sent).toEqual([])
+  })
+})
+
+describe('add-on installer: tight-local python + triposr layout', () => {
+  function zipOf(entries: Record<string, Uint8Array>): { bytes: Uint8Array; file: (url: string, name: string, unpackTo: string) => AddonManifestFile } {
+    const bytes = zipSync(Object.fromEntries(Object.entries(entries).map(([name, data]) => [name, [data, { level: 6 }]])))
+    const tree = Object.entries(entries).map(([path, data]) => ({ path, bytes: data.length, sha256: sha(data) }))
+    return {
+      bytes,
+      file: (url, name, unpackTo) => ({
+        name,
+        url,
+        mirrorUrl: null,
+        bytes: bytes.length,
+        sha256: sha(bytes),
+        archive: 'zip',
+        unpackTo,
+        entries: tree.length,
+        unpackedBytes: tree.reduce((sum, item) => sum + item.bytes, 0),
+        treeSha256: treeSha256(tree),
+        pinNote: null
+      })
+    }
+  }
+
+  it('installs python + triposr into tools/triposr/, finalizes python311._pth, keeps updates isolated, and cleans up on remove', async () => {
+    const w = await world('tight-local')
+    const enc = (s: string) => new TextEncoder().encode(s)
+    const pyEmbedZip = zipOf({
+      'python.exe': enc('fake-python-exe'),
+      'python311.dll': enc('fake-python-dll'),
+      'python311.zip': enc('fake-stdlib-zip'),
+      'python311._pth': enc('python311.zip\r\n.\r\n#import site\r\n')
+    })
+    const wheelZip = zipOf({
+      'torch/__init__.py': enc('__version__ = "2.11.0+cu128"\n'),
+      'mcubes/__init__.py': enc('def marching_cubes(v, t): return ([], [])\n')
+    })
+    const tsrSystem = enc('class TSR: pass\n')
+    const modelCkpt = enc('fake-weights-payload')
+    const modelCfg = enc('cond_image_size: 512\n')
+    const dinoCfg = enc('{"architectures": ["ViTModel"]}\n')
+
+    const pyUrl = 'https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip'
+    const wheelUrl = 'https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl'
+    const tsrUrl = 'https://raw.githubusercontent.com/VAST-AI-Research/TripoSR/107cefdc244c39106fa830359024f6a2f1c78871/tsr/system.py'
+    const ckptUrl = 'https://huggingface.co/stabilityai/TripoSR/resolve/main/model.ckpt'
+    const cfgUrl = 'https://huggingface.co/stabilityai/TripoSR/resolve/main/config.yaml'
+    const dinoUrl = 'https://huggingface.co/facebook/dino-vitb16/resolve/main/config.json'
+
+    const bodies: Record<string, Uint8Array> = {
+      [pyUrl]: pyEmbedZip.bytes,
+      [wheelUrl]: wheelZip.bytes,
+      [tsrUrl]: tsrSystem,
+      [ckptUrl]: modelCkpt,
+      [cfgUrl]: modelCfg,
+      [dinoUrl]: dinoCfg
+    }
+
+    function makeTightManifest(versions: { python?: string; triposr?: string } = {}): AddonManifest {
+      const pyComp = component(
+        'python',
+        '3D Helper Runtime',
+        [
+          pyEmbedZip.file(pyUrl, 'python-3.11.9-embed-amd64.zip', 'triposr/python'),
+          wheelZip.file(wheelUrl, 'torch-2.11.0+cu128-cp311-cp311-win_amd64.whl', 'triposr/python/Lib/site-packages')
+        ],
+        { version: versions.python ?? '3.11.9', launcher: 'triposr/python/python.exe', minNvidiaDriverMajor: 576 }
+      )
+      const triposrComp = component(
+        'triposr',
+        'Lightweight 3D Builder',
+        [
+          plainFile(tsrUrl, 'system.py', tsrSystem, 'triposr/tsr'),
+          plainFile(ckptUrl, 'model.ckpt', modelCkpt, 'triposr/weights'),
+          plainFile(cfgUrl, 'config.yaml', modelCfg, 'triposr/weights'),
+          plainFile(dinoUrl, 'config.json', dinoCfg, 'triposr/weights/dino-vitb16')
+        ],
+        { version: versions.triposr ?? '107cefdc244c39106fa830359024f6a2f1c78871' }
+      )
+      return {
+        format: 1,
+        components: [pyComp, triposrComp],
+        items: ADDON_MANIFEST.items,
+        tiers: {
+          'high-local': ['python', 'triposr'],
+          'mid-local': ['python', 'triposr'],
+          'tight-local': ['python', 'triposr'],
+          'procedural-only': []
+        }
+      }
+    }
+
+    const asked: string[] = []
+    const get: Get = async (url) => {
+      asked.push(url)
+      const data = bodies[url]
+      if (!data) return new Response('missing', { status: 404 })
+      return new Response(data, { status: 200, headers: { 'content-length': String(data.length), etag: '"v1"' } })
+    }
+
+    const first = installer(w, { get, manifest: makeTightManifest() }).installer
+    expect((await first.install('install-all')).status).toBe('done')
+
+    // Verify canonical AppContainer layout under tools/triposr/
+    const pyDir = join(w.paths.toolsDir, 'triposr', 'python')
+    expect(await validatePythonRuntimeLayout(pyDir)).toMatchObject({ ok: true })
+    const pthText = await readFile(join(pyDir, 'python311._pth'), 'utf8')
+    expect(pthText).toBe(buildPythonPthContent())
+    expect(await exists(join(pyDir, 'Lib', 'site-packages', 'torch', '__init__.py'))).toBe(true)
+    expect(await exists(join(w.paths.toolsDir, 'triposr', 'tsr', 'system.py'))).toBe(true)
+    expect(await exists(join(w.paths.toolsDir, 'triposr', 'weights', 'model.ckpt'))).toBe(true)
+    expect(await exists(join(w.paths.toolsDir, 'triposr', 'weights', 'dino-vitb16', 'config.json'))).toBe(true)
+
+    // installed.json records updated sha256 for python311._pth after finalization
+    const rawState = JSON.parse(await readFile(w.paths.installedFile, 'utf8'))
+    const pthRecord = rawState.components.python.files.find((f: { path: string }) => f.path === 'triposr/python/python311._pth')
+    expect(pthRecord).toMatchObject({ bytes: Buffer.byteLength(pthText, 'utf8'), sha256: sha(enc(pthText)) })
+
+    // Updating triposr alone must NOT delete or re-download triposr/python/
+    asked.length = 0
+    const updateTripo = installer(w, { get, manifest: makeTightManifest({ triposr: '107cefdc244c39106fa830359024f6a2f1c78871-v2' }) }).installer
+    expect((await updateTripo.install('update')).status).toBe('done')
+    expect(asked).toEqual([tsrUrl, ckptUrl, cfgUrl, dinoUrl])
+    expect(await exists(join(pyDir, 'python.exe'))).toBe(true)
+    expect(await exists(join(pyDir, 'Lib', 'site-packages', 'torch', '__init__.py'))).toBe(true)
+
+    // Updating python alone must NOT delete or re-download triposr/tsr or triposr/weights
+    asked.length = 0
+    const updatePy = installer(w, { get, manifest: makeTightManifest({ python: '3.11.9-r2', triposr: '107cefdc244c39106fa830359024f6a2f1c78871-v2' }) }).installer
+    expect((await updatePy.install('update')).status).toBe('done')
+    expect(asked).toEqual([pyUrl, wheelUrl])
+    expect(await exists(join(w.paths.toolsDir, 'triposr', 'weights', 'model.ckpt'))).toBe(true)
+    expect(await exists(join(w.paths.toolsDir, 'triposr', 'tsr', 'system.py'))).toBe(true)
+    expect(await validatePythonRuntimeLayout(pyDir)).toMatchObject({ ok: true })
+
+    // Remove cleans up tools/triposr completely
+    expect((await updatePy.remove()).status).toBe('done')
+    expect(await exists(join(w.paths.toolsDir, 'triposr'))).toBe(false)
   })
 })

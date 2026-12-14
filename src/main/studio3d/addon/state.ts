@@ -150,9 +150,14 @@ export function componentPartPrefix(component: AddonManifestComponent): string {
   return `${component.id}--`
 }
 
-/** The folders under tools\ that a component's files fill. */
+/** The top-most folders under tools\ that a component's files fill (nested subpaths collapsed to their parent). */
 export function componentFolders(component: AddonManifestComponent): string[] {
-  return [...new Set(component.files.map((file) => file.unpackTo))]
+  const unique = [...new Set(component.files.map((file) => file.unpackTo))].sort((a, b) => a.length - b.length)
+  const kept: string[] = []
+  for (const folder of unique) {
+    if (!kept.some((parent) => folder.startsWith(`${parent}/`))) kept.push(folder)
+  }
+  return kept
 }
 
 async function namesIn(dir: string): Promise<string[]> {
@@ -173,7 +178,10 @@ export async function removeComponentFiles(
   component: AddonManifestComponent,
   keepParts = false
 ): Promise<GateResult> {
-  const ops: WriteOp[] = componentFolders(component).map((folder) => ({ op: 'remove', path: join(paths.toolsDir, folder) }))
+  const ops: WriteOp[] = componentFolders(component).map((folder) => ({
+    op: 'remove',
+    path: join(paths.toolsDir, ...folder.split('/'))
+  }))
   if (!keepParts) {
     const prefix = componentPartPrefix(component)
     for (const name of await namesIn(paths.downloadsDir)) {

@@ -6,7 +6,8 @@ export const PHOTO_KINDS = [
   { archetype: 'table-plant', name: 'Plant or flowers', detail: 'A potted plant or a bunch of flowers for a table.' },
   { archetype: 'lamp', name: 'Lamp', detail: 'A table or floor lamp.' },
   { archetype: 'side-table', name: 'Table', detail: 'A small table to put things on.' },
-  { archetype: 'dining-chair', name: 'Chair', detail: 'A chair your Sims can sit on.' }
+  { archetype: 'dining-chair', name: 'Chair', detail: 'A chair your Sims can sit on.' },
+  { archetype: 'armchair', name: 'Armchair', detail: 'A comfy chair for the living room.' }
 ] as const
 
 export type PhotoKind = (typeof PHOTO_KINDS)[number]['archetype']
@@ -40,6 +41,17 @@ export const STOPPED = 'Stopped. Nothing was changed.'
 export const TRY_AGAIN = 'That didn’t go through. Try again in a moment.'
 
 export const KEEP_CLOSED = 'This can take a few minutes. Keep The Sims 4 closed until it’s done.'
+
+export const KEEP_CLOSED_LOW_MEMORY =
+  'This can take a few minutes. Keep The Sims 4 and other heavy apps closed until it’s done.'
+
+export const LOW_MEMORY_NOTE =
+  'Memory-friendly mode is on for this PC. Save and close The Sims 4 and other heavy apps before making pictures or 3D items, and keep the game closed until it finishes.'
+
+export const BUILD_USABLE_CHAIR_LABEL = 'Build a usable chair'
+
+export const BUILD_USABLE_CHAIR_NOTE =
+  'You can still build a usable chair with a standard chair shape and similar colors. It won’t keep the exact shape from your photo.'
 
 export type EligibilityProblem = { text: string; tone: 'warn' | 'info'; setup: boolean }
 

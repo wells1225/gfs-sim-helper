@@ -280,6 +280,8 @@ export function pickStudio3dModel(hardware: Studio3dHardware): Studio3dRecommend
       } else if (ram < TIER_MID_MIN_RAM_GB) {
         warningCodes.push('ram-below-mid')
         warnings.push(`System RAM (${ram} GB) is below ${TIER_MID_MIN_RAM_GB} GB; picked lightweight TripoSR + MV-Adapter tier`)
+        tip =
+          'Sims Helper uses memory-friendly settings on this PC. Save and close The Sims 4 and other heavy apps before making pictures or 3D items.'
       }
       reason = `${gpu.vramGB} GB NVIDIA GPU with ${ram} GB RAM and ${disk} GB free disk fits tight-local ungated TripoSR + MV-Adapter`
     } else if (gpu.vramGB < TIER_TIGHT_MIN_VRAM_GB) {

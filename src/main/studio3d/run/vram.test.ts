@@ -23,8 +23,35 @@ describe('probeVram', () => {
     expect(seen).toEqual([['probe-vram']])
   })
 
+  it('reads system-wide usage fields from probe-vram while preserving VramAdapter shape', async () => {
+    const stdout = JSON.stringify({
+      status: 'ok',
+      adapters: [
+        {
+          name: 'NVIDIA GeForce RTX 5070 Ti',
+          vendorId: 4318,
+          luid: '0x00000000_0x00013245',
+          dedicatedBytes: 17094934528,
+          budgetBytes: 15569256448,
+          usageBytes: 16394485760,
+          processUsageBytes: 0,
+          freeBytes: 700448768
+        }
+      ]
+    })
+    expect(await probeVram(launcher({ status: 'answered', stdout }))).toEqual({
+      status: 'ok',
+      adapters: [{ name: 'NVIDIA GeForce RTX 5070 Ti', vendorId: 4318, dedicatedBytes: 17094934528, freeBytes: 700448768 }]
+    })
+  })
+
   it.each<LaunchAnswer | 'throws'>([
     { status: 'answered', stdout: '{"status":"unknown","reason":"no hardware GPU"}' },
+    { status: 'answered', stdout: '{"status":"unknown","reason":"missing GPU Adapter Memory counter for 0x00000000_0x00013245"}' },
+    {
+      status: 'answered',
+      stdout: '{"status":"ok","adapters":[{"name":"RTX","vendorId":4318,"dedicatedBytes":17094934528,"budgetBytes":15569256448,"usageBytes":16394485760,"processUsageBytes":0,"freeBytes":15569256448}]}'
+    },
     { status: 'broke', detail: 'exit 2' },
     { status: 'stopped' },
     'throws'

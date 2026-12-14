@@ -1,20 +1,33 @@
 import { Box, ImagePlus, LoaderCircle, Square } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Progress as ProgressEvent, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { StatusText, TiltPreview, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { Progress } from '../../components/ui/progress.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
+import {
+  buildChairDraftFromPhoto,
+  sampleChairColorsFromThumbnail,
+  type ChairArchetype,
+  type ChairDraft
+} from '../builder/chair-draft.ts'
+import { setSessionSourcePreview } from '../creations/source-preview-store.ts'
 import { reencodeToPng, type ReencodedPicture } from '../picture/reencode.ts'
 import { pickedProblem, TITLE_CHARS_AT_MOST, UNREADABLE_PICTURE } from '../words.ts'
+import { PromptPicture } from './PromptPicture.tsx'
 import { adjustPng } from './adjust.ts'
 import {
+  BUILD_USABLE_CHAIR_LABEL,
+  BUILD_USABLE_CHAIR_NOTE,
   eligibilityProblem,
   failureText,
   KEEP_CLOSED,
+  KEEP_CLOSED_LOW_MEMORY,
+  LOW_MEMORY_NOTE,
   PHOTO_KINDS,
   PHOTO_STEPS,
   PHOTO_TIP,
@@ -27,8 +40,8 @@ import {
   type PhotoTone
 } from './words.ts'
 
-type Picked = ReencodedPicture & { name: string }
-type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean }
+type Picked = ReencodedPicture & { name: string; prompt?: string }
+type Problem = { text: string; tone: 'warn' | 'info'; setup: boolean; usableChair?: ChairArchetype }
 type Running = { jobId: string; progress: ProgressEvent | null; stopping: boolean }
 
 const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
@@ -37,7 +50,15 @@ const SETUP_CARD = '[data-testid="studio3d-addon-setup"]'
  * Photo to 3D: pick a photo, touch up its colors, say what it is, name it, make it. The local model, Blender and
  * the package step all run on her PC; she sees three plain steps and can cancel at any time.
  */
-export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject) => void }) {
+export function PhotoMode({
+  onCreated,
+  lowMemory = false,
+  onBuildUsableChair
+}: {
+  onCreated: (project: Studio3dProject) => void
+  lowMemory?: boolean
+  onBuildUsableChair?: (draft: ChairDraft) => void
+}) {
   const api = useApi()
   const titleId = useId()
   const [picked, setPicked] = useState<Picked | null>(null)
@@ -45,12 +66,31 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   const [tone, setTone] = useState<PhotoTone>('natural')
   const [title, setTitle] = useState('')
   const [working, setWorking] = useState<'pick' | 'make' | null>(null)
+  const [pictureBusy, setPictureBusy] = useState(false)
   const [running, setRunning] = useState<Running | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const pictureBusyRef = useRef(false)
   const stopping = useRef(false)
   const mounted = useRef(true)
+  const draftSeq = useRef(0)
+
+  const reportProblem = useCallback(
+    (next: Problem) => {
+      setProblem(next)
+      if (next.tone === 'warn') triggerShake()
+    },
+    [triggerShake]
+  )
+
+  const handlePictureBusy = useCallback((next: boolean) => {
+    pictureBusyRef.current = next
+    setPictureBusy(next)
+  }, [])
+
+  const controlsLocked = working !== null || pictureBusy
 
   useEffect(() => {
     mounted.current = true
@@ -65,7 +105,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   }, [api])
 
   async function pick() {
-    if (busy.current) return
+    if (busy.current || pictureBusyRef.current) return
     busy.current = true
     setWorking('pick')
     setProblem(null)
@@ -73,7 +113,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       const answer = await api.invoke('studio3d:pick-image')
       if (!mounted.current || answer.status === 'cancelled') return
       if (answer.status === 'refused') {
-        setProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
+        reportProblem({ text: pickedProblem(answer), tone: 'warn', setup: false })
         return
       }
       let picture: ReencodedPicture
@@ -81,7 +121,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         picture = await reencodeToPng(answer.bytes)
       } catch {
         if (!mounted.current) return
-        setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        reportProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
       if (!mounted.current) return
@@ -89,7 +129,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       setTone('natural')
       setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
     } catch {
-      if (mounted.current) setProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
+      if (mounted.current) reportProblem({ text: 'Sims Helper couldn’t open the photo chooser. Try again.', tone: 'warn', setup: false })
     } finally {
       busy.current = false
       if (mounted.current) setWorking(null)
@@ -97,7 +137,9 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
   }
 
   async function make() {
-    if (picked === null || busy.current) return
+    if (picked === null || busy.current || pictureBusyRef.current) return
+    const sourceThumbnail = picked.thumbnail
+    const sourceFilter = toneFilter(tone)
     busy.current = true
     setWorking('make')
     setProblem(null)
@@ -106,7 +148,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       try {
         imagePng = await adjustPng(picked.png, tone)
       } catch {
-        if (mounted.current) setProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
+        if (mounted.current) reportProblem({ text: UNREADABLE_PICTURE, tone: 'warn', setup: false })
         return
       }
       // She left the screen while it was getting ready: start nothing she can no longer see or cancel.
@@ -115,7 +157,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       if (!mounted.current) return
       const blocked = eligibilityProblem(preview.eligibility)
       if (blocked !== null) {
-        setProblem(blocked)
+        reportProblem(blocked)
         return
       }
       stopping.current = false
@@ -123,18 +165,23 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
       if (!mounted.current) return
       if (result.status === 'ready') {
+        setSessionSourcePreview(result.project.id, { thumbnail: sourceThumbnail, filter: sourceFilter, kind: 'photo' })
         setPicked(null)
         setTitle('')
         setTone('natural')
         onCreated(result.project)
       } else if (result.status === 'needs-qa') {
-        setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+        reportProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
       } else {
         const text = failureText(result)
-        setProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false })
+        const usableChair: ChairArchetype | undefined =
+          result.status === 'failed' && result.why === 'does-not-fit' && (kind === 'armchair' || kind === 'dining-chair')
+            ? kind
+            : undefined
+        reportProblem({ text, tone: text === STOPPED ? 'info' : 'warn', setup: false, usableChair })
       }
     } catch {
-      if (mounted.current) setProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
+      if (mounted.current) reportProblem({ text: TRY_AGAIN, tone: 'warn', setup: false })
     } finally {
       busy.current = false
       if (mounted.current) {
@@ -158,6 +205,24 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
     }
   }
 
+  async function openUsableChairBuilder(archetype: ChairArchetype) {
+    if (onBuildUsableChair === undefined) return
+    const sampledRgb = picked !== null ? await sampleChairColorsFromThumbnail(picked.thumbnail) : null
+    if (!mounted.current) return
+    const cleanTitle = title.trim() || picked?.name || ''
+    const hintText = [title, picked?.prompt, picked?.name].filter((s): s is string => typeof s === 'string' && s.trim() !== '').join(' | ')
+    draftSeq.current += 1
+    onBuildUsableChair(
+      buildChairDraftFromPhoto({
+        requestId: draftSeq.current,
+        archetype,
+        title: cleanTitle,
+        hintText,
+        sampledRgb
+      })
+    )
+  }
+
   const step = stepOf(running?.progress ?? null)
 
   return (
@@ -169,19 +234,37 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {lowMemory && (
+          <Alert variant="info" data-testid="studio3d-low-memory-note">
+            <AlertDescription>{LOW_MEMORY_NOTE}</AlertDescription>
+          </Alert>
+        )}
+        <PromptPicture
+          disabled={working !== null}
+          lowMemory={lowMemory}
+          onBusyChange={handlePictureBusy}
+          onUse={(picture) => {
+            setPicked(picture)
+            setTone('natural')
+            setTitle(picture.name.slice(0, TITLE_CHARS_AT_MOST))
+            setProblem(null)
+          }}
+        />
         <section aria-label="Step 1: your photo" className="space-y-2">
           <h3 className="font-medium">1. Pick a photo</h3>
           <p className="text-sm text-muted-foreground">{PHOTO_TIP}</p>
           <div className="flex flex-wrap items-center gap-4">
             {picked !== null && (
-              <img
-                src={picked.thumbnail}
-                alt={`Your photo: ${picked.name}`}
-                className="h-24 w-auto rounded-md border object-contain"
-                style={{ filter: toneFilter(tone) }}
-              />
+              <TiltPreview>
+                <img
+                  src={picked.thumbnail}
+                  alt={`Your photo: ${picked.name}`}
+                  className="motion-image-reveal h-24 w-auto rounded-md border object-contain"
+                  style={{ filter: toneFilter(tone) }}
+                />
+              </TiltPreview>
             )}
-            <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={working !== null}>
+            <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={controlsLocked}>
               {working === 'pick' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
               {picked === null ? 'Choose a photo' : 'Choose a different photo'}
             </Button>
@@ -196,7 +279,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
                     size="sm"
                     variant={tone === option.id ? 'default' : 'outline'}
                     aria-pressed={tone === option.id}
-                    disabled={working !== null}
+                    disabled={controlsLocked}
                     onClick={() => setTone(option.id)}
                   >
                     {option.name}
@@ -213,7 +296,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
             value={kind}
             onValueChange={(value) => setKind(value as PhotoKind)}
             className="grid gap-3 sm:grid-cols-2"
-            disabled={working !== null}
+            disabled={controlsLocked}
           >
             {PHOTO_KINDS.map((option) => (
               <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
@@ -236,27 +319,39 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
             value={title}
             maxLength={TITLE_CHARS_AT_MOST}
             placeholder="My creation"
-            disabled={working !== null}
+            disabled={controlsLocked}
             onChange={(event) => setTitle(event.target.value)}
           />
           <p className="text-sm text-muted-foreground">This is the name you’ll see in Buy mode.</p>
         </section>
 
         {running !== null && (
-          <section aria-label="Making it" className="space-y-2 rounded-lg border p-4" data-testid="studio3d-photo-progress">
+          <section
+            aria-label="Making it"
+            className="motion-expand-enter space-y-2 rounded-lg border border-primary/25 bg-muted/30 p-4"
+            data-testid="studio3d-photo-progress"
+          >
             <p className="font-medium" aria-live="polite">
-              {running.stopping ? 'Stopping…' : `Step ${step.step + 1} of ${PHOTO_STEPS.length}: ${PHOTO_STEPS[step.step]}`}
+              <StatusText
+                text={running.stopping ? 'Stopping…' : `Step ${step.step + 1} of ${PHOTO_STEPS.length}: ${PHOTO_STEPS[step.step]}`}
+              />
             </p>
-            <Progress value={step.percent} aria-label="How far along it is" />
+            <Progress quiet value={step.percent} aria-label="How far along it is" />
             <ol className="space-y-0.5 text-sm text-muted-foreground">
               {PHOTO_STEPS.map((label, index) => (
                 <li key={label} className={index === step.step ? 'font-medium text-foreground' : undefined}>
-                  {index < step.step ? '✓ ' : ''}
+                  {index < step.step ? (
+                    <span className="motion-check-pop inline-block text-primary" aria-hidden="true">
+                      ✓{' '}
+                    </span>
+                  ) : (
+                    ''
+                  )}
                   {label}
                 </li>
               ))}
             </ol>
-            <p className="text-sm text-muted-foreground">{KEEP_CLOSED}</p>
+            <p className="text-sm text-muted-foreground">{lowMemory ? KEEP_CLOSED_LOW_MEMORY : KEEP_CLOSED}</p>
             <Button variant="outline" onClick={() => void stop()} disabled={running.stopping}>
               <Square className="size-4" aria-hidden="true" /> Cancel
             </Button>
@@ -264,7 +359,7 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
         )}
 
         {problem !== null && (
-          <Alert variant={problem.tone}>
+          <Alert variant={problem.tone} className={problem.tone === 'warn' ? shakeClassName : undefined}>
             <AlertDescription>{problem.text}</AlertDescription>
             {problem.setup && (
               <div>
@@ -278,11 +373,19 @@ export function PhotoMode({ onCreated }: { onCreated: (project: Studio3dProject)
                 </Button>
               </div>
             )}
+            {problem.usableChair !== undefined && onBuildUsableChair !== undefined && (
+              <div className="mt-2 space-y-2">
+                <p className="text-sm">{BUILD_USABLE_CHAIR_NOTE}</p>
+                <Button size="sm" variant="outline" onClick={() => void openUsableChairBuilder(problem.usableChair!)}>
+                  {BUILD_USABLE_CHAIR_LABEL}
+                </Button>
+              </div>
+            )}
           </Alert>
         )}
 
         {running === null && (
-          <Button size="lg" onClick={() => void make()} disabled={picked === null || working !== null}>
+          <Button size="lg" onClick={() => void make()} disabled={picked === null || controlsLocked}>
             {working === 'make' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Box className="size-4" aria-hidden="true" />}
             Make it in 3D
           </Button>

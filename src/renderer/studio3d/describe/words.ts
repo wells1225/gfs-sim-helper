@@ -34,7 +34,7 @@ export function eligibilityNote(preview: Studio3dCreatePreview): string | null {
     case 'sandbox-off':
       return 'Making things from your words only runs inside Sims Helper’s safety box, and that isn’t working on this PC right now. Nothing was sent or spent. Ask Tyler to take a look.'
     case 'game-running':
-      return 'Close The Sims 4 first, then try again. Making something needs the graphics card to itself.'
+      return 'Save and close The Sims 4 first, then try again. Making something needs the graphics card to itself.'
     case 'not-ready':
       // Main answers not-ready with no text when her words were empty or looked private once cleaned.
       return preview.text === ''

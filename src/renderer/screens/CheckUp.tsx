@@ -17,6 +17,7 @@ import { useApi } from '../api.tsx'
 import { AskEntry } from '../assist/AskEntry.tsx'
 import { AutoFixPanel } from '../autofix/AutoFixPanel.tsx'
 import { ExceptionVerdictCard } from '../autofix/ExceptionVerdictCard.tsx'
+import { CountPop, StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -319,7 +320,11 @@ export function CheckUp() {
             </div>
             <div className="flex flex-col gap-1">
               <CardTitle className="text-xl">Checking your Sims 4 folder</CardTitle>
-              <p className="text-base font-medium text-primary tabular-nums">{progressLabel(progress)}</p>
+              <StatusText
+                as="p"
+                text={progressLabel(progress)}
+                className="text-base font-medium text-primary tabular-nums"
+              />
             </div>
           </CardHeader>
 
@@ -343,7 +348,7 @@ export function CheckUp() {
                     }`}
                   >
                     {isDone ? (
-                      <CheckCircle2 className="size-4 shrink-0 text-primary" strokeWidth={1.75} />
+                      <CheckCircle2 className="motion-check-pop size-4 shrink-0 text-primary" strokeWidth={1.75} />
                     ) : isActive ? (
                       <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" strokeWidth={1.75} />
                     ) : (
@@ -393,7 +398,11 @@ export function CheckUp() {
       <Alert variant={verdict.variant} className="p-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            <VerdictIcon className="mt-0.5 size-6 shrink-0" strokeWidth={1.75} />
+            {verdict.variant === 'ok' ? (
+              <SuccessCheck className="mt-0.5 size-6 shrink-0" />
+            ) : (
+              <VerdictIcon className="mt-0.5 size-6 shrink-0" strokeWidth={1.75} />
+            )}
             <div className="flex flex-col gap-1">
               <h1 className="text-lg font-bold leading-snug">{verdict.headline}</h1>
               <p className="text-sm opacity-95">{verdict.subtext}</p>
@@ -412,15 +421,19 @@ export function CheckUp() {
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs opacity-90 tabular-nums">
-          <span>
-            {scan.inventory.files.length.toLocaleString('en-US')}{' '}
-            {scan.inventory.files.length === 1 ? 'mod file checked' : 'mod files checked'}
-          </span>
+          <CountPop value={scan.inventory.files.length}>
+            <span>
+              {scan.inventory.files.length.toLocaleString('en-US')}{' '}
+              {scan.inventory.files.length === 1 ? 'mod file checked' : 'mod files checked'}
+            </span>
+          </CountPop>
           <span>·</span>
-          <span>
-            {scan.logs.length.toLocaleString('en-US')}{' '}
-            {scan.logs.length === 1 ? 'crash log read' : 'crash logs read'}
-          </span>
+          <CountPop value={scan.logs.length}>
+            <span>
+              {scan.logs.length.toLocaleString('en-US')}{' '}
+              {scan.logs.length === 1 ? 'crash log read' : 'crash logs read'}
+            </span>
+          </CountPop>
           {scan.game && (
             <>
               <span>·</span>
@@ -455,9 +468,11 @@ export function CheckUp() {
             <div className="flex items-center gap-2">
               <GroupIcon className={`size-5 ${group.iconColor}`} strokeWidth={1.75} />
               <h2 className="text-base font-bold tracking-tight text-foreground">{group.heading}</h2>
-              <Badge variant="secondary" className="tabular-nums">
-                {group.items.length}
-              </Badge>
+              <CountPop value={group.items.length}>
+                <Badge variant="secondary" className="tabular-nums">
+                  {group.items.length}
+                </Badge>
+              </CountPop>
             </div>
 
             <div className="flex flex-col gap-3">

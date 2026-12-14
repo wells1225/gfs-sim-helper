@@ -22,6 +22,7 @@ import type {
   Progress,
   WaitingOnMod
 } from '../../shared/model.ts'
+import { SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -465,8 +466,8 @@ export function PatchDayScreen() {
         {guardState.autoSaveCopy.status === 'done' &&
           guardState.autoSaveCopy.result.kind === 'done' &&
           guardState.autoSaveCopy.result.copy.status === 'checked' && (
-            <div className="flex items-center gap-2 text-sm text-foreground">
-              <CheckCircle2 className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <div className="motion-expand-enter flex items-center gap-2 text-sm text-foreground">
+              <SuccessCheck className="size-4 shrink-0 text-primary" />
               <span>Your saves and households are backed up.</span>
             </div>
           )}

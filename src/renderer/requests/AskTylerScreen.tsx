@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   Clock,
   Download,
   FolderCog,
@@ -16,6 +15,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import type { FixOutcome, FixRefusal, JournalEntry, ModFolderState, ModRequest, Progress } from '../../shared/model.ts'
+import { StatusText, SuccessCheck, useErrorShake } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -84,6 +84,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
     refusal: FixRefusal | 'unexpected'
   } | null>(null)
   const [partWayMessage, setPartWayMessage] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
 
   const mountedRef = useRef(true)
 
@@ -159,7 +160,11 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
   const handleSend = useCallback(
     async (event: FormEvent) => {
       event.preventDefault()
-      if (!api || !canSend) return
+      if (!api) return
+      if (!canSend) {
+        triggerShake()
+        return
+      }
       setSending(true)
       setSendError(null)
       setSentNotice(false)
@@ -172,6 +177,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
           setRequests((prev) => [res.request, ...prev.filter((r) => r.id !== res.request.id)])
         } else {
           setSendError(sendRefusalCopy(res.why))
+          triggerShake()
           if (res.why === 'no-folder') {
             void loadAll()
           }
@@ -179,6 +185,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       } catch {
         if (mountedRef.current) {
           setSendError(sendRefusalCopy('error'))
+          triggerShake()
         }
       } finally {
         if (mountedRef.current) {
@@ -186,7 +193,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
         }
       }
     },
-    [api, canSend, text, loadAll]
+    [api, canSend, text, loadAll, triggerShake]
   )
 
   const handleInstall = useCallback(
@@ -320,10 +327,10 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       {installingId && (
         <div
           aria-live="polite"
-          className="flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
+          className="motion-expand-enter flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-            <span>{progress ? progressText.heading : 'Installing mod safely…'}</span>
+            <StatusText text={progress ? progressText.heading : 'Installing mod safely…'} />
             {progressText.detail && (
               <span className="tabular-nums text-muted-foreground">{progressText.detail}</span>
             )}
@@ -333,9 +340,9 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       )}
 
       {installedBanner && (
-        <Alert variant="ok" className="gap-3 p-4">
+        <Alert variant="ok" className="motion-expand-enter gap-3 p-4">
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+            <SuccessCheck className="mt-0.5 size-5 shrink-0" />
             <div className="flex flex-1 flex-col gap-1.5">
               <AlertTitle>Installed {installedBanner.title}</AlertTitle>
               <AlertDescription className="space-y-1">
@@ -528,7 +535,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       )}
 
       <Card className="gap-4 p-5">
-        <form className="flex flex-col gap-3" onSubmit={(e) => void handleSend(e)}>
+        <form className={`flex flex-col gap-3 ${shakeClassName}`} onSubmit={(e) => void handleSend(e)}>
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="ask-tyler-text" className="text-base font-semibold text-foreground">
               Tell Tyler what you&apos;d like the mod to do
@@ -569,9 +576,9 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
           )}
 
           {sentNotice && (
-            <Alert variant="ok">
+            <Alert variant="ok" className="motion-expand-enter">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                <SuccessCheck className="size-4 shrink-0" />
                 <AlertTitle>{SENT_CONFIRMATION_COPY}</AlertTitle>
               </div>
             </Alert>

@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   Eye,
   FolderSearch,
   LayoutGrid,
@@ -23,6 +22,7 @@ import type {
   Scan,
   Symptom
 } from '../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -319,19 +319,19 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         </div>
 
         {(loadingPreview || loadingAi) && (
-          <div className="flex items-center gap-2.5 rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+          <div className="motion-ai-shimmer motion-expand-enter flex items-center gap-2.5 rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-            <span>
-              {loadingAi ? 'Asking AI to check your error logs safely…' : 'Building your safe fix plan…'}
-            </span>
+            <StatusText
+              text={loadingAi ? 'Asking AI to check your error logs safely…' : 'Building your safe fix plan…'}
+            />
           </div>
         )}
 
         {(running || undoing) && (
-          <div className="flex flex-col gap-2 rounded-lg bg-muted/50 px-4 py-3 text-sm">
+          <div className="motion-expand-enter flex flex-col gap-2 rounded-lg bg-muted/50 px-4 py-3 text-sm">
             <div className="flex items-center gap-2 font-medium text-foreground">
               <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-              <span>{prog?.heading ?? (undoing ? 'Putting your files back…' : 'Applying safe fixes…')}</span>
+              <StatusText text={prog?.heading ?? (undoing ? 'Putting your files back…' : 'Applying safe fixes…')} />
             </div>
             {prog && (
               <>
@@ -376,9 +376,9 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         )}
 
         {result && result.status === 'done' && (
-          <Alert variant="ok" data-testid="autofix-done">
+          <Alert variant="ok" data-testid="autofix-done" className="motion-expand-enter">
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 size-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <SuccessCheck className="mt-0.5 size-5 shrink-0" />
               <div className="flex flex-1 flex-col gap-2">
                 <AlertTitle>
                   {result.entries.length > 0
@@ -421,7 +421,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         )}
 
         {preview && !loadingPreview && !loadingAi && (
-          <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-4" data-testid="autofix-preview">
+          <div className="motion-expand-enter flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-4" data-testid="autofix-preview">
             <div className="flex flex-col gap-1">
               <h3 className="text-base font-semibold text-foreground">{preview.headline}</h3>
               <p className="text-sm text-muted-foreground">{preview.summary}</p>
