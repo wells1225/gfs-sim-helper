@@ -234,6 +234,129 @@ describe('First-run setup wizard', () => {
     expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['connect', 'enable'])
   })
 
+  it('allows cancelling while connect is unresolved, ignores stale connect resolution, and supports retry', async () => {
+    const user = userEvent.setup()
+    let resolveFirstConnect!: (value: PlanState) => void
+    let resolveCancel!: (value: PlanState) => void
+    let connectCount = 0
+
+    const { api } = renderWizard({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
+      'assist:plan': (action) => {
+        if (action === 'connect') {
+          connectCount += 1
+          if (connectCount === 1) {
+            return new Promise<PlanState>((resolve) => {
+              resolveFirstConnect = resolve
+            })
+          }
+          return 'permission'
+        }
+        if (action === 'cancel') {
+          return new Promise<PlanState>((resolve) => {
+            resolveCancel = resolve
+          })
+        }
+        return 'disconnected'
+      }
+    })
+
+    await user.click(screen.getByRole('button', { name: /ai helpers/i }))
+    const signInBtn = await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
+    // Same-tick double click must only fire one connect call
+    signInBtn.click()
+    signInBtn.click()
+    expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['connect'])
+
+    // Cancel must work while connect is still unresolved
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel sign-in' })
+    expect(cancelBtn).toBeEnabled()
+    await user.click(cancelBtn)
+    expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['connect', 'cancel'])
+
+    // While cancel is pending, button stays in Cancelling… state and ignores duplicate cancel clicks
+    const cancellingBtn = await screen.findByRole('button', { name: 'Cancelling…' })
+    expect(cancellingBtn).toBeDisabled()
+
+    await act(async () => {
+      resolveCancel('disconnected')
+    })
+
+    expect(await screen.findByText(/sign-in cancelled/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
+
+    // Late/stale resolution from the cancelled first connect must be ignored
+    await act(async () => {
+      resolveFirstConnect('permission')
+    })
+    expect(screen.queryByRole('button', { name: 'Allow plan usage' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
+
+    // Retrying connect after cancel works cleanly
+    await user.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }))
+    expect(await screen.findByRole('button', { name: 'Allow plan usage' })).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['connect', 'cancel', 'connect'])
+  })
+
+  it('allows cancelling while enable is unresolved and ignores stale rejection or post-unmount settlement', async () => {
+    const user = userEvent.setup()
+    let rejectEnable!: (err: Error) => void
+
+    const { api, unmount } = renderWizard({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'permission' },
+      'assist:plan': (action) => {
+        if (action === 'enable') {
+          return new Promise<PlanState>((_resolve, reject) => {
+            rejectEnable = reject
+          })
+        }
+        if (action === 'cancel') return 'disconnected'
+        return new Promise<PlanState>(() => {})
+      }
+    })
+
+    await user.click(screen.getByRole('button', { name: /ai helpers/i }))
+    await user.click(await screen.findByRole('button', { name: 'Allow plan usage' }))
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel sign-in' })
+    await user.click(cancelBtn)
+    expect(await screen.findByText(/sign-in cancelled/i)).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['enable', 'cancel'])
+
+    // Stale rejection from the cancelled enable must not surface an error alert
+    await act(async () => {
+      rejectEnable(new Error('cancelled'))
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
+
+    // Start a pending connect and unmount cleanly without state updates
+    let resolvePending!: (value: PlanState) => void
+    const pendingApi = fakeApi({
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
+      'assist:plan': () =>
+        new Promise<PlanState>((resolve) => {
+          resolvePending = resolve
+        })
+    })
+    unmount()
+    const second = render(
+      <ApiProvider value={pendingApi}>
+        <SessionProvider>
+          <NavProvider initial={{ screen: 'welcome' }}>
+            <WizardHarness />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+    await user.click(screen.getByRole('button', { name: /ai helpers/i }))
+    await user.click(await screen.findByRole('button', { name: 'Sign in with ChatGPT' }))
+    second.unmount()
+    await act(async () => {
+      resolvePending('permission')
+    })
+  })
+
   it('persists only minimal local flags, supports Back, Resume, Reopen via About, and completes to Make furniture', async () => {
     const user = userEvent.setup()
     const first = renderWizard()

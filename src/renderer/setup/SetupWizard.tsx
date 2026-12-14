@@ -160,7 +160,8 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const exitBusyRef = useRef(false)
   const detectBusyRef = useRef(false)
   const folderBusyRef = useRef(false)
-  const planBusyRef = useRef(false)
+  const planBusyActionRef = useRef<PlanAction | null>(null)
+  const planSeqRef = useRef(0)
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const hasNavigatedStepRef = useRef(false)
 
@@ -168,6 +169,8 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      planSeqRef.current += 1
+      planBusyActionRef.current = null
     }
   }, [])
 
@@ -180,14 +183,15 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   useEffect(() => {
     if (step !== 'ai') return
     let live = true
+    const seqAtStart = planSeqRef.current
     setAssistLoadError(null)
     api
       .invoke('assist:status')
       .then((value) => {
-        if (live) setAssistStatus(value)
+        if (live && planSeqRef.current === seqAtStart) setAssistStatus(value)
       })
       .catch(() => {
-        if (live) {
+        if (live && planSeqRef.current === seqAtStart) {
           setAssistStatus(null)
           setAssistLoadError('Couldn’t read AI helper status right now. You can continue without signing in.')
         }
@@ -203,14 +207,15 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   useEffect(() => {
     if (step !== 'ai' || plan !== 'connecting' || planBusy) return
     let live = true
+    const seqAtStart = planSeqRef.current
     const timer = setTimeout(() => {
       api
         .invoke('assist:status')
         .then((value) => {
-          if (live) setAssistStatus(value)
+          if (live && planSeqRef.current === seqAtStart) setAssistStatus(value)
         })
         .catch(() => {
-          if (live) setPlanNotice(PLAN_DESCRIPTIONS.failed)
+          if (live && planSeqRef.current === seqAtStart) setPlanNotice(PLAN_DESCRIPTIONS.failed)
         })
     }, 1000)
     return () => {
@@ -370,14 +375,19 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
 
   const runPlanAction = useCallback(
     async (action: PlanAction) => {
-      if (planBusyRef.current) return
-      planBusyRef.current = true
+      if (action === 'cancel') {
+        if (planBusyActionRef.current === 'cancel') return
+      } else if (planBusyActionRef.current !== null) {
+        return
+      }
+      const seq = ++planSeqRef.current
+      planBusyActionRef.current = action
       setPlanNotice('')
       setPlanTransition(null)
       setPlanBusy(action)
       try {
         const next = await api.invoke('assist:plan', action)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || planSeqRef.current !== seq) return
         if (next === 'failed' || next === 'ineligible') {
           setPlanNotice(PLAN_DESCRIPTIONS[next])
         } else if (action !== 'usage') {
@@ -391,22 +401,26 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
           }
         }
       } catch {
-        if (mountedRef.current) setPlanNotice(PLAN_DESCRIPTIONS.failed)
+        if (mountedRef.current && planSeqRef.current === seq) {
+          setPlanNotice(PLAN_DESCRIPTIONS.failed)
+        }
       } finally {
-        planBusyRef.current = false
-        if (mountedRef.current) setPlanBusy(undefined)
+        if (planSeqRef.current === seq) {
+          planBusyActionRef.current = null
+          if (mountedRef.current) setPlanBusy(undefined)
+        }
       }
     },
     [api]
   )
 
   const currentIndex = stepIndexOf(step)
-  const signingIn = planBusy === 'connect' || planBusy === 'enable' || plan === 'connecting'
+  const signingIn = planBusy === 'connect' || planBusy === 'enable' || planBusy === 'cancel' || plan === 'connecting'
   const effectivePlan: PlanState = signingIn ? 'connecting' : plan
   const badgeMeta = PLAN_BADGE_META[effectivePlan]
   const showConsentSteps = assistStatus !== null && plan !== 'unavailable' && effectivePlan !== 'ready'
   const consentStep1Done = effectivePlan === 'permission'
-  const consentStep1Active = effectivePlan === 'connecting' && planBusy !== 'enable'
+  const consentStep1Active = effectivePlan === 'connecting' && planBusy !== 'enable' && planBusy !== 'cancel'
   const consentStep2Active = effectivePlan === 'permission' || planBusy === 'enable'
 
   const detectedSummary = detection.kind === 'done' ? detection.summary : null
