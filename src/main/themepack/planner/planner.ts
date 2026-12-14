@@ -243,6 +243,7 @@ export function createThemePackPlanner(deps: ThemePackPlannerDeps): ThemePackPla
       /** One paid call: reserve, send, and settle once in `finally`, so no outcome leaves a reservation held. */
       async function paid(message: MakerMessage, stage: ThemePackPlanStage): Promise<{ text: string } | { stop: ThemePackPlanResult }> {
         if (aborted()) return { stop: cancelled(stage) }
+        const beforeBudget = await readBudgetSummary(budgetDeps, packId)
         const reserved = await reserveBudget(budgetDeps, {
           projectId: packId,
           model: THEMEPACK_PLANNER_MODEL,
@@ -268,7 +269,12 @@ export function createThemePackPlanner(deps: ThemePackPlannerDeps): ThemePackPla
           outcome = settleOutcome(reply)
         } finally {
           budget = await settleBudget(budgetDeps, reserved.reservation, outcome)
-          spentCents += chargeOf(reserved.reservation, outcome)
+          const afterBudget = await readBudgetSummary(budgetDeps, packId)
+          if (!beforeBudget.summary.damaged && !afterBudget.summary.damaged) {
+            spentCents += Math.max(0, afterBudget.projectSpentCents - beforeBudget.projectSpentCents)
+          } else {
+            spentCents += chargeOf(reserved.reservation, outcome)
+          }
         }
         if (reply.status === 'failed') {
           if (reply.why === 'no-key') return { stop: askTyler('no-key', stage) }

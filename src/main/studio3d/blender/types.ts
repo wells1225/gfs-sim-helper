@@ -97,8 +97,8 @@ export type BlenderPipelineInput =
       script: string
       /** Optional companion plain input files (e.g. reference assets) placed in the outbox. */
       extraFiles?: readonly OutboxFile[]
-      /** Optional pinned in-process audit hook module loaded before executing script (PR 3D-8). */
-      guardModule?: BlenderGuardModule
+      /** Required pinned in-process audit hook module loaded before executing script. */
+      guardModule: BlenderGuardModule
       normalizeScale?: boolean
     }
 

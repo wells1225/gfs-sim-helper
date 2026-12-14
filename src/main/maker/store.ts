@@ -48,6 +48,8 @@ export interface StoredMakerProject {
   installedSimsFolder: string | null // the real path of the Sims folder it went into
   installedFiles: string[] // relative to Mods/, forward slashes: '<folder>/<file>'
   installedFileSpecs: MakerModFileSpec[] // the exact size and SHA-256 of each installed file, in the same order
+  /** Non-empty when companion SimData generation skipped a tuning or dropped tunables on the current version. */
+  simDataWarnings?: string[]
 }
 
 export type StoreRead = { ok: true; projects: StoredMakerProject[] } | { ok: false; damaged: true }
@@ -244,6 +246,16 @@ function readStored(value: unknown): StoredMakerProject | null {
   if (!installedFiles.every(isInstalledRel)) return null
   const installedFileSpecs = readSpecs(value['installedFileSpecs'], INSTALLED_FILES_AT_MOST)
   if (installedFileSpecs === null) return null
+  let simDataWarnings: string[] | undefined
+  if (value['simDataWarnings'] !== undefined) {
+    if (!Array.isArray(value['simDataWarnings']) || value['simDataWarnings'].length > 128) return null
+    const parsedWarnings: string[] = []
+    for (const item of value['simDataWarnings'] as unknown[]) {
+      if (typeof item !== 'string' || item.length === 0 || item.length > 1_000) return null
+      parsedWarnings.push(item)
+    }
+    if (parsedWarnings.length > 0) simDataWarnings = parsedWarnings
+  }
 
   // Each list names a file once, in any letter case.
   if (!uniqueFolded(project.files.map((f) => f.name))) return null
@@ -294,7 +306,8 @@ function readStored(value: unknown): StoredMakerProject | null {
     installedVersion,
     installedSimsFolder,
     installedFiles: [...installedFiles],
-    installedFileSpecs
+    installedFileSpecs,
+    ...(simDataWarnings === undefined ? {} : { simDataWarnings })
   }
 }
 
@@ -522,8 +535,10 @@ export function createMakerStore(deps: MakerStoreDeps): MakerStore {
         return { ok: true, stored: checked }
       }),
 
-    writeArtifacts: (projectId, version, artifacts) => writeProjectArtifacts(deps.gate, stateDir, projectId, version, artifacts),
+    writeArtifacts: (projectId, version, artifacts) =>
+      oneAtATime(line, () => writeProjectArtifacts(deps.gate, stateDir, projectId, version, artifacts)),
 
-    readArtifacts: (projectId, version, expected) => readProjectArtifacts(stateDir, projectId, version, expected)
+    readArtifacts: (projectId, version, expected) =>
+      oneAtATime(line, () => readProjectArtifacts(stateDir, projectId, version, expected))
   }
 }

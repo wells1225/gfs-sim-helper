@@ -625,7 +625,8 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
 
     async cancel(jobId) {
       if (typeof jobId !== 'string' || jobId === '') return { status: 'nothing-running' }
-      if (runningJob === jobId) {
+      const matchedRunning = runningJob === jobId
+      if (matchedRunning) {
         // Seen after the current wait: no further paid call, build or round starts.
         stopAsked = true
         deps.cancelPipeline()
@@ -636,7 +637,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
         await oneAtATime(lock, () => (s.finishing ? Promise.resolve(null) : finish(s, null)))
         return { status: 'cancelled' }
       }
-      return runningJob === jobId || stopAsked ? { status: 'cancelled' } : { status: 'nothing-running' }
+      return matchedRunning ? { status: 'cancelled' } : { status: 'nothing-running' }
     },
 
     isActive: (projectId) => running === projectId || (session !== null && !session.ended && session.projectId === projectId)

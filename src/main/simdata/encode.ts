@@ -23,6 +23,21 @@ import {
 
 const utf8 = new TextEncoder()
 
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= text.length) return true
+      const next = text.charCodeAt(i + 1)
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
 interface PlacedTable {
   name: string | null
   schema: number | null
@@ -45,6 +60,7 @@ export function encodeSimData(doc: SimDataDocument): Uint8Array {
   const charChunks: Uint8Array[] = []
   let charBytes = 0
   const addValueString = (text: string): void => {
+    if (hasLoneSurrogate(text)) throw new SimDataError('string values must not contain lone surrogates')
     const bytes = utf8.encode(text)
     if (bytes.includes(0)) throw new SimDataError('string values must not contain NUL')
     charOffsets.push(charBytes)

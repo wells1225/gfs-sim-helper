@@ -493,6 +493,36 @@ describe('themePackHandlers', () => {
     expect(await h['themepack:preview']({ idea: IDEA, packId: 'Not An Id' })).toMatchObject({ id: '', eligibility: { kind: 'not-ready' } })
   })
 
+  it('refuses a stale preview without making paid calls when the draft pack was built after previewing', async () => {
+    const w = await makeWorld()
+    let failObjects = true
+    const h = w.handlers(withObjects(), true, (specs) => {
+      if (failObjects) throw new Error('object maker busy')
+      return madeObjects().filter((m) => specs.some((s) => s.id === m.id))
+    })
+    const first = await previewAndPlan(h)
+    if (first.outcome.status !== 'draft') throw new Error(JSON.stringify(first.outcome))
+    const packId = first.outcome.pack.packId
+
+    // Mint a valid preview while the pack is still a draft (version === 0).
+    const stalePreview = await h['themepack:preview']({ idea: IDEA, packId })
+    expect(stalePreview.eligibility).toEqual({ kind: 'ok' })
+
+    // Build the draft into version 1 before clicking plan on the stale preview.
+    failObjects = false
+    const built = await h['themepack:build']({ packId })
+    expect(built.status).toBe('ready')
+
+    const callsBefore = w.calls.length
+    const outcome = await h['themepack:plan']({ previewId: stalePreview.id })
+    expect(outcome).toEqual({
+      status: 'failed',
+      message: 'This pack is already made, so it was not planned again. Start a new pack instead.',
+      spentCents: 0
+    })
+    expect(w.calls).toHaveLength(callsBefore)
+  })
+
   it('cancels a running plan, and refuses a second plan, install, delete or build of that pack while it runs', async () => {
     const w = await makeWorld()
     let release!: () => void

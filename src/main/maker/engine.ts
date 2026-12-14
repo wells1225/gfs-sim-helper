@@ -27,7 +27,7 @@ import {
 } from './budget.ts'
 import { classifyMakerPrompt } from './classify.ts'
 import { findRelevantExceptionLog } from './logs.ts'
-import { packTs4Script, packTuningPackage } from './pack.ts'
+import { packTs4Script, packTuningPackage, type SimDataReport } from './pack.ts'
 import {
   boundMakerRequest,
   buildMakerFixSystemPrompt,
@@ -256,12 +256,46 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     })
   }
 
+  /** Summarizes any skipped or dropped companion SimData entries for the store and player summary. */
+  function simDataNotice(report: SimDataReport | null): { warnings: string[]; summaryNote: string | null } {
+    if (report === null || (report.skipped.length === 0 && report.dropped.length === 0)) {
+      return { warnings: [], summaryNote: null }
+    }
+    const warnings: string[] = []
+    for (const item of report.skipped) {
+      if (warnings.length >= 128) break
+      warnings.push(truncateCodePoints(`skipped ${item.path}: ${item.reason}`, 500))
+    }
+    for (const item of report.dropped) {
+      if (warnings.length >= 128) break
+      warnings.push(truncateCodePoints(`dropped ${item.path} (${item.column}): ${item.reason}`, 500))
+    }
+    const parts: string[] = []
+    if (report.dropped.length > 0) {
+      parts.push(`${report.dropped.length} ${report.dropped.length === 1 ? 'setting' : 'settings'} left out`)
+    }
+    if (report.skipped.length > 0) {
+      parts.push(`${report.skipped.length} ${report.skipped.length === 1 ? 'file' : 'files'} without SimData`)
+    }
+    const summaryNote = `Note: Some settings could not be included in the package (${parts.join(', ')}), so parts of this mod may not work as described.`
+    return { warnings, summaryNote }
+  }
+
+  function summaryWithNotice(baseSummary: string, note: string | null): string {
+    if (note === null) return baseSummary
+    const combined = baseSummary.trim() === '' ? note : `${baseSummary}\n\n${note}`
+    return combined.length <= 10_000 ? combined : truncateCodePoints(combined, 5_000)
+  }
+
   /** Packs the payload into its .ts4script and .package; each one passes the safety check inside the packer first. */
   function packPayload(
     payload: MakerModPayload
-  ): { ok: true; artifacts: MakerArtifact[]; files: MakerModFileSpec[] } | { ok: false; why: MakerBuildFailure; detail: string } {
+  ):
+    | { ok: true; artifacts: MakerArtifact[]; files: MakerModFileSpec[]; simData: SimDataReport | null }
+    | { ok: false; why: MakerBuildFailure; detail: string } {
     const artifacts: MakerArtifact[] = []
     const files: MakerModFileSpec[] = []
+    let simData: SimDataReport | null = null
     if (payload.pythonFiles.length > 0) {
       const packed = packTs4Script(payload.pythonFiles)
       if (!packed.ok) return { ok: false, why: packed.why === 'safety-blocked' ? 'safety-blocked' : 'error', detail: packed.detail }
@@ -279,9 +313,10 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       const name = `sims_helper_${payload.slug}.package`
       artifacts.push({ name, bytes: packed.bytes })
       files.push({ name, kind: 'package', bytes: packed.bytes.byteLength, sha256: packed.sha256 })
+      simData = packed.simData ?? null
     }
     if (artifacts.length === 0) return { ok: false, why: 'invalid-output', detail: 'the mod has no files' }
-    return { ok: true, artifacts, files }
+    return { ok: true, artifacts, files, simData }
   }
 
   type Sent =
@@ -473,13 +508,14 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
           return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
         }
         const spent = await spentOn(projectId)
+        const notice = simDataNotice(packed.simData)
         const saved = await store.update(projectId, (current) => {
           if (current === null || current.payload !== null) return null
           current.project = {
             ...current.project,
             updatedAt: now(),
             title: payload.title,
-            summary: payload.summary,
+            summary: summaryWithNotice(payload.summary, notice.summaryNote),
             kind: payload.kind,
             version: 1,
             status: 'ready',
@@ -495,6 +531,8 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
           current.versionPayloads = { '1': payload }
           current.versionFiles = { '1': packed.files }
           current.artifactVersion = 1
+          if (notice.warnings.length > 0) current.simDataWarnings = notice.warnings
+          else delete current.simDataWarnings
           return current
         })
         if (!saved.ok) return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
@@ -605,6 +643,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
           return { status: 'failed', projectId, why: 'error', detail: FAILURE_DETAILS.error, budget }
         }
         const spent = await spentOn(projectId)
+        const notice = simDataNotice(packed.simData)
         const saved = await store.update(projectId, (current) => {
           if (current === null || current.project.version !== held.version) return null
           // What is installed stays recorded until the new version is installed over it.
@@ -612,7 +651,7 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
             ...current.project,
             updatedAt: now(),
             title: payload.title,
-            summary: payload.summary,
+            summary: summaryWithNotice(payload.summary, notice.summaryNote),
             kind: payload.kind,
             version,
             status: 'ready',
@@ -627,6 +666,8 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
           current.versionPayloads[String(version)] = payload
           current.versionFiles[String(version)] = packed.files
           current.artifactVersion = version
+          if (notice.warnings.length > 0) current.simDataWarnings = notice.warnings
+          else delete current.simDataWarnings
           return current
         })
         if (!saved.ok || saved.stored.project.version !== version) {
