@@ -115,6 +115,7 @@ export class PatchGuardStore {
         return watch
       })
       .catch(() => {
+        if (this.watchPromise === run) this.watchPromise = null
         this.update({ watchLoaded: true })
         return this.snapshot.watch
       })

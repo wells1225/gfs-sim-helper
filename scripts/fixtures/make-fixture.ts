@@ -1,5 +1,6 @@
-import { mkdir, open, readdir, readFile, rm, utimes } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { mkdir, open, readdir, readFile, realpath, rm, utimes } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { makeDefaultPayload, parseHexUint32, parseHexUint64, writeDbpf, writeRawDbpf } from './dbpf.ts'
 import type { ResourceKey } from './dbpf.ts'
@@ -691,12 +692,142 @@ export async function loadSpec(specPath: string): Promise<FixtureSpec> {
   return JSON.parse(raw) as FixtureSpec
 }
 
+const FORBIDDEN_OUT_SEGMENTS = new Set([
+  'electronic arts',
+  'the sims 4',
+  'saves',
+  'tray',
+  'mods',
+  'desktop',
+  'documents'
+])
+
+function normalizeForCompare(p: string): string {
+  const abs = resolve(p)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+function isSamePath(a: string, b: string): boolean {
+  return normalizeForCompare(a) === normalizeForCompare(b)
+}
+
+function isStrictlyInside(candidate: string, parent: string): boolean {
+  const rel = relative(normalizeForCompare(parent), normalizeForCompare(candidate))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel)
+}
+
+async function resolveWithRealAncestor(target: string): Promise<string> {
+  const abs = resolve(target)
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    try {
+      const real = await realpath(cur)
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = dirname(cur)
+      if (parent === cur) return abs
+      tail.push(basename(cur))
+      cur = parent
+    }
+  }
+}
+
+export async function assertSafeFixtureOutDir(
+  outDir: string,
+  options?: { allowFixturesRoot?: boolean }
+): Promise<string> {
+  const trimmed = outDir.trim()
+  if (!trimmed) {
+    throw new Error('Refusing empty fixture output path.')
+  }
+
+  const thisDir = dirname(fileURLToPath(import.meta.url))
+  const repoRoot = resolve(thisDir, '../..')
+  const fixturesRoot = join(repoRoot, 'test', 'fixtures')
+  const home = resolve(homedir())
+  const tmp = resolve(tmpdir())
+
+  const [absTarget, realTarget, realRepoRoot, realFixturesRoot, realHome, realTmp] = await Promise.all([
+    Promise.resolve(resolve(trimmed)),
+    resolveWithRealAncestor(trimmed),
+    resolveWithRealAncestor(repoRoot),
+    resolveWithRealAncestor(fixturesRoot),
+    resolveWithRealAncestor(home),
+    resolveWithRealAncestor(tmp)
+  ])
+
+  const allowFixturesRoot = options?.allowFixturesRoot === true
+  const checkOne = (p: string): void => {
+    if (dirname(p) === p) {
+      throw new Error(`Refusing dangerous fixture output path (filesystem root): ${outDir}`)
+    }
+    if (isSamePath(p, tmp) || isSamePath(p, realTmp)) {
+      throw new Error(`Refusing dangerous fixture output path (temp root): ${outDir}`)
+    }
+    if (
+      isSamePath(p, home) ||
+      isSamePath(p, realHome) ||
+      isStrictlyInside(home, p) ||
+      isStrictlyInside(realHome, p)
+    ) {
+      throw new Error(`Refusing dangerous fixture output path (home directory): ${outDir}`)
+    }
+    if (
+      isSamePath(p, repoRoot) ||
+      isSamePath(p, realRepoRoot) ||
+      isStrictlyInside(repoRoot, p) ||
+      isStrictlyInside(realRepoRoot, p)
+    ) {
+      throw new Error(`Refusing dangerous fixture output path (repository root): ${outDir}`)
+    }
+
+    const isFixturesExact = isSamePath(p, fixturesRoot) || isSamePath(p, realFixturesRoot)
+    if (isFixturesExact && !allowFixturesRoot) {
+      throw new Error(`Refusing dangerous fixture output path (test/fixtures root): ${outDir}`)
+    }
+
+    const inFixtures = isStrictlyInside(p, fixturesRoot) || isStrictlyInside(p, realFixturesRoot)
+    const inRepo = isStrictlyInside(p, repoRoot) || isStrictlyInside(p, realRepoRoot)
+    if (inRepo && !inFixtures && !(allowFixturesRoot && isFixturesExact)) {
+      throw new Error(`Refusing dangerous fixture output path inside repository outside test/fixtures/: ${outDir}`)
+    }
+
+    const inTmp = isStrictlyInside(p, tmp) || isStrictlyInside(p, realTmp)
+    const inAllowedRoot = inFixtures || inTmp || (allowFixturesRoot && isFixturesExact)
+    if (!inAllowedRoot) {
+      const segments = p
+        .split(/[\\/]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+      for (const seg of segments) {
+        if (FORBIDDEN_OUT_SEGMENTS.has(seg)) {
+          throw new Error(
+            `Refusing dangerous fixture output path containing protected folder "${seg}" outside test/fixtures/ or temp dir: ${outDir}`
+          )
+        }
+      }
+    }
+  }
+
+  checkOne(absTarget)
+  checkOne(realTarget)
+  return absTarget
+}
+
+function assertInsideOutDir(outDir: string, relPath: string): string {
+  const resolvedOut = resolve(outDir)
+  const full = resolve(resolvedOut, relPath)
+  if (!isStrictlyInside(full, resolvedOut)) {
+    throw new Error(`Refusing planned fixture path that escapes output directory: ${relPath}`)
+  }
+  return full
+}
+
 export async function generateFixture(spec: FixtureSpec, outDir: string): Promise<GenerateResult> {
   const start = performance.now()
-  const resolvedOut = resolve(outDir)
+  const resolvedOut = await assertSafeFixtureOutDir(outDir)
   const baseDate = parseUtcDate(spec.baseTime)
-
-  await rm(resolvedOut, { recursive: true, force: true })
 
   const files: PlannedFile[] = []
   const emptyDirs = new Set<string>()
@@ -720,6 +851,18 @@ export async function generateFixture(spec: FixtureSpec, outDir: string): Promis
     relPath: folder.relPath,
     date: folder.folderMtime ? parseUtcDate(folder.folderMtime) : baseDate
   }))
+
+  for (const item of files) {
+    assertInsideOutDir(resolvedOut, item.relPath)
+  }
+  for (const dir of emptyDirs) {
+    assertInsideOutDir(resolvedOut, dir)
+  }
+  for (const dir of dirDates) {
+    assertInsideOutDir(resolvedOut, dir.relPath)
+  }
+
+  await rm(resolvedOut, { recursive: true, force: true })
   await writePlannedFiles(resolvedOut, files, emptyDirs, baseDate, dirDates)
 
   const elapsedMs = Math.round(performance.now() - start)
@@ -739,7 +882,9 @@ export async function generateAllFixtures(options?: {
   const thisDir = dirname(fileURLToPath(import.meta.url))
   const repoRoot = resolve(thisDir, '../..')
   const specsDir = options?.specsDir ?? join(thisDir, 'specs')
-  const outRoot = options?.outRoot ?? join(repoRoot, 'test/fixtures')
+  const outRoot = await assertSafeFixtureOutDir(options?.outRoot ?? join(repoRoot, 'test/fixtures'), {
+    allowFixturesRoot: true
+  })
 
   const entries = (await readdir(specsDir))
     .filter((name) => name.endsWith('.json'))

@@ -1,5 +1,5 @@
 import { ArrowRight, Heart, Search, ShieldCheck, Sparkles } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DEDICATION } from '../../shared/app.ts'
 import { useApi } from '../api.tsx'
 import { Emblem } from '../components/Emblem.tsx'
@@ -12,19 +12,32 @@ export function Welcome() {
   const api = useApi()
   const { go } = useNav()
   const [starting, setStarting] = useState(false)
+  const mountedRef = useRef(true)
+  const startingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   async function handleStart() {
+    if (startingRef.current) return
+    startingRef.current = true
     setStarting(true)
     try {
       await api.invoke('settings:update', { welcome: 'seen' }).catch(() => null)
       const located = await api.invoke('locate:run').catch(() => null)
+      if (!mountedRef.current) return
       if (located && located.folders.length > 1) {
         go({ screen: 'pick-folder' })
       } else {
         go({ screen: 'what-happened' })
       }
     } finally {
-      setStarting(false)
+      startingRef.current = false
+      if (mountedRef.current) setStarting(false)
     }
   }
 

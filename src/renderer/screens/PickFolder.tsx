@@ -1,5 +1,5 @@
 import { Clock, Cloud, FolderOpen, FolderSearch, RefreshCw, Sparkles } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SimsFolder } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
@@ -33,17 +33,30 @@ export function PickFolder() {
   const [folders, setFolders] = useState<SimsFolder[] | null>(null)
   const [busyPath, setBusyPath] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const selectBusyRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadFolders = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setFolders(null)
     setError(null)
     try {
       const located = await api.invoke('locate:run')
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
       const sorted = [...located.folders].sort(
         (a, b) => parseFolderTime(b.newestFileAt) - parseFolderTime(a.newestFileAt)
       )
       setFolders(sorted)
     } catch {
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
       setError("We couldn't check for Sims 4 folders right now. Please try again.")
       setFolders([])
     }
@@ -54,16 +67,22 @@ export function PickFolder() {
   }, [loadFolders])
 
   async function handleSelect(folder: SimsFolder) {
+    if (selectBusyRef.current) return
+    selectBusyRef.current = true
     setBusyPath(folder.path)
     setError(null)
     try {
       await api.invoke('settings:update', { folderPath: folder.path })
+      if (!mountedRef.current) return
       setScan(null)
       go({ screen: 'what-happened' })
     } catch {
-      setError('That folder could not be saved right now. Please try again.')
+      if (mountedRef.current) {
+        setError('That folder could not be saved right now. Please try again.')
+      }
     } finally {
-      setBusyPath(null)
+      selectBusyRef.current = false
+      if (mountedRef.current) setBusyPath(null)
     }
   }
 

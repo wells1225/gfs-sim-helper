@@ -114,7 +114,7 @@ async function processRequests(config, remote, seenFile, state) {
     }
     const id = name.slice(0, -'.json'.length)
     if (state.seen.has(id) || state.skipped.has(id)) continue
-    fresh.push({ id, name, size: typeof e.Size === 'number' ? e.Size : -1 })
+    fresh.push({ id, name, size: typeof e.Size === 'number' && Number.isFinite(e.Size) ? e.Size : -1 })
   }
   if (unnamed > 0) say(`Ignored ${unnamed} file(s) in requests/ whose names are not request names.`)
   fresh.sort((a, b) => a.id.localeCompare(b.id))
@@ -126,7 +126,12 @@ async function processRequests(config, remote, seenFile, state) {
       state.skipped.add(item.id)
       saveSeen(seenFile, state)
     }
-    if (item.size < 0 || item.size > MAX_REQUEST_BYTES) {
+    if (item.size < 0) {
+      warn(`Request ${item.id} has no reported size in rclone lsjson; it stays unseen and is tried again next run.`)
+      failures++
+      continue
+    }
+    if (item.size > MAX_REQUEST_BYTES) {
       skip(`its size is not between 0 and ${MAX_REQUEST_BYTES} bytes`)
       continue
     }
@@ -200,7 +205,7 @@ async function processPcReports(config, remote, seenFile, state) {
     }
     const id = name.slice(0, -'.json'.length)
     if (state.seen.has(id) || state.skipped.has(id)) continue
-    fresh.push({ id, name, size: typeof e.Size === 'number' ? e.Size : -1 })
+    fresh.push({ id, name, size: typeof e.Size === 'number' && Number.isFinite(e.Size) ? e.Size : -1 })
   }
   if (unnamed > 0) say(`Ignored ${unnamed} file(s) in pc-reports/ whose names are not PC report names.`)
   fresh.sort((a, b) => a.id.localeCompare(b.id))
@@ -212,7 +217,12 @@ async function processPcReports(config, remote, seenFile, state) {
       state.skipped.add(item.id)
       saveSeen(seenFile, state)
     }
-    if (item.size < 0 || item.size > MAX_PC_REPORT_BYTES) {
+    if (item.size < 0) {
+      warn(`PC report ${item.id} has no reported size in rclone lsjson; it stays unseen and is tried again next run.`)
+      failures++
+      continue
+    }
+    if (item.size > MAX_PC_REPORT_BYTES) {
       skip(`its size is not between 0 and ${MAX_PC_REPORT_BYTES} bytes`)
       continue
     }

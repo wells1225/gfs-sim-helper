@@ -759,4 +759,46 @@ describe('fixture generator', () => {
     )
     expect((await stat(join(userDir, 'lastException_raw.txt'))).mtime.toISOString()).toBe('2026-11-24T11:30:00.000Z')
   })
+
+  it('refuses dangerous --out paths before deleting anything', async () => {
+    const { homedir, tmpdir: osTmpdir } = await import('node:os')
+    const { resolve: resolvePath } = await import('node:path')
+    const cleanSpec = await loadSpec(join(SPECS_DIR, 'clean.json'))
+    const repoRoot = resolvePath(SPECS_DIR, '../../..')
+    const home = homedir()
+
+    const dangerous = [
+      repoRoot,
+      resolvePath(repoRoot, 'src'),
+      resolvePath(repoRoot, 'test/fixtures'),
+      resolvePath('/'),
+      home,
+      join(home, 'Desktop'),
+      join(home, 'Documents'),
+      join(home, 'Documents', 'Electronic Arts', 'The Sims 4'),
+      join(home, 'Documents', 'Electronic Arts', 'The Sims 4', 'Saves'),
+      join(home, 'custom', 'The Sims 4', 'Tray'),
+      join(home, 'custom', 'Mods'),
+      osTmpdir()
+    ]
+
+    for (const target of dangerous) {
+      await expect(generateFixture(cleanSpec, target)).rejects.toThrow(/refusing/i)
+    }
+  })
+
+  it('refuses planned file paths that traverse outside outDir', async () => {
+    const cleanSpec = await loadSpec(join(SPECS_DIR, 'clean.json'))
+    const badSpec = {
+      ...cleanSpec,
+      userFolders: [
+        {
+          ...cleanSpec.userFolders[0]!,
+          relPath: '../../escaped-user-folder'
+        }
+      ]
+    }
+    const outDir = join(workDir, 'traversal-check')
+    await expect(generateFixture(badSpec, outDir)).rejects.toThrow(/escapes/i)
+  })
 })

@@ -51,8 +51,16 @@ export function ModularBuilder({
   const { triggerShake, shakeClassName } = useErrorShake()
   const busy = useRef(false)
   const lastDraftId = useRef<number | null>(null)
+  const mounted = useRef(true)
   const kind = MODULAR_KINDS[design.archetype]
   const mesh = useMemo(() => (open ? previewOf(design) : null), [design, open])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (draft === null || draft.requestId === lastDraftId.current) return
@@ -83,12 +91,15 @@ export function ModularBuilder({
         title: title.trim() === '' ? kind.name : title,
         modular: { kitId: MODULAR_KIT_ID, parts: partsFromDesign(design) }
       })
+      // Start nothing she can no longer see or cancel if she navigated away during preview.
+      if (!mounted.current) return
       if (preview.eligibility.kind !== 'ok') {
         setProblem(BUILDER_NOT_READY)
         triggerShake()
         return
       }
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
+      if (!mounted.current) return
       if (result.status === 'ready') {
         setTitle('')
         onCreated(result.project)
@@ -100,11 +111,13 @@ export function ModularBuilder({
         triggerShake()
       }
     } catch {
-      setProblem(BUILDER_TRY_AGAIN)
-      triggerShake()
+      if (mounted.current) {
+        setProblem(BUILDER_TRY_AGAIN)
+        triggerShake()
+      }
     } finally {
       busy.current = false
-      setWorking(false)
+      if (mounted.current) setWorking(false)
     }
   }
 

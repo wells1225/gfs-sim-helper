@@ -78,4 +78,43 @@ describe('PatchGuardBanner', () => {
     await user.click(await screen.findByRole('button', { name: 'Get ready' }))
     expect(screen.getByTestId('route')).toHaveTextContent('patch-day')
   })
+
+  it('does not permanently cache a failed first patchguard:watch load and retries on later load', async () => {
+    let calls = 0
+    const api = fakeApi({
+      'patchguard:watch': () => {
+        calls += 1
+        if (calls === 1) return Promise.reject(new Error('transient ipc failure'))
+        return {
+          current: '1.130.12.1020',
+          lastSeen: '1.129.39.1030',
+          changed: true,
+          seenAt: '2026-11-20T10:00:00.000Z'
+        }
+      }
+    })
+
+    const first = render(
+      <ApiProvider value={api}>
+        <NavProvider initial={{ screen: 'what-happened' }}>
+          <PatchGuardBanner />
+        </NavProvider>
+      </ApiProvider>
+    )
+    await new Promise((r) => setTimeout(r, 10))
+    expect(screen.queryByText(/The Sims 4 updated/)).not.toBeInTheDocument()
+    first.unmount()
+
+    render(
+      <ApiProvider value={api}>
+        <NavProvider initial={{ screen: 'what-happened' }}>
+          <PatchGuardBanner />
+        </NavProvider>
+      </ApiProvider>
+    )
+    expect(
+      await screen.findByText(/The Sims 4 updated \(1\.129\.39\.1030 .* 1\.130\.12\.1020\)/)
+    ).toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
 })

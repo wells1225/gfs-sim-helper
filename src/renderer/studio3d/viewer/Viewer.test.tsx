@@ -4,12 +4,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dPreviewMesh } from '../../../shared/model.ts'
 import { Viewer } from './Viewer.tsx'
 
-const made: { canvas: HTMLCanvasElement; disposed: boolean }[] = []
+const made: { canvas: HTMLCanvasElement; disposed: boolean; swapped: Studio3dPreviewMesh[] }[] = []
 vi.mock('./scene.ts', () => ({
   createPreviewScene: (canvas: HTMLCanvasElement) => {
-    const record = { canvas, disposed: false }
+    const record = { canvas, disposed: false, swapped: [] as Studio3dPreviewMesh[] }
     made.push(record)
-    return { resetView: () => {}, resize: () => {}, dispose: () => (record.disposed = true) }
+    return {
+      setMesh: (next: Studio3dPreviewMesh) => record.swapped.push(next),
+      resetView: () => {},
+      resize: () => {},
+      dispose: () => (record.disposed = true)
+    }
   }
 }))
 
@@ -32,16 +37,18 @@ function mesh(projectId: string): Studio3dPreviewMesh {
 }
 
 describe('Viewer', () => {
-  // A scene that is let go loses its drawing context for good, so a new model always gets a fresh canvas.
-  it('draws each new model on a fresh canvas and lets go of the old scene', () => {
-    const { rerender, unmount } = render(<Viewer mesh={mesh('a')} label="Rug" />)
-    rerender(<Viewer mesh={mesh('b')} label="Rug" />)
-    expect(made).toHaveLength(2)
-    expect(made[0]!.disposed).toBe(true)
-    expect(made[1]!.canvas).not.toBe(made[0]!.canvas)
-    expect(screen.getByTestId('studio3d-viewer')).toBe(made[1]!.canvas)
+  // Reuse the WebGL context across mesh updates (swapping geometry/texture in place) and dispose on unmount.
+  it('reuses the WebGL scene and swaps geometry in place when mesh changes, then disposes on unmount', () => {
+    const first = mesh('a')
+    const second = mesh('b')
+    const { rerender, unmount } = render(<Viewer mesh={first} label="Rug" />)
+    rerender(<Viewer mesh={second} label="Rug" />)
+    expect(made).toHaveLength(1)
+    expect(made[0]!.disposed).toBe(false)
+    expect(made[0]!.swapped).toEqual([second])
+    expect(screen.getByTestId('studio3d-viewer')).toBe(made[0]!.canvas)
     unmount()
-    expect(made[1]!.disposed).toBe(true)
+    expect(made[0]!.disposed).toBe(true)
   })
 
   // The app runs in StrictMode, which sets the view up, lets it go and sets it up again in development.

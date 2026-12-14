@@ -26,18 +26,28 @@ function fail(code, message) {
 if (process.env.FAKE_RCLONE_FAIL === cmd) fail(1, `${rest.join(' ')}: failed to talk to drive (token=abc123)`)
 
 if (cmd === 'lsjson') {
+  if (process.env.FAKE_RCLONE_LSJSON_RAW !== undefined) {
+    process.stdout.write(process.env.FAKE_RCLONE_LSJSON_RAW)
+    process.exit(0)
+  }
   const { file } = local(rest[0])
   if (!fs.existsSync(file) || !fs.statSync(file).isDirectory()) fail(3, `${rest[0]}: directory not found`)
   const filesOnly = args.includes('--files-only')
+  const omitSize = process.env.FAKE_RCLONE_OMIT_SIZE === '1'
   const list = fs
     .readdirSync(file, { withFileTypes: true })
     .filter((d) => !filesOnly || d.isFile())
-    .map((d) => ({
-      Path: d.name,
-      Name: d.name,
-      Size: d.isFile() ? fs.statSync(path.join(file, d.name)).size : -1,
-      IsDir: d.isDirectory(),
-    }))
+    .map((d) => {
+      const entry = {
+        Path: d.name,
+        Name: d.name,
+        IsDir: d.isDirectory(),
+      }
+      if (!omitSize) {
+        entry.Size = d.isFile() ? fs.statSync(path.join(file, d.name)).size : -1
+      }
+      return entry
+    })
   process.stdout.write(JSON.stringify(list))
 } else if (cmd === 'cat') {
   const { file } = local(rest[0])

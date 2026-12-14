@@ -66,6 +66,7 @@ export function HistoryScreen() {
   const [focusEntryId, setFocusEntryId] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
+  const undoBusyRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -139,7 +140,8 @@ export function HistoryScreen() {
 
   const handleUndo = useCallback(
     async (entry: JournalEntry) => {
-      if (!api || undoingId !== null || pruningBackups) return
+      if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
+      undoBusyRef.current = true
       setErrorState(null)
       setPartWayMessage(null)
       setProgress(null)
@@ -189,8 +191,9 @@ export function HistoryScreen() {
         setBackupRefreshKey((n) => n + 1)
         setPartWayMessage(outcome.detail || 'Undo stopped partway through.')
       } finally {
+        undoBusyRef.current = false
         if (mountedRef.current) {
-          setUndoingId(null)
+          setUndoingId((current) => (current === entry.id ? null : current))
         }
       }
     },
@@ -199,11 +202,13 @@ export function HistoryScreen() {
 
   const handleUndoAutoFixRun = useCallback(
     async (runId: string) => {
-      if (!api || undoingId !== null || pruningBackups) return
+      if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
+      undoBusyRef.current = true
+      const runKey = `run:${runId}`
       setErrorState(null)
       setPartWayMessage(null)
       setProgress(null)
-      setUndoingId(`run:${runId}`)
+      setUndoingId(runKey)
       try {
         const outcome = await api.invoke('autofix:undo-run', { runId })
         // Anything put back makes a check-up of that folder stale, even if she left History meanwhile.
@@ -233,7 +238,8 @@ export function HistoryScreen() {
           setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: 'unexpected' })
         }
       } finally {
-        if (mountedRef.current) setUndoingId(null)
+        undoBusyRef.current = false
+        if (mountedRef.current) setUndoingId((current) => (current === runKey ? null : current))
       }
     },
     [api, undoingId, pruningBackups, setScan]

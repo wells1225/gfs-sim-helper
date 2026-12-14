@@ -98,6 +98,7 @@ export function ModsScreen() {
   } | null>(null)
 
   const mountedRef = useRef(true)
+  const busyRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const focusAfterRef = useRef<string | null>(null)
 
@@ -273,7 +274,8 @@ export function ModsScreen() {
       targetEnabled: boolean
       entryId?: string
     }) => {
-      if (!api) return
+      if (!api || busyRef.current) return
+      busyRef.current = true
       setRefusalState(null)
       setProgress(null)
       focusAfterRef.current = item.groupId
@@ -375,8 +377,9 @@ export function ModsScreen() {
           })
         }
       } finally {
+        busyRef.current = false
         if (mountedRef.current) {
-          setBusyGroupId(null)
+          setBusyGroupId((current) => (current === item.groupId ? null : current))
         }
       }
     },

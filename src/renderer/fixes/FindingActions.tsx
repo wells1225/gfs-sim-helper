@@ -54,6 +54,7 @@ export function FindingActions({
   const [progress, setProgress] = useState<Progress | null>(null)
   const [undoBusy, setUndoBusy] = useState(false)
   const mountedRef = useRef(true)
+  const busyRef = useRef(false)
   const cardRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -94,6 +95,8 @@ export function FindingActions({
 
   const handleUndo = useCallback(
     async (entryId: string, originalSummary: string, neverRan = false) => {
+      if (busyRef.current) return
+      busyRef.current = true
       setUndoBusy(true)
       const retry: Retry = { kind: 'undo', entryId, summary: originalSummary, neverRan }
       let outcome: FixOutcome
@@ -109,6 +112,7 @@ export function FindingActions({
         }
         return
       } finally {
+        busyRef.current = false
         if (mountedRef.current) {
           setUndoBusy(false)
         }
@@ -154,6 +158,8 @@ export function FindingActions({
 
   const runFix = useCallback(
     async (fix: FixId) => {
+      if (busyRef.current) return
+      busyRef.current = true
       setProgress(null)
       setState({ phase: 'running', fix })
       let outcome: FixOutcome
@@ -166,6 +172,8 @@ export function FindingActions({
       } catch {
         if (mountedRef.current) setState({ phase: 'error', retry: { kind: 'fix', fix } })
         return
+      } finally {
+        busyRef.current = false
       }
       if (!mountedRef.current) return
 

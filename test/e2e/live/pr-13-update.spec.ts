@@ -14,7 +14,12 @@ const run = promisify(execFile)
 
 const FEED_DIR = process.env['SIMS_HELPER_UPDATE_FEED_DIR']
 const FEED_PORT = Number(process.env['SIMS_HELPER_UPDATE_FEED_PORT'] ?? '47613')
+const REQUIRE_UPDATE_PROOF = process.env['SIMS_HELPER_REQUIRE_UPDATE_PROOF'] === '1'
 const UPDATES_ON = { SIMS_HELPER_UPDATES: undefined } // launchApp switches updates off unless told otherwise
+
+if (REQUIRE_UPDATE_PROOF && !FEED_DIR) {
+  throw new Error('SIMS_HELPER_REQUIRE_UPDATE_PROOF=1 requires SIMS_HELPER_UPDATE_FEED_DIR to be set')
+}
 
 test.describe.configure({ mode: 'serial' })
 test.skip(!FEED_DIR, 'needs SIMS_HELPER_UPDATE_FEED_DIR: the pr-13-update workflow sets it')

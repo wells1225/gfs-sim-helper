@@ -1,5 +1,5 @@
 import { ImagePlus, LoaderCircle, Sparkles } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { TiltPreview, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
@@ -26,6 +26,14 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
   const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   function showProblem(text: string) {
     setProblem(text)
@@ -39,6 +47,7 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
     setProblem(null)
     try {
       const answer = await api.invoke('studio3d:pick-image')
+      if (!mounted.current) return
       if (answer.status === 'cancelled') return
       if (answer.status === 'refused') {
         showProblem(pickedProblem(answer))
@@ -48,16 +57,17 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
       try {
         picture = await reencodeToPng(answer.bytes)
       } catch {
-        showProblem(UNREADABLE_PICTURE)
+        if (mounted.current) showProblem(UNREADABLE_PICTURE)
         return
       }
+      if (!mounted.current) return
       setPicked({ ...picture, name: answer.name })
       setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
     } catch {
-      showProblem('Sims Helper couldn’t open the picture chooser. Try again.')
+      if (mounted.current) showProblem('Sims Helper couldn’t open the picture chooser. Try again.')
     } finally {
       busy.current = false
-      setWorking(null)
+      if (mounted.current) setWorking(null)
     }
   }
 
@@ -69,11 +79,14 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
     setProblem(null)
     try {
       const preview = await api.invoke('studio3d:create-preview', { mode: 'picture', archetype: kind, title, imagePng: picked.png })
+      // Start nothing she can no longer see or cancel if she navigated away during preview.
+      if (!mounted.current) return
       if (preview.eligibility.kind !== 'ok') {
         showProblem('This part of Sims Helper is not ready yet.')
         return
       }
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
+      if (!mounted.current) return
       if (result.status === 'ready') {
         setSessionSourcePreview(result.project.id, { thumbnail: sourceThumbnail, kind: 'picture' })
         setPicked(null)
@@ -85,10 +98,10 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
         showProblem('That didn’t go through. Try again in a moment.')
       }
     } catch {
-      showProblem('That didn’t go through. Try again in a moment.')
+      if (mounted.current) showProblem('That didn’t go through. Try again in a moment.')
     } finally {
       busy.current = false
-      setWorking(null)
+      if (mounted.current) setWorking(null)
     }
   }
 

@@ -87,6 +87,8 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
   const { triggerShake, shakeClassName } = useErrorShake()
 
   const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const sendBusyRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -100,18 +102,19 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       setLoading(false)
       return
     }
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setLoadFailed(false)
     try {
       const folderState = await api.invoke('requests:folder')
-      if (!mountedRef.current) return
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
       setFolder(folderState)
       if (folderState.kind === 'set') {
         const [list, journal] = await Promise.all([
           api.invoke('requests:list'),
           api.invoke('journal:list').catch((): JournalEntry[] => [])
         ])
-        if (!mountedRef.current) return
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
         setRequests(list)
         setNeedsAttentionIds(unsettledRequestIds(journal))
       } else {
@@ -119,11 +122,11 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
         setNeedsAttentionIds(new Set())
       }
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && loadSeqRef.current === seq) {
         setLoadFailed(true)
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && loadSeqRef.current === seq) {
         setLoading(false)
       }
     }
@@ -160,11 +163,12 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
   const handleSend = useCallback(
     async (event: FormEvent) => {
       event.preventDefault()
-      if (!api) return
+      if (!api || sendBusyRef.current) return
       if (!canSend) {
         triggerShake()
         return
       }
+      sendBusyRef.current = true
       setSending(true)
       setSendError(null)
       setSentNotice(false)
@@ -188,6 +192,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
           triggerShake()
         }
       } finally {
+        sendBusyRef.current = false
         if (mountedRef.current) {
           setSending(false)
         }

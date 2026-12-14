@@ -705,4 +705,74 @@ describe('AutoFixPanel: re-check 22, the plan is asked for the check-up on scree
     expect(call?.req).toMatchObject({ issue: 'broken-ui', scanId: 'scan-A' })
     expect(screen.queryByRole('button', { name: /Fix this for me/i })).toBeNull()
   })
+
+  it('prevents same-tick double clicks from firing duplicate paid AI previews or autofix runs', async () => {
+    const scan = { ...sampleScan({ symptom: 'broken-ui' }), id: 'scan-B' }
+    let resolveAi!: (v: AutoFixPlanPreview) => void
+    let resolveRun!: (v: AutoFixRunOutcome) => void
+    const aiOffer: AutoFixPlanPreview = {
+      ...planFor('broken-ui'),
+      canOfferAi: true,
+      aiPreviewText: 'Redacted diagnosis summary'
+    }
+    const api = fakeApi({
+      'autofix:preview': (req) => {
+        if (req.useAi) {
+          return new Promise((resolve) => {
+            resolveAi = resolve
+          })
+        }
+        return aiOffer
+      },
+      'autofix:run': () =>
+        new Promise((resolve) => {
+          resolveRun = resolve
+        })
+    })
+    render(
+      <ApiProvider value={api}>
+        <SessionProvider initialScan={scan} initialSymptom="broken-ui">
+          <NavProvider initial={{ screen: 'check-up' }}>
+            <AutoFixPanel scan={scan} />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Fix why my menus look broken/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Fix this for me/i })).toBeTruthy())
+
+    // Open AI consent and double-click Send to AI diagnosis in the same tick.
+    const askAiBtn = screen.getByRole('button', { name: /Review AI diagnosis/i })
+    fireEvent.click(askAiBtn)
+    const sendAiBtn = await screen.findByRole('button', { name: /Send to AI diagnosis/i })
+    await act(async () => {
+      sendAiBtn.click()
+      sendAiBtn.click()
+    })
+    expect(
+      api.calls.filter((c) => c.channel === 'autofix:preview' && (c.req as { useAi?: boolean }).useAi)
+    ).toHaveLength(1)
+
+    await act(async () => {
+      resolveAi({ ...aiOffer, aiUsed: true })
+    })
+    const runBtn = await screen.findByRole('button', { name: /Fix this for me/i })
+    await act(async () => {
+      runBtn.click()
+      runBtn.click()
+    })
+    expect(api.calls.filter((c) => c.channel === 'autofix:run')).toHaveLength(1)
+
+    await act(async () => {
+      resolveRun({
+        status: 'done',
+        runId: 'r-1',
+        issue: 'broken-ui',
+        entries: [],
+        skippedNotes: [],
+        scan
+      })
+    })
+  })
 })

@@ -96,8 +96,19 @@ function createUpdateStore(api: SimsHelperApi): UpdateStore {
     const before = view.state
     if (before?.state !== 'available') return
     actionSeq += 1
+    const seq = actionSeq
     set({ state: { state: 'downloading', current: before.current, next: before.next, percent: 0 }, busy: false })
-    set({ state: await answer(() => api.invoke('update:download')) })
+    const next = await answer(() => api.invoke('update:download'))
+    if (seq !== actionSeq) return
+    set({
+      state:
+        next ?? {
+          state: 'failed',
+          current: before.current,
+          step: 'download',
+          why: 'error'
+        }
+    })
   }
 
   return {
@@ -129,7 +140,10 @@ function createUpdateStore(api: SimsHelperApi): UpdateStore {
     checkByClick,
 
     async refresh() {
-      set({ state: await answer(() => api.invoke('update:get')) })
+      const seq = actionSeq
+      const next = await answer(() => api.invoke('update:get'))
+      if (seq !== actionSeq) return
+      set({ state: next })
     },
 
     download,

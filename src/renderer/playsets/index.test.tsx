@@ -300,4 +300,33 @@ describe('PlaySets renderer components', () => {
     await user.click(await screen.findByRole('button', { name: PLAY_SETS_COPY.playWithoutModsConfirmAction }))
     expect(await screen.findByText(PLAY_SETS_COPY.modsOffFailed)).toBeInTheDocument()
   })
+
+  it('shares a synchronous busy guard between PlaySetsBanner and PlaySetsScreen so Turn mods back on cannot double-fire', async () => {
+    let resolveModsOn!: (value: { ok: false; refusal: { why: 'stale' } }) => void
+    const offState = makeState({ modsOff: { at: new Date('2026-12-05T00:00:00.000Z'), entryId: 'e-off' } })
+    const api = fakeApi({
+      'playsets:state': offState,
+      'playsets:mods-on': () =>
+        new Promise((resolve) => {
+          resolveModsOn = resolve
+        })
+    })
+
+    renderWithProviders(
+      <>
+        <PlaySetsBanner enabled />
+        <PlaySetsScreen enabled />
+      </>,
+      api
+    )
+
+    const buttons = await screen.findAllByRole('button', { name: PLAY_SETS_COPY.turnModsBackOnButton })
+    expect(buttons).toHaveLength(2)
+
+    buttons[0]!.click()
+    buttons[1]!.click()
+    expect(api.calls.filter((c) => c.channel === 'playsets:mods-on')).toHaveLength(1)
+
+    resolveModsOn({ ok: false, refusal: { why: 'stale' } })
+  })
 })
