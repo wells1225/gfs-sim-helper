@@ -1,5 +1,6 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts'
+import type { PlanSource } from './assist/plan.ts'
 import { assistHandlers } from './assist/handlers.ts'
 import { autoFixHandlers } from './autofix/handlers.ts'
 import { ccInspectorHandlers } from './ccinspector/handlers.ts'
@@ -25,12 +26,12 @@ import { updateHandlers } from './update/handlers.ts'
 export type IpcMainLike = Pick<IpcMain, 'handle'>
 export type IsAppWindow = (event: IpcMainInvokeEvent) => boolean
 
-export function collectHandlers(ctx: AppContext): Handlers<keyof IpcInvoke> {
+export function collectHandlers(ctx: AppContext, plan?: PlanSource): Handlers<keyof IpcInvoke> {
   const groups = [
     scanHandlers(ctx),
     fixHandlers(ctx),
     fiftyHandlers(ctx),
-    assistHandlers(ctx),
+    assistHandlers(ctx, plan),
     updateHandlers(ctx),
     shareHandlers(ctx),
     saveCopiesHandlers(ctx),
@@ -106,9 +107,10 @@ export const CHANGING_CHANNELS = {
   'fifty:answer': true,
   'fifty:stop': true,
   'fifty:finish': true,
+  'assist:plan': true,
   'assist:status': false,
-  'assist:preview': false,
-  'assist:send': false,
+  'assist:preview': true,
+  'assist:send': true,
   'assist:set-key': true,
   'assist:clear-key': true,
   'update:get': false,

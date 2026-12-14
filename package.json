@@ -61,6 +61,9 @@
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
   },
+  "dependencies": {
+    "@siwc/local": "file:vendor/siwc/siwc-local-0.1.0.tgz"
+  },
   "overrides": {
     "cross-spawn": "^7.1.2",
     "tar": "^8.1.8"

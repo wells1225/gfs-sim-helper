@@ -10,6 +10,11 @@ export interface NoAnswerCopy {
 
 // A Record over the whole union, so a new reason fails typecheck until it has words.
 export const NO_ANSWER_WORDS: Record<NoAnswerWhy, NoAnswerCopy> = {
+  'plan-access': {
+    title: 'Check your ChatGPT connection',
+    detail: 'Open AI helpers to reconnect or allow plan usage. You need an eligible plan and an available model.',
+    canRetry: true
+  },
   'no-key': {
     title: "Ask for help isn't set up on this PC",
     detail: 'Nothing was sent and nothing on your PC was changed. Let Tyler know, and he can set it up.',

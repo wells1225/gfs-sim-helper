@@ -1,23 +1,33 @@
-import { LifeBuoy } from 'lucide-react'
+import { ArrowRight, LifeBuoy } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Scan } from '../../shared/model.ts'
+import type { AssistProvider, Scan } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
+import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { useNav } from '../nav.tsx'
+import './assist.css'
 
-/** Shown under the check-up cards only when main says `offer`: a key is stored and nothing clear was found. */
+const providerLabels: Record<AssistProvider, string> = {
+  chatgpt: 'ChatGPT ready',
+  claude: 'Claude ready'
+}
+
+/** Shown under the check-up cards only when main says `offer`: a helper is available and nothing clear was found. */
 export function AskEntry({ scan }: { scan: Scan }) {
   const api = useApi()
   const { go } = useNav()
-  const [offer, setOffer] = useState(false)
+  const [provider, setProvider] = useState<AssistProvider>()
 
   useEffect(() => {
     let live = true
-    setOffer(false)
+    setProvider(undefined)
     api.invoke('assist:status').then(
       (status) => {
-        if (live) setOffer(status.offer === 'offer')
+        if (live && status.offer === 'offer') {
+          if (status.key === 'set') setProvider('claude')
+          else if (status.plan === 'ready') setProvider('chatgpt')
+        }
       },
       () => {
         // No answer means no button.
@@ -28,27 +38,32 @@ export function AskEntry({ scan }: { scan: Scan }) {
     }
   }, [api, scan.id])
 
-  if (!offer) return null
+  if (!provider) return null
 
   return (
-    <Card className="gap-4 p-6">
-      <CardHeader className="flex-row items-start gap-3">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
-          <LifeBuoy className="size-5" strokeWidth={1.75} aria-hidden="true" />
-        </div>
-        <div className="flex flex-col gap-1">
-          <CardTitle>Still stuck? Ask for help</CardTitle>
-          <CardDescription>
-            Send a short summary of your error logs and mod names to an AI helper and read its best guess. You see
-            exactly what is sent before anything goes.
-          </CardDescription>
-        </div>
-      </CardHeader>
-      <CardFooter>
-        <Button variant="outline" onClick={() => go({ screen: 'ask-for-help' })}>
-          Ask for help
-        </Button>
-      </CardFooter>
-    </Card>
+    <div className="assist-scope">
+      <Card className="assist-card assist-reveal gap-4 p-6">
+        <CardHeader className="flex-row flex-wrap items-start gap-3">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+            <LifeBuoy className="size-5" strokeWidth={1.75} aria-hidden="true" />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>Still stuck? Ask for help</CardTitle>
+              <Badge variant="ok">{providerLabels[provider]}</Badge>
+            </div>
+            <CardDescription>
+              Send a short summary of your error logs and mod names to an AI helper and read its best guess. You see
+              exactly what is sent before anything goes.
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardFooter>
+          <Button variant="outline" onClick={() => go({ screen: 'ask-for-help', provider })}>
+            Ask for help <ArrowRight aria-hidden="true" />
+          </Button>
+        </CardFooter>
+      </Card>
+    </div>
   )
 }

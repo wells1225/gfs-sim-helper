@@ -18,7 +18,10 @@ import type { CcItemSort, TownieAnswer, TownieOutcome, TowniePreview, TownieStat
 import type {
   AssistAnswer,
   AssistPreview,
+  AssistProvider,
   AssistStatus,
+  PlanAction,
+  PlanState,
   AutoFixIssue,
   AutoFixPlanPreview,
   AutoFixRunOutcome,
@@ -117,8 +120,9 @@ export interface IpcInvoke {
   'fifty:stop': { req: void; res: FiftyStopResult } // FiftyStopPartWay: a damaged-file stop that ended part way
   'fifty:finish': { req: { keep: 'keep-set-aside' | 'put-back' }; res: FiftyResult }
   // PR 12 owns this block
+  'assist:plan': { req: PlanAction; res: PlanState }
   'assist:status': { req: void; res: AssistStatus }
-  'assist:preview': { req: void; res: AssistPreview | null }
+  'assist:preview': { req: void | { provider: AssistProvider; question: string }; res: AssistPreview | null }
   'assist:send': { req: { previewId: string }; res: AssistAnswer }
   'assist:set-key': { req: { key: string }; res: KeySetResult } // the only message that carries the key
   'assist:clear-key': { req: void; res: KeyStatus }
@@ -255,6 +259,7 @@ export const INVOKE_CHANNELS = [
   'fifty:answer',
   'fifty:stop',
   'fifty:finish',
+  'assist:plan',
   'assist:status',
   'assist:preview',
   'assist:send',

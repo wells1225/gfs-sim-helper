@@ -1,3 +1,4 @@
+import type { AssistProvider } from '../shared/model.ts'
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 
 export type Route =
@@ -8,10 +9,11 @@ export type Route =
   | { screen: 'check-up' }
   | { screen: 'send-to-tyler'; folderPath?: string } // the folder to check again when the check-up was cleared
   | { screen: 'about' }
-  | { screen: 'mods' }
+  | { screen: 'mods'; query?: string; review?: { scanId: string; groupIds: string[] } }
   | { screen: 'history' }
   | { screen: 'fifty-fifty' }
-  | { screen: 'ask-for-help' }
+  | { screen: 'ai-helpers' }
+  | { screen: 'ask-for-help'; provider?: AssistProvider }
   | { screen: 'key-setup' }
   | { screen: 'share' }
   | { screen: 'share-setup' }

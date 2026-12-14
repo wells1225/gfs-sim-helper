@@ -3,6 +3,7 @@ import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
 import { CC_INSPECTOR_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
+import { ProvidersScreen } from './assist/ProvidersScreen.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
 import { CcInspectorScreen } from './ccinspector/CcInspectorScreen.tsx'
@@ -76,8 +77,10 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <HistoryScreen />
     case 'fifty-fifty':
       return <FiftyFiftyScreen />
+    case 'ai-helpers':
+      return <ProvidersScreen />
     case 'ask-for-help':
-      return <AskScreen />
+      return <AskScreen initialProvider={route.provider} />
     case 'key-setup':
       return <KeySetupScreen />
     case 'share':
@@ -195,7 +198,7 @@ function Shell() {
     }
   }, [go])
 
-  const navItems: { label: string; screen: Route['screen'] }[] = [
+  const navItems = [
     { label: 'Check-up', screen: 'check-up' },
     ...(FIXES_READY
       ? [
@@ -211,8 +214,9 @@ function Shell() {
     ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : []),
     ...(PLAY_SETS_READY ? [{ label: 'Play sets', screen: 'play-sets' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
+    ...(api ? [{ label: 'AI helpers', screen: 'ai-helpers' as const }] : []),
     { label: 'About', screen: 'about' }
-  ]
+  ] satisfies { label: string; screen: Route['screen'] }[]
 
   const progressCopy = recoveryProgressCopy(recoveryProgress)
 

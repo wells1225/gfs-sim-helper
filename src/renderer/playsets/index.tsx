@@ -1,3 +1,4 @@
+import { SlotProfiles } from '../recovery/Slots.tsx'
 import { AlertTriangle, Layers, Power, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -534,6 +535,9 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           )}
         </div>
 
+        {scan && state && state.sets.length > 0 && (
+          <SlotProfiles key={scan.id} folder={scan.folder.path} sets={state.sets} busy={busy} preview={set => void handlePreview(set)} />
+        )}
         {!state || state.sets.length === 0 ? (
           <p className="text-sm text-muted-foreground">{PLAY_SETS_COPY.noSetsYet}</p>
         ) : (

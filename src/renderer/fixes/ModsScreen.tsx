@@ -12,6 +12,7 @@ import { Switch } from '../components/ui/switch.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { FILE_LIST_CAP, applyModsView, summarizeMods, type ModsFilter, type ModsSort } from './mods-filter.ts'
+import { DownloadsInbox } from './DownloadsInbox.tsx'
 import { useOptionalApi } from './optional-api.ts'
 import {
   LOAD_FAILED_COPY,
@@ -74,14 +75,14 @@ function fileListId(index: number): string {
 export function ModsScreen() {
   const api = useOptionalApi()
   const { scan } = useSession()
-  const { go } = useNav()
+  const { go, route } = useNav()
 
   const [disabled, setDisabled] = useState<DisabledGroup[]>([])
   /** Every set-aside entry for one group: the stuck ones get a row, and the done ones give a script mark. */
   const [groupEntries, setGroupEntries] = useState<JournalEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(route.screen === 'mods' ? route.query ?? '' : '')
   const [filter, setFilter] = useState<ModsFilter>('all')
   const [sort, setSort] = useState<ModsSort>('name')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -242,9 +243,13 @@ export function ModsScreen() {
   const filterChoices: ModsFilter[] =
     gameUpdatedAt === null ? ['all', 'scripts', 'set-aside'] : ['all', 'scripts', 'older-than-update', 'set-aside']
 
+  const [reviewing, setReviewing] = useState(true)
+  const review = route.screen === 'mods' ? route.review : undefined
+  const reviewIds = useMemo(() => reviewing && review && review.scanId === scan?.id
+    ? new Set(review.groupIds) : null, [reviewing, review, scan?.id])
   const rows = useMemo(
-    () => applyModsView(items, { query, filter: activeFilter, sort, gameUpdatedAt }),
-    [items, query, activeFilter, sort, gameUpdatedAt]
+    () => applyModsView(reviewIds ? items.filter(item => reviewIds.has(item.groupId)) : items, { query, filter: activeFilter, sort, gameUpdatedAt }),
+    [items, query, activeFilter, sort, gameUpdatedAt, reviewIds]
   )
   const summary = useMemo(() => summarizeMods(items), [items])
 
@@ -408,6 +413,8 @@ export function ModsScreen() {
         )}
       </div>
 
+      <DownloadsInbox key={scan?.id} files={scan?.inventory.files ?? null} />
+
       {!scan && (
         <Card>
           <CardHeader>
@@ -523,6 +530,11 @@ export function ModsScreen() {
             ].join(' · ')}
           </p>
 
+          {reviewIds && <div className="grid gap-2 rounded border p-3 text-sm">
+            <p>Only new groups from your working setup comparison are shown. Review each before switching it off.
+              Other mods may depend on it. Use a test save and put groups back through History.</p>
+            <Button variant="outline" onClick={() => setReviewing(false)}>Show all groups</Button>
+          </div>}
           <div className="relative">
             <Search
               className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
