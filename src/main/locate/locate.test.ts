@@ -398,4 +398,35 @@ describe('locate', () => {
 
     expect(parsePeFileVersion(Buffer.from('not a PE file'))).toBeUndefined()
   })
+
+  it('caps GameVersion.txt read size (Ember #2 M2), checks DX9/fpb exe for version (L3), and detects OneDrivePersonal (L8)', async () => {
+    const oversizedDir = join(workDir, 'oversized-gameversion')
+    await mkdir(oversizedDir, { recursive: true })
+    await writeFile(join(oversizedDir, 'GameVersion.txt'), '1.129.39.1030' + 'x'.repeat(70 * 1024))
+    expect(await readGameVersionFromTxt(oversizedDir)).toBeUndefined()
+
+    // DX9-only install (no TS4_x64.exe) reads version from TS4_DX9_x64.exe
+    const dx9Install = join(workDir, 'dx9-install')
+    await mkdir(join(dx9Install, 'Game', 'Bin'), { recursive: true })
+    const dx9Exe = join(dx9Install, 'Game', 'Bin', 'TS4_DX9_x64.exe')
+    await writeFile(dx9Exe, 'fake-dx9-exe')
+    const dx9Host: Host = {
+      documentsDir: join(workDir, 'empty-docs'),
+      env: {},
+      readRegistry: async () => dx9Install,
+      listProcesses: async () => [],
+      fileVersion: async (p) => (p === dx9Exe ? '1.131.5.1020' : undefined)
+    }
+    const dx9Result = await findGameInstall(dx9Host)
+    expect(dx9Result?.version).toBe('1.131.5.1020')
+
+    // OneDrivePersonal parent folder is detected even without OneDrive env vars
+    const odPersonalDocs = join(workDir, 'OneDrivePersonal', 'Documents')
+    const odPersonalSims = join(odPersonalDocs, 'Electronic Arts', 'The Sims 4')
+    await mkdir(odPersonalSims, { recursive: true })
+    await writeFile(join(odPersonalSims, 'Options.ini'), '[options]\nmodsdisabled=0\n')
+    const odFolders = await findUserFolders({ documentsDir: odPersonalDocs, env: {} })
+    expect(odFolders).toHaveLength(1)
+    expect(odFolders[0]?.inOneDrive).toBe(true)
+  })
 })

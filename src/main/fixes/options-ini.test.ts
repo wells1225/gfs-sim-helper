@@ -166,5 +166,9 @@ describe('editOptionsIni target "off" and planOptionsEdit', () => {
     // Non-UTF-8 bytes fail round-trip and return null
     await writeFile(join(dir, 'Options.ini'), Buffer.from([0x80, 0x81, 0xff]))
     expect(await readOptionsSnapshot(dir)).toBeNull()
+
+    // Oversized Options.ini (> 1 MB) returns null (Ember #3 M3)
+    await writeFile(join(dir, 'Options.ini'), '[options]\nmodsdisabled=1\n' + 'a'.repeat(1024 * 1024 + 64), 'utf8')
+    expect(await readOptionsSnapshot(dir)).toBeNull()
   })
 })

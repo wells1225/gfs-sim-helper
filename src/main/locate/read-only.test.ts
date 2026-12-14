@@ -22,6 +22,7 @@ const ALLOWED_MODULES: Record<string, 'any' | readonly string[]> = {
   'node:util': 'any',
   'node:child_process': ['host.ts'],
   electron: ['host.ts'],
+  '../fs-read.ts': ['game-install.ts'],
   '../../shared/model.ts': 'any'
 }
 

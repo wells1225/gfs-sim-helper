@@ -77,14 +77,14 @@ async function readAndCheckHeader(fh: ReadOnlyFile): Promise<HeaderCheckResult> 
   }
 
   const entryCount = view.getUint32(36, true)
-  if (entryCount === 0) {
-    return { status: 'empty-ok' }
-  }
-
   const shortOffset = view.getUint32(40, true)
   const indexSize = view.getUint32(44, true)
   const longOffset = view.getBigUint64(64, true)
   const indexOffset = shortOffset !== 0 ? BigInt(shortOffset) : longOffset
+
+  if (entryCount === 0 && indexSize === 0) {
+    return { status: 'empty-ok' }
+  }
 
   if (indexSize > MAX_INDEX_BYTES) {
     return {
@@ -109,6 +109,10 @@ async function readAndCheckHeader(fh: ReadOnlyFile): Promise<HeaderCheckResult> 
       problem: 'bad-index',
       detail: `Index range [${indexOffset}, ${indexOffset + BigInt(indexSize)}) falls outside ${fh.size}-byte file`
     }
+  }
+
+  if (entryCount === 0) {
+    return { status: 'empty-ok' }
   }
 
   return {
