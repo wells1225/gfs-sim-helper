@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PlanState, StartupRecovery, Studio3dAddonStatus } from '../../shared/model.ts'
+import type { LocateView, PlanState, StartupRecovery, Studio3dAddonStatus } from '../../shared/model.ts'
 import { ApiProvider } from '../api.tsx'
 import { App } from '../App.tsx'
 import { NavProvider, useNav, type Route } from '../nav.tsx'
@@ -37,6 +37,7 @@ function WizardHarness({ props }: { props?: SetupWizardProps }) {
 
 function renderWizard(answers: FakeApiAnswers = {}, props?: SetupWizardProps, initialRoute: Route = { screen: 'welcome' }) {
   const api = fakeApi({
+    'settings:get': { welcome: 'not-seen', folderPath: null },
     'settings:update': (req) => ({ welcome: 'seen', folderPath: null, ...req }),
     'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
     ...answers
@@ -355,6 +356,154 @@ describe('First-run setup wizard', () => {
     await act(async () => {
       resolvePending('permission')
     })
+  })
+
+  it('persists confirmed single detected folder via settings:update before leaving Step 2 and survives restart to Make furniture', async () => {
+    const user = userEvent.setup()
+    let storedSettings: { welcome: 'seen' | 'not-seen'; folderPath: string | null } = {
+      welcome: 'not-seen',
+      folderPath: null
+    }
+    const singleLocate: LocateView = {
+      folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
+      game: { path: 'C:\\Program Files\\EA Games\\The Sims 4', version: '1.129.39.1030', packs: ['EP01'] },
+      gameRunning: 'not-running'
+    }
+
+    const makeStatefulAnswers = (): FakeApiAnswers => ({
+      'settings:get': () => ({ ...storedSettings }),
+      'settings:update': (req) => {
+        storedSettings = { ...storedSettings, ...req }
+        return { ...storedSettings }
+      },
+      'locate:run': singleLocate,
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'tight-local', freeDiskGB: 120 }),
+      'studio3d:addon-status': tightLocalAddonStatus(),
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' }
+    })
+
+    const first = renderWizard(makeStatefulAnswers())
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+    await screen.findByTestId('wizard-pc-results')
+
+    // Read-only detection itself must never write settings.json
+    expect(first.api.calls.filter((c) => c.channel === 'settings:update')).toEqual([])
+    expect(storedSettings.folderPath).toBeNull()
+
+    // Explicit user action leaving Step 2 confirms and persists the single detected folder
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(first.api.calls.filter((c) => c.channel === 'settings:update').map((c) => c.req)).toEqual([
+      { folderPath: SIMS_FOLDER }
+    ])
+    expect(storedSettings.folderPath).toBe(SIMS_FOLDER)
+    first.unmount()
+
+    // Simulate app restart after pause: resumes at Step 3, finishes via Open Make furniture with folderPath preserved
+    const restarted = renderWizard(makeStatefulAnswers())
+    expect(screen.getByTestId('wizard-step-ai')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /continue without signing in/i }))
+    await user.click(screen.getByRole('button', { name: /open make furniture/i }))
+    expect(await screen.findByTestId('current-route')).toHaveTextContent('studio3d')
+    expect(storedSettings).toEqual({ welcome: 'seen', folderPath: SIMS_FOLDER })
+    restarted.unmount()
+  })
+
+  it('respects existing saved folder preference, refuses auto-save on ambiguity, and surfaces save errors', async () => {
+    const user = userEvent.setup()
+
+    // 1. Existing preference (ONEDRIVE_FOLDER) is preserved when single different folder is detected unless explicitly switched
+    const existing = renderWizard({
+      'settings:get': { welcome: 'seen', folderPath: ONEDRIVE_FOLDER },
+      'locate:run': {
+        folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
+        game: null,
+        gameRunning: 'not-running'
+      },
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+      'studio3d:addon-status': tightLocalAddonStatus()
+    })
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+    await screen.findByTestId('wizard-pc-results')
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(existing.api.calls.filter((c) => c.channel === 'settings:update')).toEqual([])
+    existing.unmount()
+
+    // 2. Ambiguous multi-folder detection never auto-saves on Next without explicit folder pick
+    window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+    resetWizardStateForTests()
+    const ambiguous = renderWizard({
+      'settings:get': { welcome: 'not-seen', folderPath: null },
+      'locate:run': {
+        folders: [
+          { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
+          { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
+        ],
+        game: null,
+        gameRunning: 'not-running'
+      },
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+      'studio3d:addon-status': tightLocalAddonStatus()
+    })
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+    await screen.findByTestId('wizard-pc-results')
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(ambiguous.api.calls.filter((c) => c.channel === 'settings:update')).toEqual([])
+    ambiguous.unmount()
+
+    // 3. Save failure surfaces alert on Step 2 and lets her continue without saving
+    window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+    resetWizardStateForTests()
+    const failing = renderWizard({
+      'settings:get': { welcome: 'not-seen', folderPath: null },
+      'settings:update': () => Promise.reject(new Error('disk full')),
+      'locate:run': {
+        folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
+        game: null,
+        gameRunning: 'not-running'
+      },
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+      'studio3d:addon-status': tightLocalAddonStatus()
+    })
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+    await screen.findByTestId('wizard-pc-results')
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't save/i)
+    expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /continue without saving/i }))
+    expect(await screen.findByTestId('wizard-step-ai')).toBeInTheDocument()
+    failing.unmount()
+
+    // 4. Explicit 'Use this folder' button saves immediately without duplicating on Next
+    window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+    resetWizardStateForTests()
+    const explicit = renderWizard({
+      'settings:get': { welcome: 'seen', folderPath: ONEDRIVE_FOLDER },
+      'locate:run': {
+        folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
+        game: null,
+        gameRunning: 'not-running'
+      },
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+      'studio3d:addon-status': tightLocalAddonStatus()
+    })
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+    await screen.findByTestId('wizard-pc-results')
+    await user.click(screen.getByRole('button', { name: /use this folder/i }))
+    expect(await screen.findByText('Saved for Check-up and Make furniture.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(explicit.api.calls.filter((c) => c.channel === 'settings:update').map((c) => c.req)).toEqual([
+      { folderPath: SIMS_FOLDER }
+    ])
+    explicit.unmount()
   })
 
   it('persists only minimal local flags, supports Back, Resume, Reopen via About, and completes to Make furniture', async () => {

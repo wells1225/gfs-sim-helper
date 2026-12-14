@@ -115,6 +115,11 @@ function PlanStatusIcon({ icon }: { icon: PlanBadgeMeta['icon'] }) {
   }
 }
 
+function sameFolderPath(a: string, b: string): boolean {
+  const normalize = (value: string) => value.trim().replace(/[\\/]+$/, '').toLowerCase()
+  return normalize(a) === normalize(b)
+}
+
 type DetectionState =
   | { kind: 'idle' }
   | { kind: 'checking' }
@@ -126,6 +131,7 @@ type DetectionState =
       pcError: 'disabled' | 'failed' | null
       addon: Studio3dAddonStatus | null
       summary: WizardHardwareSummary | null
+      settingsKnown: boolean
     }
 
 export interface SetupWizardProps {
@@ -311,13 +317,19 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     setDetection({ kind: 'checking' })
     setFolderSaveState('idle')
     try {
-      const [locateOutcome, pcOutcome] = await Promise.allSettled([
+      const [locateOutcome, pcOutcome, settingsOutcome] = await Promise.allSettled([
         api.invoke('locate:run'),
-        studio3dEnabled ? api.invoke('studio3d:pc-check') : Promise.resolve(null)
+        studio3dEnabled ? api.invoke('studio3d:pc-check') : Promise.resolve(null),
+        api.invoke('settings:get')
       ])
 
       const located = locateOutcome.status === 'fulfilled' ? locateOutcome.value : null
       const locateError = locateOutcome.status === 'rejected'
+      const settingsKnown = settingsOutcome.status === 'fulfilled'
+      const existingFolder =
+        settingsOutcome.status === 'fulfilled' && typeof settingsOutcome.value?.folderPath === 'string' && settingsOutcome.value.folderPath.trim() !== ''
+          ? settingsOutcome.value.folderPath
+          : null
 
       let pcCheck: Studio3dPcCheckResult | null = null
       let pcError: 'disabled' | 'failed' | null = null
@@ -339,6 +351,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
       }
 
       if (!mountedRef.current) return
+      if (settingsKnown) {
+        setSelectedFolder((prev) => prev ?? existingFolder)
+      }
       const summary = pcCheck !== null ? buildHardwareSummary(pcCheck, addon) : null
       setDetection({
         kind: 'done',
@@ -347,7 +362,8 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
         pcCheck,
         pcError,
         addon,
-        summary
+        summary,
+        settingsKnown
       })
     } finally {
       detectBusyRef.current = false
@@ -355,22 +371,41 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   }, [api, studio3dEnabled])
 
   const pickSimsFolder = useCallback(
-    async (folderPath: string) => {
-      if (folderBusyRef.current) return
+    async (folderPath: string): Promise<boolean> => {
+      if (folderBusyRef.current) return false
       folderBusyRef.current = true
       setFolderSaveState('saving')
       try {
         const updated = await api.invoke('settings:update', { folderPath })
-        if (!mountedRef.current) return
+        if (!mountedRef.current) return false
         setSelectedFolder(updated.folderPath ?? folderPath)
         setFolderSaveState('saved')
+        return true
       } catch {
         if (mountedRef.current) setFolderSaveState('error')
+        return false
       } finally {
         folderBusyRef.current = false
       }
     },
     [api]
+  )
+
+  const navigateStep = useCallback(
+    async (target: WizardStepId, options?: { skipFolderSave?: boolean }) => {
+      const movingForwardFromPc = step === 'pc' && stepIndexOf(target) > stepIndexOf('pc')
+      const singleFolder =
+        detection.kind === 'done' && detection.settingsKnown && detection.located?.folders.length === 1
+          ? detection.located.folders[0]!
+          : null
+
+      if (movingForwardFromPc && !options?.skipFolderSave && singleFolder !== null && selectedFolder === null) {
+        const saved = await pickSimsFolder(singleFolder.path)
+        if (!saved || !mountedRef.current) return
+      }
+      moveToStep(target)
+    },
+    [detection, moveToStep, pickSimsFolder, selectedFolder, step]
   )
 
   const runPlanAction = useCallback(
@@ -442,7 +477,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 <button
                   type="button"
                   aria-current={active ? 'step' : undefined}
-                  onClick={() => moveToStep(id)}
+                  onClick={() => void navigateStep(id)}
                   className={cn(
                     'flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     active
@@ -686,27 +721,69 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                       or make objects right away.
                     </p>
                   ) : detection.located && detection.located.folders.length === 1 ? (
-                    <div className="space-y-1.5 text-sm">
-                      <p className="wrap-anywhere font-mono text-xs text-foreground/90">
-                        {detection.located.folders[0]!.path}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        {detection.located.game ? (
-                          <span>
-                            Game {detection.located.game.version} · {detection.located.game.packs.length}{' '}
-                            {detection.located.game.packs.length === 1 ? 'pack' : 'packs'}
-                          </span>
-                        ) : (
-                          <span>Game install folder not detected yet (folder check still works).</span>
-                        )}
-                        {detection.located.folders[0]!.inOneDrive && (
-                          <Badge variant="warn">Inside OneDrive</Badge>
-                        )}
-                        {detection.located.gameRunning === 'running' && (
-                          <Badge variant="info">Sims 4 is open</Badge>
-                        )}
-                      </div>
-                    </div>
+                    (() => {
+                      const onlyFolder = detection.located.folders[0]!
+                      const isSaved = selectedFolder !== null && sameFolderPath(selectedFolder, onlyFolder.path)
+                      const hasOtherSaved = selectedFolder !== null && !isSaved
+                      return (
+                        <div className="space-y-2 text-sm">
+                          <p className="wrap-anywhere font-mono text-xs text-foreground/90">{onlyFolder.path}</p>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                            {detection.located.game ? (
+                              <span>
+                                Game {detection.located.game.version} · {detection.located.game.packs.length}{' '}
+                                {detection.located.game.packs.length === 1 ? 'pack' : 'packs'}
+                              </span>
+                            ) : (
+                              <span>Game install folder not detected yet (folder check still works).</span>
+                            )}
+                            {onlyFolder.inOneDrive && <Badge variant="warn">Inside OneDrive</Badge>}
+                            {detection.located.gameRunning === 'running' && (
+                              <Badge variant="info">Sims 4 is open</Badge>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {isSaved ? (
+                              <>
+                                <Badge variant="ok">
+                                  <Check className="size-3" aria-hidden="true" />
+                                  Saved
+                                </Badge>
+                                <span className="text-xs text-muted-foreground">
+                                  Saved for Check-up and Make furniture.
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={folderSaveState === 'saving'}
+                                  onClick={() => void pickSimsFolder(onlyFolder.path)}
+                                >
+                                  {folderSaveState === 'saving' ? 'Saving…' : 'Use this folder'}
+                                </Button>
+                                <span className="text-xs text-muted-foreground">
+                                  {hasOtherSaved
+                                    ? 'Keeping your saved folder unless you choose Use this folder.'
+                                    : 'Confirm now or click Next to save this folder for Check-up and Make furniture.'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {folderSaveState === 'error' && (
+                            <Alert variant="destructive" className="assist-reveal flex-row items-start gap-2.5">
+                              <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                              <AlertDescription>
+                                Couldn&apos;t save your Sims 4 folder right now. Try again, or continue without saving
+                                it.
+                              </AlertDescription>
+                            </Alert>
+                          )}
+                        </div>
+                      )
+                    })()
                   ) : detection.located ? (
                     <div className="space-y-2">
                       <p className="text-xs text-muted-foreground">
@@ -715,7 +792,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                       </p>
                       <div className="flex flex-col gap-1.5">
                         {detection.located.folders.map((folder) => {
-                          const picked = selectedFolder === folder.path
+                          const picked = selectedFolder !== null && sameFolderPath(selectedFolder, folder.path)
                           return (
                             <button
                               key={folder.path}
@@ -879,8 +956,26 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               >
                 Skip setup
               </Button>
-              <Button type="button" onClick={() => moveToStep('ai')}>
-                {detection.kind === 'done' ? 'Next: AI helpers' : 'Skip check & continue'}
+              {folderSaveState === 'error' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={exiting}
+                  onClick={() => void navigateStep('ai', { skipFolderSave: true })}
+                >
+                  Continue without saving
+                </Button>
+              )}
+              <Button
+                type="button"
+                disabled={folderSaveState === 'saving'}
+                onClick={() => void navigateStep('ai')}
+              >
+                {folderSaveState === 'saving'
+                  ? 'Saving folder…'
+                  : detection.kind === 'done'
+                    ? 'Next: AI helpers'
+                    : 'Skip check & continue'}
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Button>
             </div>
