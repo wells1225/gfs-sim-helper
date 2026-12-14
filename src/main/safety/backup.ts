@@ -63,6 +63,7 @@ function gateDetail(result: GateResult): string {
 }
 
 const STORED_AT_ONCE = 32
+const STORED_HASH_AT_ONCE = 8
 
 /**
  * Whether every line of the list still has its stored copy, with its size. A list can point into an older backup
@@ -87,6 +88,31 @@ export async function storedCopiesInPlace(backupsDir: string, lines: ManifestFil
   return true
 }
 
+/**
+ * Whether every line of the list still has its stored copy with matching size AND SHA-256 content, so same-size
+ * in-place corruption cannot masquerade as a verified backup.
+ */
+async function storedCopiesHashOk(backupsDir: string, lines: ManifestFile[]): Promise<boolean> {
+  for (let start = 0; start < lines.length; start += STORED_HASH_AT_ONCE) {
+    const ok = await Promise.all(
+      lines.slice(start, start + STORED_HASH_AT_ONCE).map(async (line) => {
+        const stored = storedFile(backupsDir, line)
+        try {
+          const kept = await lstat(stored)
+          if (!kept.isFile() || kept.size !== line.bytes) return false
+          return (await sha256File(stored)) === line.sha256
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code
+          if (code === 'ENOENT' || code === 'ENOTDIR') return false
+          throw err
+        }
+      })
+    )
+    if (ok.includes(false)) return false
+  }
+  return true
+}
+
 const STATUS_UNKNOWN = 'We could not check your safety copy right now.'
 
 export async function backupStatus(deps: SafetyDeps, folderPath: string): Promise<BackupStatus> {
@@ -98,8 +124,8 @@ export async function backupStatus(deps: SafetyDeps, folderPath: string): Promis
       return { state: 'unknown', detail: STATUS_UNKNOWN }
     }
     const at = normalizeIsoTime(rawAt)
-    // A backup that lost any of its bytes covers nothing. `stale` makes the next backup copy them again.
-    if (!(await storedCopiesInPlace(deps.paths.backupsDir, manifest.files))) return { state: 'stale', backupId, at }
+    // A backup that lost or corrupted any of its stored bytes covers nothing. `stale` makes the next backup copy them again.
+    if (!(await storedCopiesHashOk(deps.paths.backupsDir, manifest.files))) return { state: 'stale', backupId, at }
     const lines = new Map(manifest.files.map((line) => [manifestKey(line.path), line]))
     const journalMoves = new Map<string, { bytes: number; sha256: Sha256 }[]>()
     const journalEdits = new Map<string, Sha256[]>()
@@ -138,7 +164,7 @@ export async function backupStatus(deps: SafetyDeps, folderPath: string): Promis
   }
 }
 
-/** A line of the newest verified backup that still matches the file, with its stored bytes still in place. */
+/** A line of the newest verified backup that still matches the file, with its stored bytes intact on disk. */
 async function reusable(
   deps: SafetyDeps,
   previous: Map<string, ManifestFile>,
@@ -148,8 +174,10 @@ async function reusable(
   const line = previous.get(manifestKey(file.path))
   if (!line || line.bytes !== file.bytes || !sameDate(line.mtimeMs, file.mtimeMs)) return null
   try {
-    const kept = await lstat(storedFile(deps.paths.backupsDir, line))
+    const stored = storedFile(deps.paths.backupsDir, line)
+    const kept = await lstat(stored)
     if (!kept.isFile() || kept.size !== line.bytes) return null
+    if ((await sha256File(stored)) !== line.sha256) return null
     if (previousAt !== null && isRacy(previousAt, file.mtimeMs)) {
       if ((await sha256File(file.abs)) !== line.sha256) return null
     }
@@ -208,10 +236,15 @@ export async function makeBackup(deps: SafetyDeps, folderPath: string, onProgres
   const previousAt = previous?.record.at ?? null
   const kept = new Map<string, ManifestFile>()
   const toCopy: ListedFile[] = []
-  for (const file of files) {
-    const line = await reusable(deps, previousLines, previousAt, file)
-    if (line) kept.set(file.path, line)
-    else toCopy.push(file)
+  for (let start = 0; start < files.length; start += STORED_HASH_AT_ONCE) {
+    const batch = files.slice(start, start + STORED_HASH_AT_ONCE)
+    const checked = await Promise.all(batch.map((file) => reusable(deps, previousLines, previousAt, file)))
+    for (let i = 0; i < batch.length; i += 1) {
+      const file = batch[i]!
+      const line = checked[i]!
+      if (line) kept.set(file.path, line)
+      else toCopy.push(file)
+    }
   }
   const bytesToCopy = toCopy.reduce((sum, file) => sum + file.bytes, 0)
   try {

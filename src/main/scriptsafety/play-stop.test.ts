@@ -165,6 +165,69 @@ describe('riskyNow (§5.2.5)', () => {
     expect(result).toHaveLength(CORE_CAPS.maxRiskyShown)
   })
 
+  it('filters existing files before capping at CORE_CAPS.maxRiskyShown so item #21+ is not missed after #1..#20 are removed', async () => {
+    const root = await makeTempDir('sims-playstop-')
+    const simsDir = join(root, 'Sims4')
+    await mkdir(join(simsDir, 'Mods'), { recursive: true })
+
+    const risky: RiskyScript[] = []
+    for (let i = 0; i < CORE_CAPS.maxRiskyShown + 3; i += 1) {
+      const relPath = `mod_${i}.ts4script`
+      // Only items beyond index 20 still exist on disk
+      if (i >= CORE_CAPS.maxRiskyShown) {
+        await writeFile(join(simsDir, 'Mods', relPath), 'zip')
+      }
+      risky.push({ relPath, groupId: `file:${relPath}`, indicators: ['shell-launch'], entry: 'a.py' })
+    }
+
+    const ctx = await makeCtx(root)
+    const scan = sampleScan()
+    ctx.session.scan = {
+      ...scan,
+      folder: { ...scan.folder, path: simsDir },
+      scriptSafety: { status: 'done', risky, watch: [], scriptsChecked: risky.length, scriptsSkipped: 0, tookMs: 2 }
+    }
+
+    const result = await riskyNow(ctx, { enabled: true })
+    expect(result.map((r) => r.relPath)).toEqual([
+      `mod_${CORE_CAPS.maxRiskyShown}.ts4script`,
+      `mod_${CORE_CAPS.maxRiskyShown + 1}.ts4script`,
+      `mod_${CORE_CAPS.maxRiskyShown + 2}.ts4script`
+    ])
+  })
+
+  it('still catches remaining risky scripts when ctx.session.scan was cleared after a fix', async () => {
+    const root = await makeTempDir('sims-playstop-')
+    const simsDir = join(root, 'Sims4')
+    await mkdir(join(simsDir, 'Mods'), { recursive: true })
+    await writeFile(join(simsDir, 'Mods', 'bad_a.ts4script'), 'zip')
+    await writeFile(join(simsDir, 'Mods', 'bad_b.ts4script'), 'zip')
+
+    const ctx = await makeCtx(root)
+    await writeFile(join(ctx.paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: simsDir }))
+
+    const badA: RiskyScript = { relPath: 'bad_a.ts4script', groupId: 'file:a', indicators: ['shell-launch'], entry: 'a.py' }
+    const badB: RiskyScript = { relPath: 'bad_b.ts4script', groupId: 'file:b', indicators: ['shell-launch'], entry: 'b.py' }
+    const scan = sampleScan()
+    ctx.session.scan = {
+      ...scan,
+      folder: { ...scan.folder, path: simsDir },
+      scriptSafety: { status: 'done', risky: [badA, badB], watch: [], scriptsChecked: 2, scriptsSkipped: 0, tookMs: 2 }
+    }
+
+    expect(await riskyNow(ctx, { enabled: true })).toEqual([badA, badB])
+
+    // Simulate setting aside bad_a (removed from disk) and the fix handler clearing ctx.session.scan
+    await rm(join(simsDir, 'Mods', 'bad_a.ts4script'))
+    ctx.session.scan = null
+
+    expect(await riskyNow(ctx, { enabled: true })).toEqual([badB])
+
+    // Once bad_b is also removed, riskyNow clears cleanly
+    await rm(join(simsDir, 'Mods', 'bad_b.ts4script'))
+    expect(await riskyNow(ctx, { enabled: true })).toEqual([])
+  })
+
   it('fails open to [] on any error', async () => {
     const badCtx = {
       get session() {

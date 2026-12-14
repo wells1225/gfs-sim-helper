@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CORE_CAPS,
@@ -9,8 +9,9 @@ import {
 import type { GameRunState, SaveCopyFile } from '../../shared/model.ts'
 import type { AppContext } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
+import { samePath } from '../safety/where.ts'
 import { listSaveCopies, makeSaveCopy, type SaveCopyDeps } from '../savecopies/index.ts'
-import { isSimsFolder, SAVE_NAME } from '../savecopies/store.ts'
+import { isSimsFolder, readCopyFolderPath, SAVE_NAME } from '../savecopies/store.ts'
 import { readSaveSafetySettings, SAVESAFETY_FILE, serializeSaveSafetySettings } from './settings.ts'
 
 export interface BeforePlayCopyOptions {
@@ -55,7 +56,7 @@ async function askGameState(ctx: AppContext): Promise<GameRunState> {
   }
 }
 
-/** Reads Slot_*.save metadata directly in saves/ using readdir + stat only (no hashing). */
+/** Reads Slot_*.save metadata directly in saves/ using readdir + lstat only (no hashing, skips symlinks). */
 async function statSaves(folderPath: string): Promise<SaveStat[]> {
   let names: string[]
   try {
@@ -67,7 +68,7 @@ async function statSaves(folderPath: string): Promise<SaveStat[]> {
   const found: SaveStat[] = []
   for (const name of names.sort()) {
     if (!SAVE_NAME.test(name)) continue
-    const info = await stat(join(folderPath, 'saves', name))
+    const info = await lstat(join(folderPath, 'saves', name))
     if (info.isFile()) {
       found.push({ name, bytes: info.size, savedAt: info.mtime.toISOString() })
     }
@@ -205,26 +206,37 @@ export async function beforePlayCopy(
     }
 
     const copies = await listSaveCopies(ctx.paths)
+    const copyFolders = new Map<string, string | null>()
+    for (const copy of copies) {
+      copyFolders.set(copy.id, await readCopyFolderPath(ctx.paths, copy.id))
+    }
+    const copiesForFolder = copies.filter((copy) => {
+      const recorded = copyFolders.get(copy.id) ?? null
+      return recorded === null || samePath(recorded, folderPath)
+    })
     const currentSaves = await statSaves(folderPath)
 
-    // 5. Every Slot_*.save (name, bytes, mtime) matches the newest checked copy's SaveCopyFile rows
-    const newestChecked = copies.find((copy) => copy.status === 'checked')
+    // 5. Every Slot_*.save (name, bytes, mtime) matches the newest checked copy for this folder
+    const newestChecked = copiesForFolder.find((copy) => copy.status === 'checked')
     if (newestChecked !== undefined && savesMatchCopy(currentSaves, newestChecked.saves)) {
       return await finish({ kind: 'not-needed', why: 'nothing-changed' })
     }
 
-    // 6. A before-play copy younger than beforePlayEveryMs exists AND no journal entry is newer than it
+    // 6. A before-play copy for this folder younger than beforePlayEveryMs (and not future-dated) exists
+    //    AND no journal entry for this folder is newer than it
     const nowMs = now.getTime()
-    const recentBeforePlay = copies.find(
-      (copy) =>
-        copy.reason === 'before-play' &&
-        copy.status === 'checked' &&
-        Math.abs(nowMs - Date.parse(copy.at)) < CORE_CAPS.beforePlayEveryMs
-    )
+    const recentBeforePlay = copies.find((copy) => {
+      if (copy.reason !== 'before-play' || copy.status !== 'checked') return false
+      const recorded = copyFolders.get(copy.id) ?? null
+      if (recorded === null || !samePath(recorded, folderPath)) return false
+      const ageMs = nowMs - Date.parse(copy.at)
+      return ageMs >= 0 && ageMs < CORE_CAPS.beforePlayEveryMs
+    })
     if (recentBeforePlay !== undefined) {
       const copyAtMs = Date.parse(recentBeforePlay.at)
       const journal = await ctx.safety.listJournal().catch(() => [])
       const hasNewerJournal = journal.some((entry) => {
+        if (!samePath(entry.folderPath, folderPath)) return false
         const atMs = Date.parse(entry.at)
         const undoneMs = entry.undoneAt !== null ? Date.parse(entry.undoneAt) : Number.NaN
         return (!Number.isNaN(atMs) && atMs > copyAtMs) || (!Number.isNaN(undoneMs) && undoneMs > copyAtMs)

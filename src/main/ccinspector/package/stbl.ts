@@ -31,19 +31,32 @@ export function sanitizeCcName(raw: string): string | null {
   return clipped.trimEnd() || null
 }
 
-export type StblDecodeResult = { ok: true; strings: Map<number, string> } | { ok: false; why: string }
+export type StblDecodeResult =
+  | { ok: true; strings: Map<number, string>; truncated: boolean }
+  | { ok: false; why: string }
 
-export function decodeEnglishStbl(bytes: Uint8Array, target?: Map<number, string>): StblDecodeResult {
+export const DEFAULT_MAX_STBL_STRINGS = 100_000
+
+export function decodeEnglishStbl(
+  bytes: Uint8Array,
+  target?: Map<number, string>,
+  maxStrings: number = DEFAULT_MAX_STBL_STRINGS
+): StblDecodeResult {
   try {
     const decoded = decodeStbl(bytes)
     const map = target ?? new Map<number, string>()
+    let truncated = false
     for (const entry of decoded.entries) {
       const clean = sanitizeCcName(entry.text)
       if (clean !== null && !map.has(entry.key >>> 0)) {
+        if (map.size >= maxStrings) {
+          truncated = true
+          break
+        }
         map.set(entry.key >>> 0, clean)
       }
     }
-    return { ok: true, strings: map }
+    return { ok: true, strings: map, truncated }
   } catch (err) {
     return { ok: false, why: err instanceof Error ? err.message : 'stbl-decode-failed' }
   }

@@ -113,6 +113,48 @@ describe('checkCloudFiles (§5.3.2)', () => {
       examples: ['saves/Slot_00000002.save', 'Mods/Hair/cloud_hair.package', 'Mods/CAS/cloud_dress.package']
     })
   })
+
+  it('returns not-checked: error when every candidate fails stat instead of reporting checked with 0 sampled', async () => {
+    const bigBytes = CORE_CAPS.cloudMinBytes + 1024
+    const inv = makeInventory([makeModFile('Hair/cloud_hair.package', bigBytes)])
+    const result = await checkCloudFiles({
+      folder: makeFolder('/OneDrive/The Sims 4', true),
+      inventory: inv,
+      platform: 'win32',
+      readdir: async () => ['Slot_00000002.save'],
+      stat: async () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+    })
+    expect(result).toEqual({ status: 'not-checked', why: 'error' })
+  })
+
+  it('reserves sampling headroom for Mods files so >200 saves cannot starve Mods cloud detection', async () => {
+    const bigBytes = CORE_CAPS.cloudMinBytes + 1024
+    const saveNames = Array.from(
+      { length: CORE_CAPS.cloudSampleFiles + 20 },
+      (_, i) => `Slot_${(i + 2).toString(16).padStart(8, '0')}.save`
+    )
+    const inv = makeInventory([makeModFile('CAS/cloud_only.package', bigBytes)])
+
+    const result = await checkCloudFiles({
+      folder: makeFolder('/OneDrive/The Sims 4', true),
+      inventory: inv,
+      platform: 'win32',
+      readdir: async () => saveNames,
+      stat: async (p) => {
+        const isMod = p.endsWith('cloud_only.package')
+        return { isFile: () => true, size: bigBytes, blocks: isMod ? 0 : 128 }
+      }
+    })
+
+    expect(result).toEqual({
+      status: 'checked',
+      sampled: CORE_CAPS.cloudSampleFiles,
+      onlineOnly: 1,
+      examples: ['Mods/CAS/cloud_only.package']
+    })
+  })
 })
 
 describe('countVerBackups (§5.3.3)', () => {

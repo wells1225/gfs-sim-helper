@@ -76,13 +76,31 @@ function tryDecodeUtf8String(bytes: Uint8Array, start: number, end: number): str
   }
 }
 
+interface WalkBudget {
+  remaining: number
+}
+
 interface WalkState {
   candidates: Set<bigint>
   eaCandidates: Set<bigint>
   topStrings: Map<number, string>
   maxDepth: number
   maxValues: number
+  maxEaValues: number
+  budget: WalkBudget
   hitCap: boolean
+}
+
+const MIN_WORK_BUDGET = 100_000
+const MAX_WORK_BUDGET = 4_000_000
+
+function consumeWork(state: WalkState): boolean {
+  if (state.budget.remaining <= 0) {
+    state.hitCap = true
+    return false
+  }
+  state.budget.remaining -= 1
+  return true
 }
 
 function addCandidate(state: WalkState, value: bigint): boolean {
@@ -99,7 +117,7 @@ function addCandidate(state: WalkState, value: bigint): boolean {
 function addEaCandidate(state: WalkState, value: bigint): boolean {
   if (value < MIN_EA_ID || value > MAX_32) return true
   if (state.eaCandidates.has(value)) return true
-  if (state.eaCandidates.size >= state.maxValues) {
+  if (state.eaCandidates.size >= state.maxEaValues) {
     state.hitCap = true
     return false
   }
@@ -107,18 +125,39 @@ function addEaCandidate(state: WalkState, value: bigint): boolean {
   return true
 }
 
-function tryPackedVarints(bytes: Uint8Array, start: number, end: number, out: bigint[]): boolean {
+/**
+ * Streams packed varints directly into `state.candidates` with incremental `maxValues` and global work-budget checks.
+ * Never allocates an unbounded intermediate array for sub-32-bit runs (such as zero padding).
+ * Returns false only if `state.hitCap` was triggered (stopping the walk).
+ */
+function scanPackedVarints(bytes: Uint8Array, start: number, end: number, state: WalkState): boolean {
   let pos = start
   let count = 0
   const maxLoop = end - start
+  const pending = new Set<bigint>()
+
   while (pos < end && count < maxLoop) {
+    if (!consumeWork(state)) return false
     const v = readVarint(bytes, pos, end)
-    if (!v) return false
-    out.push(v.value)
+    if (!v) return true
     pos = v.next
     count += 1
+    if (v.value > MAX_32 && !state.candidates.has(v.value) && !pending.has(v.value)) {
+      if (state.candidates.size + pending.size >= state.maxValues) {
+        for (const c of pending) state.candidates.add(c)
+        state.hitCap = true
+        return false
+      }
+      pending.add(v.value)
+    }
   }
-  return pos === end && out.length > 0
+
+  if (pos === end && count > 0) {
+    for (const c of pending) {
+      if (!addCandidate(state, c)) return false
+    }
+  }
+  return true
 }
 
 /**
@@ -140,7 +179,7 @@ function walkMessage(
   while (pos < end) {
     if (steps >= maxSteps) return false
     steps += 1
-    if (state.hitCap) return false
+    if (state.hitCap || !consumeWork(state)) return false
 
     const tagRead = readVarint(bytes, pos, end)
     if (!tagRead) return false
@@ -205,11 +244,14 @@ function walkMessage(
           topStrings: new Map(),
           maxDepth: state.maxDepth,
           maxValues: state.maxValues - state.candidates.size,
+          maxEaValues: state.maxEaValues - state.eaCandidates.size,
+          budget: state.budget,
           hitCap: false
         }
         const nestedOk = walkMessage(bytes, subStart, subEnd, depth + 1, path, probeState)
         if (probeState.hitCap) {
           for (const c of probeState.candidates) addCandidate(state, c)
+          for (const ec of probeState.eaCandidates) addEaCandidate(state, ec)
           state.hitCap = true
           path.pop()
           return false
@@ -230,18 +272,17 @@ function walkMessage(
         }
       }
 
-      const packedVarints: bigint[] = []
-      if (tryPackedVarints(bytes, subStart, subEnd, packedVarints)) {
-        for (const v of packedVarints) {
-          if (!addCandidate(state, v)) {
-            path.pop()
-            return false
-          }
-        }
+      if (!scanPackedVarints(bytes, subStart, subEnd, state)) {
+        path.pop()
+        return false
       }
 
       if (lenNum >= 8 && lenNum % 8 === 0) {
         for (let p = subStart; p < subEnd; p += 8) {
+          if (!consumeWork(state)) {
+            path.pop()
+            return false
+          }
           const val = readFixed64(bytes, p)
           if (!addCandidate(state, val)) {
             path.pop()
@@ -270,16 +311,20 @@ function walkMessage(
  */
 export function walkProtobufWire(
   bytes: Uint8Array,
-  options: { maxDepth?: number; maxValues?: number } = {}
+  options: { maxDepth?: number; maxValues?: number; maxWorkSteps?: number } = {}
 ): WireWalkResult {
   const maxDepth = options.maxDepth ?? CC_CAPS.maxWireDepth
   const maxValues = options.maxValues ?? CC_CAPS.maxWireValuesPerFile
+  const maxWorkSteps =
+    options.maxWorkSteps ?? Math.min(Math.max(bytes.byteLength * 2, MIN_WORK_BUDGET), MAX_WORK_BUDGET)
   const state: WalkState = {
     candidates: new Set<bigint>(),
     eaCandidates: new Set<bigint>(),
     topStrings: new Map<number, string>(),
     maxDepth,
     maxValues,
+    maxEaValues: maxValues,
+    budget: { remaining: maxWorkSteps },
     hitCap: false
   }
 

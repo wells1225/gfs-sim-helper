@@ -247,6 +247,39 @@ describe('makeSaveCopy', () => {
     expect(after.map((c) => c.at)).not.toContain(new Date(Date.UTC(2026, 10, 2, 12)).toISOString())
     expect(await readdir(w.deps.paths.saveCopiesDir)).toHaveLength(11)
   })
+
+  it('prunes older broken copies even when a new copy is broken, without evicting usable checked copies', async () => {
+    const w = await makeWorld()
+    w.now.at = new Date('2026-11-20T10:00:00.000Z')
+    const okCopy = await makeSaveCopy(w.deps, w.folder, 'by-hand')
+    expect(okCopy.kind === 'done' && okCopy.copy.status === 'checked').toBe(true)
+
+    const run = w.deps.gate.run
+    let spoilCounter = 0
+    w.deps.gate = {
+      run: async (request) => {
+        if (request.ops.some((op) => op.op === 'copy')) {
+          spoilCounter += 1
+          await writeFile(join(w.folder, 'saves', 'Slot_00000005.save'), `torn-copy-${spoilCounter}`)
+        }
+        return await run(request)
+      }
+    }
+
+    w.now.at = new Date('2026-11-21T10:00:00.000Z')
+    const broken1 = await makeSaveCopy(w.deps, w.folder, 'by-hand')
+    expect(broken1.kind === 'done' && broken1.copy.status === 'broken').toBe(true)
+
+    w.now.at = new Date('2026-11-22T10:00:00.000Z')
+    const broken2 = await makeSaveCopy(w.deps, w.folder, 'by-hand')
+    expect(broken2.kind === 'done' && broken2.copy.status === 'broken').toBe(true)
+
+    // Usable checked copy stays kept, just-made broken2 stays kept, older broken1 is pruned.
+    const ids = (await listSaveCopies(w.deps.paths)).map((c) => c.id)
+    expect(ids).toContain(okCopy.kind === 'done' ? okCopy.copy.id : '')
+    expect(ids).toContain(broken2.kind === 'done' ? broken2.copy.id : '')
+    expect(ids).not.toContain(broken1.kind === 'done' ? broken1.copy.id : '')
+  })
 })
 
 describe('the keep rule never removes the copy just made', () => {
@@ -410,11 +443,14 @@ describe('copyBeforeChange', () => {
       }
     }
     await copyBeforeChange(w.deps, w.folder)
-    expect((await listSaveCopies(w.deps.paths)).map((c) => c.status)).toEqual(['broken'])
+    const firstList = await listSaveCopies(w.deps.paths)
+    expect(firstList.map((c) => c.status)).toEqual(['broken'])
     spoil = false
     w.now.at = new Date(w.now.at.getTime() + 60_000)
     await copyBeforeChange(w.deps, w.folder)
-    expect((await listSaveCopies(w.deps.paths)).map((c) => c.status)).toEqual(['checked', 'broken'])
+    const secondList = await listSaveCopies(w.deps.paths)
+    expect(secondList.map((c) => c.status)).toEqual(['checked'])
+    expect(secondList[0]!.id).not.toBe(firstList[0]!.id)
   })
 
   it('swallows every failure', async () => {

@@ -147,6 +147,29 @@ describe('walkProtobufWire (§4.5)', () => {
     const overlong = fieldBytes(3, Buffer.from('A'.repeat(121)))
     expect(walkProtobufWire(overlong).topStrings.has(3)).toBe(false)
   })
+
+  it('bounds nested packed-varint walks with a global work budget and enforces maxValues incrementally', () => {
+    // 16 nested length-delimited wrappers around a 16 KiB zero run (valid packed varints at every level).
+    let nestedZeros: Uint8Array = new Uint8Array(16_384)
+    for (let i = 0; i < 16; i += 1) {
+      nestedZeros = fieldBytes(1, nestedZeros)
+    }
+    const budgeted = walkProtobufWire(nestedZeros, { maxWorkSteps: 50_000 })
+    expect(budgeted.status).toBe('partial')
+    expect(budgeted.hitCap).toBe(true)
+    expect(budgeted.candidates.size).toBe(0)
+
+    // Packed varints exceeding maxValues stop incrementally without collecting beyond the cap.
+    const packedIds: number[] = []
+    for (let i = 0; i < 500; i += 1) {
+      packedIds.push(...encodeVarint(0x1000000100000000n + BigInt(i)))
+    }
+    const packedMsg = fieldBytes(7, new Uint8Array(packedIds))
+    const capped = walkProtobufWire(packedMsg, { maxValues: 10 })
+    expect(capped.status).toBe('partial')
+    expect(capped.hitCap).toBe(true)
+    expect(capped.candidates.size).toBe(10)
+  })
 })
 
 describe('scanTrayFolder & loadTrayThumbnail (§4.5, §4.4)', () => {
