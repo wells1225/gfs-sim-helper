@@ -191,6 +191,7 @@ jobs:
           }
           Write-Host "latest.yml:"; Write-Host $latestText
           Write-Host "app-update.yml:"; Write-Host $feed
+          "LATEST_YML_PATH=$latest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Verify installed app with Playwright (smoke and screens)
         run: npx playwright test --project=smoke --project=screens
@@ -210,5 +211,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Sims Helper Setup ${{ env.APP_VERSION }}
-          path: ${{ env.INSTALLER_PATH }}
+          path: |
+            ${{ env.INSTALLER_PATH }}
+            ${{ env.LATEST_YML_PATH }}
           if-no-files-found: error

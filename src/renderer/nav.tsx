@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 export type Route =
   | { screen: 'start' }
   | { screen: 'welcome' }
+  | { screen: 'setup-wizard' }
   | { screen: 'pick-folder' }
   | { screen: 'what-happened' }
   | { screen: 'check-up' }
@@ -49,6 +50,10 @@ export function NavProvider({
   }, [])
   const value = useMemo(() => ({ route, go }), [route, go])
   return <NavContext.Provider value={value}>{children}</NavContext.Provider>
+}
+
+export function useOptionalNav(): NavContextValue | null {
+  return useContext(NavContext)
 }
 
 export function useNav(): NavContextValue {

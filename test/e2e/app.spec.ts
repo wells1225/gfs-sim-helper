@@ -21,3 +21,38 @@ test('first window greets Lila and About shows the dedication and disclaimer', a
     await running.close()
   }
 })
+
+test('first-run setup wizard runs user-triggered detection, guides to first object, and reopens from About', async () => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    await expect(running.page.getByRole('heading', { name: 'Welcome to Sims Helper' })).toBeVisible()
+
+    await running.page.getByRole('button', { name: 'Start guided setup' }).click()
+    await expect(running.page.getByTestId('wizard-step-pc')).toBeVisible()
+    await expect(running.page.getByTestId('wizard-pc-idle-preview')).toBeVisible()
+
+    await running.page.getByRole('button', { name: /check my sims folder & pc/i }).click()
+    const results = running.page.getByTestId('wizard-pc-results')
+    await expect(results).toBeVisible({ timeout: 15_000 })
+    await expect(results.getByText('Folder found')).toBeVisible()
+    await expect(results.getByText('0 MB · Ready now')).toBeVisible()
+
+    await running.page.getByRole('button', { name: 'Next: AI helpers' }).click()
+    await expect(running.page.getByTestId('wizard-step-ai')).toBeVisible()
+    await running.page.getByRole('button', { name: /continue without signing in/i }).click()
+
+    await expect(running.page.getByTestId('wizard-step-first-object')).toBeVisible()
+    await expect(running.page.getByText('No-download route')).toBeVisible()
+    await running.page.getByRole('button', { name: 'Open Make furniture' }).click()
+    await expect(running.page.getByRole('heading', { name: 'Make furniture' })).toBeVisible()
+
+    await running.page.getByRole('button', { name: 'About', exact: true }).click()
+    await running.page.getByRole('button', { name: 'Open setup guide' }).click()
+    await expect(running.page.getByTestId('setup-wizard')).toBeVisible()
+    await expect(running.page.getByTestId('wizard-step-welcome')).toBeVisible()
+
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})

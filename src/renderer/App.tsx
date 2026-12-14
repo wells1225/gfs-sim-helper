@@ -39,6 +39,7 @@ import { PickFolder } from './screens/PickFolder.tsx'
 import { SendToTyler } from './screens/SendToTyler.tsx'
 import { Start } from './screens/Start.tsx'
 import { Welcome } from './screens/Welcome.tsx'
+import { SetupWizard } from './setup/SetupWizard.tsx'
 import { WhatHappened } from './screens/WhatHappened.tsx'
 import { SessionProvider } from './session.tsx'
 import { SHARE_READY } from './share/feature.ts'
@@ -58,6 +59,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <Start />
     case 'welcome':
       return <Welcome />
+    case 'setup-wizard':
+      return <SetupWizard mode="reopen" />
     case 'pick-folder':
       return <PickFolder />
     case 'what-happened':

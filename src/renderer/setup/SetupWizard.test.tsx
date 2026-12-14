@@ -1,0 +1,308 @@
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PlanState, StartupRecovery, Studio3dAddonStatus } from '../../shared/model.ts'
+import { ApiProvider } from '../api.tsx'
+import { App } from '../App.tsx'
+import { NavProvider, useNav, type Route } from '../nav.tsx'
+import { SessionProvider } from '../session.tsx'
+import { fakeApi, sampleStudio3dPcCheck, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { SetupWizard, type SetupWizardProps } from './SetupWizard.tsx'
+import { resetWizardStateForTests, saveWizardProgress, SETUP_WIZARD_STORAGE_KEY } from './wizard-state.ts'
+
+const SIMS_FOLDER = 'C:\\Users\\Lila\\Documents\\Electronic Arts\\The Sims 4'
+const ONEDRIVE_FOLDER = 'C:\\Users\\Lila\\OneDrive\\Documents\\Electronic Arts\\The Sims 4'
+
+beforeEach(() => {
+  window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+  resetWizardStateForTests()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+  resetWizardStateForTests()
+  cleanup()
+})
+
+function WizardHarness({ props }: { props?: SetupWizardProps }) {
+  const { route } = useNav()
+  return (
+    <div>
+      <SetupWizard {...props} />
+      <output data-testid="current-route">{route.screen}</output>
+    </div>
+  )
+}
+
+function renderWizard(answers: FakeApiAnswers = {}, props?: SetupWizardProps, initialRoute: Route = { screen: 'welcome' }) {
+  const api = fakeApi({
+    'settings:update': (req) => ({ welcome: 'seen', folderPath: null, ...req }),
+    'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' },
+    ...answers
+  })
+  const view = render(
+    <ApiProvider value={api}>
+      <SessionProvider>
+        <NavProvider initial={initialRoute}>
+          <WizardHarness props={props} />
+        </NavProvider>
+      </SessionProvider>
+    </ApiProvider>
+  )
+  return { api, ...view }
+}
+
+function tightLocalAddonStatus(): Studio3dAddonStatus {
+  return {
+    ready: true,
+    tier: 'tight-local',
+    components: [
+      { id: 'blender', name: 'Portable Blender', version: '5.2.5', installedVersion: null, state: 'not-installed', downloadBytes: 405_726_688, detail: null },
+      { id: 'autoremesher', name: 'Mesh Smoother', version: '1.2.0', installedVersion: null, state: 'not-installed', downloadBytes: 21_529_937, detail: null },
+      { id: 'python', name: '3D Helper Runtime', version: '3.11.9', installedVersion: null, state: 'not-installed', downloadBytes: 2_849_251_853, detail: null },
+      { id: 'triposr', name: 'Lightweight 3D Builder', version: '1', installedVersion: null, state: 'not-installed', downloadBytes: 1_677_334_336, detail: null },
+      { id: 'sd-turbo', name: 'Local Picture Maker', version: '1', installedVersion: null, state: 'not-installed', downloadBytes: 5_247_226_934, detail: null }
+    ],
+    totalDownloadBytes: 4_953_842_814,
+    freeDiskBytes: 120_000_000_000,
+    enoughDisk: true,
+    interrupted: false,
+    busy: false
+  }
+}
+
+describe('First-run setup wizard', () => {
+  it('opens on fresh install ONLY after startup recovery resolves and never interrupts existing users', async () => {
+    let resolveRecovery!: (value: StartupRecovery) => void
+    const freshApi = fakeApi({
+      'journal:recovery': () =>
+        new Promise<StartupRecovery>((resolve) => {
+          resolveRecovery = resolve
+        }),
+      'settings:get': { welcome: 'not-seen', folderPath: null },
+      'fifty:get': null
+    })
+
+    const first = render(
+      <ApiProvider value={freshApi}>
+        <App />
+      </ApiProvider>
+    )
+
+    expect(screen.queryByTestId('setup-wizard')).toBeNull()
+    expect(freshApi.calls.map((c) => c.channel)).toEqual(['journal:recovery'])
+
+    await act(async () => {
+      resolveRecovery({ status: 'finished', touched: [] })
+    })
+
+    expect(await screen.findByTestId('setup-wizard')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Welcome to Sims Helper' })).toBeInTheDocument()
+    expect(freshApi.calls.some((c) => c.channel === 'locate:run' || c.channel === 'studio3d:pc-check')).toBe(false)
+    first.unmount()
+
+    // Existing upgraded user (welcome already seen): must go straight to check-up without showing wizard
+    const upgradeApi = fakeApi({
+      'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER },
+      'fifty:get': null
+    })
+    render(
+      <ApiProvider value={upgradeApi}>
+        <App />
+      </ApiProvider>
+    )
+
+    expect(await screen.findByRole('heading', { name: /what happened/i })).toBeInTheDocument()
+    expect(screen.queryByTestId('setup-wizard')).toBeNull()
+  })
+
+  it('never automatically scans, checks hardware, downloads, or signs in while walking through steps', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard()
+
+    // Step 1 -> Step 2 -> Step 3 -> Step 4 with zero detections or sign-ins
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+    expect(api.calls).toEqual([])
+
+    await user.click(screen.getByRole('button', { name: /skip check & continue/i }))
+    expect(screen.getByTestId('wizard-step-ai')).toBeInTheDocument()
+    await waitFor(() => expect(api.calls.map((c) => c.channel)).toEqual(['assist:status']))
+
+    await user.click(screen.getByRole('button', { name: /continue without signing in/i }))
+    expect(screen.getByTestId('wizard-step-first-object')).toBeInTheDocument()
+
+    // Only read-only assist:status was ever called
+    expect(api.calls.map((c) => c.channel)).toEqual(['assist:status'])
+    expect(api.calls.some((c) => c.channel === 'studio3d:addon-install')).toBe(false)
+    expect(api.calls.some((c) => c.channel === 'assist:plan')).toBe(false)
+    expect(api.calls.some((c) => c.channel === 'scan:run')).toBe(false)
+  })
+
+  it('runs user-triggered detection, displays accurate model and download sizes, and supports folder selection', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard({
+      'locate:run': {
+        folders: [
+          { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
+          { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
+        ],
+        game: { path: 'C:\\Program Files\\EA Games\\The Sims 4', version: '1.129.39.1030', packs: ['EP01', 'GP02'] },
+        gameRunning: 'not-running'
+      },
+      'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'tight-local', freeDiskGB: 120 }),
+      'studio3d:addon-status': tightLocalAddonStatus()
+    })
+
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    expect(api.calls).toEqual([])
+
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+
+    const results = await screen.findByTestId('wizard-pc-results')
+    expect(within(results).getByText('2 folders found')).toBeInTheDocument()
+    expect(within(results).getByText('Lightweight 3D Builder (TripoSR)')).toBeInTheDocument()
+    expect(within(results).getByText('5.0 GB download')).toBeInTheDocument()
+    expect(within(results).getAllByText('5.2 GB').length).toBeGreaterThanOrEqual(1)
+    expect(within(results).getByText('0 MB · Ready now')).toBeInTheDocument()
+    expect(api.calls.some((c) => c.channel === 'studio3d:addon-install')).toBe(false)
+    expect(api.calls.some((c) => c.channel === 'scan:run')).toBe(false)
+
+    // User clicks one of the detected folders to save her preference
+    await user.click(within(results).getByRole('button', { name: new RegExp(SIMS_FOLDER.replace(/\\/g, '\\\\')) }))
+    await waitFor(() =>
+      expect(api.calls.find((c) => c.channel === 'settings:update')?.req).toEqual({ folderPath: SIMS_FOLDER })
+    )
+    expect(within(results).getByText('Selected')).toBeInTheDocument()
+  })
+
+  it('handles disabled 3D tools and unavailable/failing hardware or AI status calmly without blocking', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard(
+      {
+        'locate:run': () => Promise.reject(new Error('permission denied')),
+        'assist:status': { key: 'encryption-unavailable', offer: 'hide', plan: 'unavailable' }
+      },
+      { studio3dEnabled: false }
+    )
+
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+
+    const results = await screen.findByTestId('wizard-pc-results')
+    expect(within(results).getByText("Couldn't check")).toBeInTheDocument()
+    expect(within(results).getByText('3D tools off')).toBeInTheDocument()
+    expect(api.calls.some((c) => c.channel === 'studio3d:pc-check')).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+    expect(await screen.findByText('ChatGPT sign-in is unavailable in this installation')).toBeInTheDocument()
+    expect(screen.queryByAltText('Sign in with ChatGPT')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: /continue without signing in/i }))
+    expect(screen.getByText('Make furniture is currently off')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /open make furniture/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /go to check-up/i })).toBeInTheDocument()
+  })
+
+  it('supports optional ChatGPT two-step consent flow (connect -> allow plan usage -> ready)', async () => {
+    const user = userEvent.setup()
+    let currentPlan: PlanState = 'disconnected'
+    const { api } = renderWizard({
+      'assist:status': () => ({ key: 'not-set', offer: 'hide', plan: currentPlan }),
+      'assist:plan': (action) => {
+        if (action === 'connect') {
+          currentPlan = 'permission'
+          return 'permission'
+        }
+        if (action === 'enable') {
+          currentPlan = 'ready'
+          return 'ready'
+        }
+        return currentPlan
+      }
+    })
+
+    await user.click(screen.getByRole('button', { name: /ai helpers/i }))
+    const signInBtn = await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
+    await user.click(signInBtn)
+
+    const allowBtn = await screen.findByRole('button', { name: 'Allow plan usage' })
+    await user.click(allowBtn)
+
+    expect(await screen.findByText('Connected · Plan usage enabled')).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'assist:plan').map((c) => c.req)).toEqual(['connect', 'enable'])
+  })
+
+  it('persists only minimal local flags, supports Back, Resume, Reopen via About, and completes to Make furniture', async () => {
+    const user = userEvent.setup()
+    const first = renderWizard()
+
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    await user.click(screen.getByRole('button', { name: /skip check & continue/i }))
+
+    const storedRaw = window.localStorage.getItem(SETUP_WIZARD_STORAGE_KEY)
+    expect(storedRaw).toBe(JSON.stringify({ status: 'in-progress', step: 'ai' }))
+    first.unmount()
+
+    // Reopen fresh instance: resumes at Step 3 (ai) with resumed banner, and Back goes to Step 2
+    const resumed = renderWizard()
+    expect(screen.getByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(screen.getByTestId('wizard-resumed-banner')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /^back$/i }))
+    expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /first object/i }))
+    await user.click(screen.getByRole('button', { name: /open make furniture/i }))
+    expect(await screen.findByTestId('current-route')).toHaveTextContent('studio3d')
+    expect(window.localStorage.getItem(SETUP_WIZARD_STORAGE_KEY)).toBe(
+      JSON.stringify({ status: 'done', step: 'first-object' })
+    )
+    resumed.unmount()
+
+    // Reopen from About works for existing/completed users too
+    const aboutApi = fakeApi({
+      'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER },
+      'assist:status': { key: 'not-set', offer: 'hide', plan: 'disconnected' }
+    })
+    render(
+      <ApiProvider value={aboutApi}>
+        <App initialRoute={{ screen: 'about' }} />
+      </ApiProvider>
+    )
+    const openGuideBtn = await screen.findByRole('button', { name: /open setup guide/i })
+    await user.click(openGuideBtn)
+    expect(await screen.findByTestId('setup-wizard')).toBeInTheDocument()
+    expect(screen.getByTestId('wizard-step-welcome')).toBeInTheDocument()
+  })
+
+  it('shows Resume setup guide in About when paused mid-wizard and survives blocked localStorage', async () => {
+    const user = userEvent.setup()
+    saveWizardProgress('pc')
+
+    const api = fakeApi({
+      'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER }
+    })
+    const view = render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'about' }} />
+      </ApiProvider>
+    )
+
+    const resumeBtn = await screen.findByRole('button', { name: /resume setup guide/i })
+    await user.click(resumeBtn)
+    expect(await screen.findByTestId('wizard-step-pc')).toBeInTheDocument()
+    view.unmount()
+
+    // Blocked storage still allows full in-memory navigation without throwing
+    window.localStorage.removeItem(SETUP_WIZARD_STORAGE_KEY)
+    resetWizardStateForTests()
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    renderWizard()
+    await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+    expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+  })
+})
