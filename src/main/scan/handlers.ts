@@ -12,6 +12,7 @@ import {
 import { locate } from '../locate/index.ts'
 import type { AppContext } from '../ports.ts'
 import { buildReport } from '../report/index.ts'
+import { oneAtATime } from '../safety/lock.ts'
 import { runScan, sameFolderPath } from './index.ts'
 import {
   folderFingerprint,
@@ -83,6 +84,13 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
   let scanSeq = 0
   let latestCompletedScanSeq = 0
   const latestCompletedFolderSeq = new Map<string, number>()
+  /**
+   * The last time she saved another Sims 4 folder: the check-up count then, and the folder she chose. A check-up that
+   * started by then, of any other folder, is never published, so nothing acts on the folder she just moved away from.
+   */
+  let folderSwitch: { atSeq: number; folder: string } | null = null
+  /** Settings are read, changed and written one save at a time, so one save never undoes another. */
+  const settingsLock = {}
 
   async function withFolderSnapshotLock<T>(folderHash: string, task: () => Promise<T>): Promise<T> {
     const prev = snapshotTails.get(folderHash) ?? Promise.resolve()
@@ -120,44 +128,59 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
         throw new Error('folderPath must be text or null')
       }
 
-      const current = await readSettings(settingsPath)
-      const next: Settings = { ...current }
-      if (welcome !== undefined) {
-        next.welcome = welcome
-      }
-      if (folderPath === null) {
-        next.folderPath = null
-      } else if (typeof folderPath === 'string') {
+      // Her folders are looked for before the save waits its turn, so a quick save (Skip setup) never waits on it.
+      let chosenFolder: string | null | undefined = folderPath === null ? null : undefined
+      if (typeof folderPath === 'string') {
         const located = await runLocate(ctx)
         const matched = located.folders.find((f) => sameFolderPath(f.path, folderPath))
         if (!matched) {
           throw new Error('Selected folder was not found among your Sims 4 folders')
         }
-        next.folderPath = matched.path
+        chosenFolder = matched.path
       }
 
-      const gateResult = await ctx.gate.run({
-        reason: 'state',
-        folderPath: null,
-        ops: [
-          { op: 'mkdir', path: ctx.paths.stateDir },
-          {
-            op: 'write',
-            path: settingsPath,
-            data: `${JSON.stringify(next, null, 2)}\n`,
-            mode: 'replace'
+      return await oneAtATime(settingsLock, async () => {
+        const current = await readSettings(settingsPath)
+        const next: Settings = { ...current }
+        if (welcome !== undefined) {
+          next.welcome = welcome
+        }
+        if (chosenFolder !== undefined) {
+          next.folderPath = chosenFolder
+        }
+
+        const gateResult = await ctx.gate.run({
+          reason: 'state',
+          folderPath: null,
+          ops: [
+            { op: 'mkdir', path: ctx.paths.stateDir },
+            {
+              op: 'write',
+              path: settingsPath,
+              data: `${JSON.stringify(next, null, 2)}\n`,
+              mode: 'replace'
+            }
+          ]
+        })
+
+        if (gateResult.status === 'refused') {
+          throw new Error(`Could not save settings: ${gateResult.refusal.reason}`)
+        }
+        if (gateResult.status === 'failed') {
+          throw new Error(`Could not save settings: ${gateResult.detail}`)
+        }
+
+        // Another folder is saved: the check-up of the old one (and any still running) must not be acted on.
+        if (typeof chosenFolder === 'string') {
+          const scanned = ctx.session.scan
+          if (scanned && !sameFolderPath(scanned.folder.path, chosenFolder)) {
+            ctx.session.scan = null
           }
-        ]
+          folderSwitch = { atSeq: scanSeq, folder: chosenFolder }
+        }
+
+        return next
       })
-
-      if (gateResult.status === 'refused') {
-        throw new Error(`Could not save settings: ${gateResult.refusal.reason}`)
-      }
-      if (gateResult.status === 'failed') {
-        throw new Error(`Could not save settings: ${gateResult.detail}`)
-      }
-
-      return next
     },
 
     async 'locate:run'() {
@@ -180,6 +203,14 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
       }
 
       const symptom: Symptom = VALID_SYMPTOMS.has(req.symptom) ? req.symptom : 'not-sure'
+      // She saved another folder after this check-up started: its look is of the folder she moved away from.
+      const folderSwitchedAway = (): boolean =>
+        folderSwitch !== null && seq <= folderSwitch.atSeq && !sameFolderPath(folder.path, folderSwitch.folder)
+      const switchedAway = {
+        status: 'failed',
+        why: 'unexpected',
+        detail: 'You chose another Sims 4 folder while the check-up was running. Try checking again.'
+      } as const
 
       let lastStage: Progress['stage'] | null = null
       let lastEmitMs = -Infinity
@@ -228,6 +259,9 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
           if (changedSince()) {
             return { kind: 'retry' as const }
           }
+          if (folderSwitchedAway()) {
+            return { kind: 'switched' as const }
+          }
           const completedForFolder = latestCompletedFolderSeq.get(folderHash) ?? 0
           if (seq < completedForFolder) {
             return { kind: 'stale' as const, changes: null }
@@ -260,6 +294,11 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
             await putBack()
             return { kind: 'retry' as const }
           }
+          // Never the baseline nor published: she saved another folder while this look was being saved.
+          if (folderSwitchedAway()) {
+            await putBack()
+            return { kind: 'switched' as const }
+          }
           // Accepted: with no await after the last check, the seq moves, the look is published, and the folder is
           // marked as having its accepted look saved. A change to her files that starts now waits for that save, so
           // the save never runs across a change and a thrown-away look is never on disk as accepted, even across a
@@ -281,6 +320,9 @@ export function scanHandlers(ctx: AppContext): Handlers<ScanChannel> {
             endSnapshotCommit(ctx, folder.path)
           }
         })
+        // A folder switch can also finish during the accepted snapshot write. Returning the old
+        // scan would put it back on the screen after the folder save cleared both sessions.
+        if (outcome.kind === 'switched' || folderSwitchedAway()) return switchedAway
         if (outcome.kind === 'retry') {
           continue
         }

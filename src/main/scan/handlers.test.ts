@@ -1304,4 +1304,201 @@ describe('scanHandlers', () => {
       expect(inventoryCalls).toHaveLength(3)
     })
   })
+
+  describe('choosing another Sims 4 folder (setup guide or folder picker)', () => {
+    /** Adds a second, OneDrive Sims 4 folder next to the local one, so locate() finds both. */
+    async function makeLocalAndOneDriveEnv() {
+      const env = await makeFixtureEnv()
+      const oneDriveRoot = join(env.root, 'Users', 'Lila', 'OneDrive')
+      const oneDriveSims = join(oneDriveRoot, 'Documents', 'Electronic Arts', 'The Sims 4')
+      await mkdir(join(oneDriveSims, 'Mods'), { recursive: true })
+      await writeFile(join(oneDriveSims, 'Options.ini'), '[options]\nmodsdisabled = 0\n', 'utf8')
+      env.ctx.host = { ...env.ctx.host, env: { ...env.ctx.host.env, OneDrive: oneDriveRoot } }
+      return { ...env, oneDriveSims: await realpath(oneDriveSims) }
+    }
+
+    /** Pauses the next buildInventory call until the returned release() is called. */
+    function pauseNextInventory(ctx: AppContext): { started: Promise<void>; release: () => void } {
+      const original = ctx.scan.buildInventory
+      let release!: () => void
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let paused = false
+      ctx.scan.buildInventory = async (...args) => {
+        if (!paused) {
+          paused = true
+          markStarted()
+          await gate
+        }
+        return await original(...args)
+      }
+      return { started, release }
+    }
+
+    it('drops the check-up of the old folder when she saves the other one, and keeps it when the folder is the same', async () => {
+      const { simsDir, oneDriveSims, ctx } = await makeLocalAndOneDriveEnv()
+      const handlers = scanHandlers(ctx)
+
+      const local = await handlers['scan:run']({ folderPath: simsDir, symptom: 'closes' })
+      expect(local.status).toBe('done')
+      if (local.status !== 'done') return
+      expect(ctx.session.scan).toBe(local.scan)
+
+      // Saving the same folder again keeps the check-up that is already right.
+      await handlers['settings:update']({ folderPath: simsDir })
+      expect(ctx.session.scan).toBe(local.scan)
+
+      // Saving the OneDrive folder means nothing may act on the local folder's check-up any more.
+      expect(await handlers['settings:update']({ folderPath: oneDriveSims })).toEqual({
+        welcome: 'not-seen',
+        folderPath: oneDriveSims
+      })
+      expect(ctx.session.scan).toBeNull()
+    })
+
+    it('keeps the check-up when the folder change could not be saved', async () => {
+      const { simsDir, oneDriveSims, ctx } = await makeLocalAndOneDriveEnv()
+      const handlers = scanHandlers(ctx)
+      const local = await handlers['scan:run']({ folderPath: simsDir, symptom: 'closes' })
+      if (local.status !== 'done') throw new Error('scan failed')
+
+      const realGate = ctx.gate
+      ctx.gate = {
+        async run(request) {
+          if (request.reason === 'state') return { status: 'failed', opsDone: 0, detail: 'disk full' }
+          return await realGate.run(request)
+        }
+      }
+      await expect(handlers['settings:update']({ folderPath: oneDriveSims })).rejects.toThrow(/disk full/)
+      expect(ctx.session.scan).toBe(local.scan)
+
+      // A folder that is not one of hers is refused before anything changes.
+      await expect(handlers['settings:update']({ folderPath: '/not/a/sims/folder' })).rejects.toThrow()
+      expect(ctx.session.scan).toBe(local.scan)
+    })
+
+    it('never publishes a check-up of the old folder that was still running when she chose the other one', async () => {
+      const { simsDir, oneDriveSims, ctx } = await makeLocalAndOneDriveEnv()
+      const handlers = scanHandlers(ctx)
+
+      const paused = pauseNextInventory(ctx)
+      const oldLook = handlers['scan:run']({ folderPath: simsDir, symptom: 'closes' })
+      await paused.started
+
+      await handlers['settings:update']({ folderPath: oneDriveSims })
+      paused.release()
+
+      const result = await oldLook
+      expect(result.status).toBe('failed')
+      expect(ctx.session.scan).toBeNull()
+
+      // A check-up she starts afterwards is published as usual, even of the old folder (an explicit re-check).
+      const again = await handlers['scan:run']({ folderPath: simsDir, symptom: 'closes' })
+      expect(again.status).toBe('done')
+      if (again.status !== 'done') return
+      expect(ctx.session.scan).toBe(again.scan)
+    })
+
+    it('does not return the old scan if the folder changes during the final snapshot write', async () => {
+      const { simsDir, oneDriveSims, ctx } = await makeLocalAndOneDriveEnv()
+      const handlers = scanHandlers(ctx)
+      const gate = ctx.gate
+      let switched = false
+      ctx.gate = {
+        async run(request) {
+          // The accepted snapshot is saved after the session is updated, before the IPC call returns.
+          if (!switched && ctx.session.scan?.folder.path === simsDir) {
+            switched = true
+            await handlers['settings:update']({ folderPath: oneDriveSims })
+          }
+          return gate.run(request)
+        }
+      }
+
+      const result = await handlers['scan:run']({ folderPath: simsDir, symptom: 'closes' })
+      expect(switched).toBe(true)
+      expect(ctx.session.scan).toBeNull()
+      expect(result.status).toBe('failed')
+    })
+
+    it('still publishes a running check-up of the folder she just chose', async () => {
+      const { oneDriveSims, ctx } = await makeLocalAndOneDriveEnv()
+      const handlers = scanHandlers(ctx)
+
+      const paused = pauseNextInventory(ctx)
+      const look = handlers['scan:run']({ folderPath: oneDriveSims, symptom: 'closes' })
+      await paused.started
+
+      await handlers['settings:update']({ folderPath: oneDriveSims })
+      paused.release()
+
+      const result = await look
+      expect(result.status).toBe('done')
+      if (result.status !== 'done') return
+      expect(ctx.session.scan).toBe(result.scan)
+    })
+  })
+
+  describe('settings saved one after another', () => {
+    it('never loses welcome=seen saved while a folder save is still looking for her folders', async () => {
+      const { simsDir, ctx } = await makeFixtureEnv()
+      let releaseLocate!: () => void
+      const locateHeld = new Promise<void>((resolve) => {
+        releaseLocate = resolve
+      })
+      let markLocating!: () => void
+      const locating = new Promise<void>((resolve) => {
+        markLocating = resolve
+      })
+      let held = false
+      ctx.host = {
+        ...ctx.host,
+        async listProcesses() {
+          if (!held) {
+            held = true
+            markLocating()
+            await locateHeld
+          }
+          return []
+        }
+      }
+      const handlers = scanHandlers(ctx)
+
+      const folderSave = handlers['settings:update']({ folderPath: simsDir })
+      await locating
+      // She clicks Skip while the folder save is still finding her folders: this save must not wait on that look.
+      const skipSave = await handlers['settings:update']({ welcome: 'seen' })
+      expect(skipSave.welcome).toBe('seen')
+      releaseLocate()
+      expect(await folderSave).toEqual({ welcome: 'seen', folderPath: simsDir })
+
+      expect(await handlers['settings:get']()).toEqual({ welcome: 'seen', folderPath: simsDir })
+    })
+
+    it('a save that fails does not hold up the next one', async () => {
+      const { simsDir, ctx } = await makeFixtureEnv()
+      const realGate = ctx.gate
+      let calls = 0
+      ctx.gate = {
+        async run(request) {
+          calls += 1
+          if (calls === 1) throw new Error('gate crashed')
+          return await realGate.run(request)
+        }
+      }
+      const handlers = scanHandlers(ctx)
+
+      await expect(handlers['settings:update']({ welcome: 'seen' })).rejects.toThrow('gate crashed')
+      expect(await handlers['settings:update']({ folderPath: simsDir })).toEqual({
+        welcome: 'not-seen',
+        folderPath: simsDir
+      })
+      expect(await handlers['settings:update']({ welcome: 'seen' })).toEqual({ welcome: 'seen', folderPath: simsDir })
+    })
+  })
 })

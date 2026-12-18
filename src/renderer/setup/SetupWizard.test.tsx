@@ -1,11 +1,12 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LocateView, PlanState, StartupRecovery, Studio3dAddonStatus } from '../../shared/model.ts'
+import type { LocateView, PlanState, Scan, Settings, StartupRecovery, Studio3dAddonStatus } from '../../shared/model.ts'
+import { sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { App } from '../App.tsx'
 import { NavProvider, useNav, type Route } from '../nav.tsx'
-import { SessionProvider } from '../session.tsx'
+import { SessionProvider, useSession } from '../session.tsx'
 import { fakeApi, sampleStudio3dPcCheck, type FakeApiAnswers } from '../testing/fake-api.ts'
 import { SetupWizard, type SetupWizardProps } from './SetupWizard.tsx'
 import { resetWizardStateForTests, saveWizardProgress, SETUP_WIZARD_STORAGE_KEY } from './wizard-state.ts'
@@ -25,17 +26,49 @@ afterEach(() => {
   cleanup()
 })
 
-function WizardHarness({ props }: { props?: SetupWizardProps }) {
-  const { route } = useNav()
+function SessionProbe() {
+  const { scan } = useSession()
+  return <output data-testid="session-scan-folder">{scan ? scan.folder.path : 'none'}</output>
+}
+
+function WizardHarness({ props, unmountOnLeave }: { props?: SetupWizardProps; unmountOnLeave?: boolean }) {
+  const { route, go } = useNav()
+  const onWizardRoute = route.screen === 'welcome' || route.screen === 'setup-wizard'
   return (
     <div>
-      <SetupWizard {...props} />
+      {!unmountOnLeave || onWizardRoute ? <SetupWizard {...props} /> : null}
+      {unmountOnLeave && (
+        <button type="button" onClick={() => go({ screen: 'about' })}>
+          Leave for About
+        </button>
+      )}
       <output data-testid="current-route">{route.screen}</output>
+      <SessionProbe />
     </div>
   )
 }
 
-function renderWizard(answers: FakeApiAnswers = {}, props?: SetupWizardProps, initialRoute: Route = { screen: 'welcome' }) {
+function scanOf(folderPath: string): Scan {
+  return sampleScan({ folder: { path: folderPath, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') } })
+}
+
+/** A settings:update answer that waits until the test resolves or rejects it. */
+function deferredSettingsUpdate() {
+  const pending: Array<{ req: Partial<Settings>; resolve: (value: Settings) => void; reject: (err: Error) => void }> = []
+  const answer = (req: Partial<Settings>) =>
+    new Promise<Settings>((resolve, reject) => {
+      pending.push({ req, resolve, reject })
+    })
+  return { pending, answer }
+}
+
+function renderWizard(
+  answers: FakeApiAnswers = {},
+  props?: SetupWizardProps,
+  initialRoute: Route = { screen: 'welcome' },
+  initialScan: Scan | null = null,
+  unmountOnLeave = false
+) {
   const api = fakeApi({
     'settings:get': { welcome: 'not-seen', folderPath: null },
     'settings:update': (req) => ({ welcome: 'seen', folderPath: null, ...req }),
@@ -44,9 +77,9 @@ function renderWizard(answers: FakeApiAnswers = {}, props?: SetupWizardProps, in
   })
   const view = render(
     <ApiProvider value={api}>
-      <SessionProvider>
+      <SessionProvider initialScan={initialScan}>
         <NavProvider initial={initialRoute}>
-          <WizardHarness props={props} />
+          <WizardHarness props={props} unmountOnLeave={unmountOnLeave} />
         </NavProvider>
       </SessionProvider>
     </ApiProvider>
@@ -387,7 +420,7 @@ describe('First-run setup wizard', () => {
     await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
     await screen.findByTestId('wizard-pc-results')
 
-    // Read-only detection itself must never write settings.json
+    // Detection itself must never write settings.json (the PC check keeps its own state in app data)
     expect(first.api.calls.filter((c) => c.channel === 'settings:update')).toEqual([])
     expect(storedSettings.folderPath).toBeNull()
 
@@ -576,5 +609,203 @@ describe('First-run setup wizard', () => {
     renderWizard()
     await user.click(screen.getByRole('button', { name: /start guided setup/i }))
     expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+  })
+
+  describe('regressions found in review (PR 134)', () => {
+    const twoFolders: LocateView = {
+      folders: [
+        { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
+        { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
+      ],
+      game: null,
+      gameRunning: 'not-running'
+    }
+    const oneFolder: LocateView = {
+      folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
+      game: null,
+      gameRunning: 'not-running'
+    }
+    const pathButton = (folder: string) => new RegExp(folder.replace(/\\/g, '\\\\'))
+
+    it('drops the check-up of the old folder when she reopens setup and chooses the other folder', async () => {
+      const user = userEvent.setup()
+      renderWizard(
+        {
+          'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER },
+          'locate:run': twoFolders,
+          'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+          'studio3d:addon-status': tightLocalAddonStatus()
+        },
+        { mode: 'reopen' },
+        { screen: 'setup-wizard' },
+        scanOf(SIMS_FOLDER)
+      )
+      expect(screen.getByTestId('session-scan-folder')).toHaveTextContent(SIMS_FOLDER)
+
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+      const results = await screen.findByTestId('wizard-pc-results')
+
+      // Choosing the folder the check-up already covers keeps it.
+      await user.click(within(results).getByRole('button', { name: pathButton(SIMS_FOLDER) }))
+      await waitFor(() => expect(within(results).getByText('Selected')).toBeInTheDocument())
+      expect(screen.getByTestId('session-scan-folder')).toHaveTextContent(SIMS_FOLDER)
+
+      // Choosing the OneDrive folder means nothing may act on the local folder's check-up any more.
+      await user.click(within(results).getByRole('button', { name: pathButton(ONEDRIVE_FOLDER) }))
+      await waitFor(() => expect(screen.getByTestId('session-scan-folder')).toHaveTextContent('none'))
+    })
+
+    it('drops the old check-up even when the folder save finishes after she has left setup', async () => {
+      const user = userEvent.setup()
+      const save = deferredSettingsUpdate()
+      renderWizard(
+        {
+          'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER },
+          'settings:update': save.answer,
+          'locate:run': twoFolders,
+          'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+          'studio3d:addon-status': tightLocalAddonStatus()
+        },
+        { mode: 'reopen' },
+        { screen: 'setup-wizard' },
+        scanOf(SIMS_FOLDER),
+        true
+      )
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+      const results = await screen.findByTestId('wizard-pc-results')
+      await user.click(within(results).getByRole('button', { name: pathButton(ONEDRIVE_FOLDER) }))
+      await waitFor(() => expect(save.pending).toHaveLength(1))
+
+      // She leaves through the app's own navigation, so setup is gone before the save answers.
+      await user.click(screen.getByRole('button', { name: /leave for about/i }))
+      expect(screen.getByTestId('current-route')).toHaveTextContent('about')
+      expect(screen.queryByTestId('setup-wizard')).toBeNull()
+      expect(screen.getByTestId('session-scan-folder')).toHaveTextContent(SIMS_FOLDER)
+      await act(async () => {
+        save.pending[0]!.resolve({ welcome: 'seen', folderPath: ONEDRIVE_FOLDER })
+      })
+      await waitFor(() => expect(screen.getByTestId('session-scan-folder')).toHaveTextContent('none'))
+    })
+
+    it('a step link clicked while the folder save is pending wins, and the late save never pulls her forward', async () => {
+      const user = userEvent.setup()
+      const save = deferredSettingsUpdate()
+      renderWizard({
+        'settings:update': save.answer,
+        'locate:run': oneFolder,
+        'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+        'studio3d:addon-status': tightLocalAddonStatus()
+      })
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+      await screen.findByTestId('wizard-pc-results')
+      await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+      await waitFor(() => expect(save.pending).toHaveLength(1))
+
+      await user.click(within(screen.getByRole('navigation', { name: /setup steps/i })).getByRole('button', { name: /welcome/i }))
+      expect(screen.getByTestId('wizard-step-welcome')).toBeInTheDocument()
+
+      await act(async () => {
+        save.pending[0]!.resolve({ welcome: 'not-seen', folderPath: SIMS_FOLDER })
+      })
+      expect(screen.getByTestId('wizard-step-welcome')).toBeInTheDocument()
+      expect(window.localStorage.getItem(SETUP_WIZARD_STORAGE_KEY)).toBe(
+        JSON.stringify({ status: 'in-progress', step: 'welcome' })
+      )
+    })
+
+    it('a step link forward while the save is pending waits for it, and stays on Step 2 when it fails', async () => {
+      const user = userEvent.setup()
+      const save = deferredSettingsUpdate()
+      renderWizard({
+        'settings:update': save.answer,
+        'locate:run': oneFolder,
+        'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+        'studio3d:addon-status': tightLocalAddonStatus()
+      })
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+      await screen.findByTestId('wizard-pc-results')
+      await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+      await waitFor(() => expect(save.pending).toHaveLength(1))
+
+      const steps = within(screen.getByRole('navigation', { name: /setup steps/i }))
+      await user.click(steps.getByRole('button', { name: /first object/i }))
+      expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+
+      await act(async () => {
+        save.pending[0]!.reject(new Error('disk full'))
+      })
+      expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't save/i)
+      expect(screen.getByTestId('wizard-step-pc')).toBeInTheDocument()
+      expect(save.pending).toHaveLength(1)
+    })
+
+    it('Skip while the folder save is pending stays skipped and sends welcome=seen without waiting for the folder', async () => {
+      const user = userEvent.setup()
+      const save = deferredSettingsUpdate()
+      const { api } = renderWizard({
+        'settings:update': save.answer,
+        'locate:run': oneFolder,
+        'studio3d:pc-check': sampleStudio3dPcCheck({ tier: 'procedural-only', freeDiskGB: 80 }),
+        'studio3d:addon-status': tightLocalAddonStatus()
+      })
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      await user.click(screen.getByRole('button', { name: /check my sims folder & pc/i }))
+      await screen.findByTestId('wizard-pc-results')
+      await user.click(screen.getByRole('button', { name: /next: ai helpers/i }))
+      await waitFor(() => expect(save.pending).toHaveLength(1))
+
+      await user.click(screen.getByRole('button', { name: /skip setup/i }))
+      // welcome=seen goes out at once, so closing the app now still never reopens first run.
+      await waitFor(() => expect(save.pending).toHaveLength(2))
+      expect(screen.getByTestId('current-route')).toHaveTextContent('welcome')
+      await act(async () => {
+        save.pending[1]!.resolve({ welcome: 'seen', folderPath: null })
+      })
+      await act(async () => {
+        save.pending[0]!.resolve({ welcome: 'seen', folderPath: SIMS_FOLDER })
+      })
+      await waitFor(() => expect(screen.getByTestId('current-route')).toHaveTextContent('what-happened'))
+
+      expect(api.calls.filter((c) => c.channel === 'settings:update').map((c) => c.req)).toEqual([
+        { folderPath: SIMS_FOLDER },
+        { welcome: 'seen' }
+      ])
+      expect(window.localStorage.getItem(SETUP_WIZARD_STORAGE_KEY)).toBe(
+        JSON.stringify({ status: 'skipped', step: 'pc' })
+      )
+    })
+
+    it('says before the click that the PC check is saved and may send Tyler a short PC summary', async () => {
+      const user = userEvent.setup()
+      const { api } = renderWizard()
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+
+      const step = screen.getByTestId('wizard-step-pc')
+      expect(api.calls.some((c) => c.channel === 'studio3d:pc-check')).toBe(false)
+      const notice = within(step).getByTestId('wizard-pc-report-notice')
+      expect(within(step).getByRole('button', { name: /check my Sims folder/i })).toHaveAccessibleDescription(
+        /Sims Helper Mods.*Tyler/i
+      )
+      expect(notice).toHaveTextContent(/saves the result on this PC/i)
+      expect(notice).toHaveTextContent(/Sims Helper Mods/i)
+      expect(notice).toHaveTextContent(/Tyler/i)
+      expect(notice).toHaveTextContent(/never your name, files, mods or saves/i)
+
+      // Nothing on Step 2 promises the check is read-only or changes nothing.
+      expect(within(step).queryByText(/read-only/i)).toBeNull()
+      expect(within(step).queryByText(/nothing is downloaded or changed/i)).toBeNull()
+      expect(within(step).queryByText(/only reads/i)).toBeNull()
+    })
+
+    it('does not mention a PC report when the 3D tools (and so the PC check) are off', async () => {
+      const user = userEvent.setup()
+      renderWizard({}, { studio3dEnabled: false })
+      await user.click(screen.getByRole('button', { name: /start guided setup/i }))
+      expect(screen.queryByTestId('wizard-pc-report-notice')).toBeNull()
+    })
   })
 })

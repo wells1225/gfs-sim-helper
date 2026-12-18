@@ -44,6 +44,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Separator } from '../components/ui/separator.tsx'
 import { cn } from '../lib/utils.ts'
 import { useNav } from '../nav.tsx'
+import { useSession } from '../session.tsx'
 import { formatSize } from '../studio3d/setup/words.ts'
 import {
   buildHardwareSummary,
@@ -142,6 +143,7 @@ export interface SetupWizardProps {
 export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_READY }: SetupWizardProps) {
   const api = useApi()
   const { go } = useNav()
+  const { setScan } = useSession()
 
   const initialPersisted = useRef(getWizardState())
   const resumedFromStep =
@@ -166,6 +168,10 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const exitBusyRef = useRef(false)
   const detectBusyRef = useRef(false)
   const folderBusyRef = useRef(false)
+  /** The folder save still running: resolves to the saved folder, or null when it failed. */
+  const folderSaveRef = useRef<Promise<string | null> | null>(null)
+  /** Bumped by every step move and by leaving setup, so a move that waited on a folder save never lands late. */
+  const navTokenRef = useRef(0)
   const planBusyActionRef = useRef<PlanAction | null>(null)
   const planSeqRef = useRef(0)
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
@@ -231,6 +237,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   }, [api, plan, planBusy, step, assistStatus])
 
   const moveToStep = useCallback((next: WizardStepId) => {
+    // Leaving setup has already recorded where she left it; a late step move must not mark it in progress again.
+    if (exitBusyRef.current) return
+    navTokenRef.current += 1
     hasNavigatedStepRef.current = true
     setResumedBanner(false)
     saveWizardProgress(next)
@@ -248,6 +257,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     async (outcome: 'done' | 'skipped', locateNow: boolean) => {
       if (exitBusyRef.current) return
       exitBusyRef.current = true
+      navTokenRef.current += 1
       setExiting(true)
       try {
         if (outcome === 'done') {
@@ -255,14 +265,17 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
         } else {
           markWizardSkipped(step)
         }
-        if (mode === 'first-run') {
-          await api.invoke('settings:update', { welcome: 'seen' }).catch(() => null)
-        }
+        // Sent at once (main saves settings one at a time, so a folder save still running never undoes it), then a
+        // folder save she started is waited for, so the check-up opens on the folder she chose.
+        const welcomeSave =
+          mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
+        const savedFolder = folderSaveRef.current ? await folderSaveRef.current : null
+        await welcomeSave
         if (mode === 'reopen' && outcome === 'skipped') {
           if (mountedRef.current) go({ screen: 'about' })
           return
         }
-        if (selectedFolder !== null) {
+        if (selectedFolder !== null || savedFolder !== null) {
           if (mountedRef.current) go({ screen: 'what-happened' })
           return
         }
@@ -296,12 +309,14 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const finishToStudio3d = useCallback(async () => {
     if (exitBusyRef.current || !studio3dEnabled) return
     exitBusyRef.current = true
+    navTokenRef.current += 1
     setExiting(true)
     try {
       markWizardDone()
-      if (mode === 'first-run') {
-        await api.invoke('settings:update', { welcome: 'seen' }).catch(() => null)
-      }
+      const welcomeSave =
+        mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
+      if (folderSaveRef.current) await folderSaveRef.current
+      await welcomeSave
       if (mountedRef.current) {
         go({ screen: 'studio3d' })
       }
@@ -375,33 +390,52 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
       if (folderBusyRef.current) return false
       folderBusyRef.current = true
       setFolderSaveState('saving')
-      try {
-        const updated = await api.invoke('settings:update', { folderPath })
-        if (!mountedRef.current) return false
-        setSelectedFolder(updated.folderPath ?? folderPath)
-        setFolderSaveState('saved')
-        return true
-      } catch {
-        if (mountedRef.current) setFolderSaveState('error')
-        return false
-      } finally {
+      const save = (async (): Promise<string | null> => {
+        try {
+          const updated = await api.invoke('settings:update', { folderPath })
+          const saved = updated.folderPath ?? folderPath
+          // A check-up of another folder must not be acted on any more, even if she has already left setup.
+          setScan((prev) => (prev !== null && !sameFolderPath(prev.folder.path, saved) ? null : prev))
+          if (mountedRef.current) {
+            setSelectedFolder(saved)
+            setFolderSaveState('saved')
+          }
+          return saved
+        } catch {
+          if (mountedRef.current) setFolderSaveState('error')
+          return null
+        }
+      })()
+      folderSaveRef.current = save
+      void save.then(() => {
+        if (folderSaveRef.current === save) folderSaveRef.current = null
         folderBusyRef.current = false
-      }
+      })
+      const saved = await save
+      return saved !== null && mountedRef.current
     },
-    [api]
+    [api, setScan]
   )
 
   const navigateStep = useCallback(
     async (target: WizardStepId, options?: { skipFolderSave?: boolean }) => {
+      if (exitBusyRef.current) return
+      const token = ++navTokenRef.current
       const movingForwardFromPc = step === 'pc' && stepIndexOf(target) > stepIndexOf('pc')
       const singleFolder =
         detection.kind === 'done' && detection.settingsKnown && detection.located?.folders.length === 1
           ? detection.located.folders[0]!
           : null
 
-      if (movingForwardFromPc && !options?.skipFolderSave && singleFolder !== null && selectedFolder === null) {
+      const pendingSave = folderSaveRef.current
+      if (movingForwardFromPc && pendingSave !== null) {
+        // A folder save is still running: wait for it, and stay on Step 2 (which shows the error) if it failed.
+        const saved = await pendingSave
+        if (!mountedRef.current || navTokenRef.current !== token) return
+        if (saved === null && !options?.skipFolderSave) return
+      } else if (movingForwardFromPc && !options?.skipFolderSave && singleFolder !== null && selectedFolder === null) {
         const saved = await pickSimsFolder(singleFolder.path)
-        if (!saved || !mountedRef.current) return
+        if (!saved || !mountedRef.current || navTokenRef.current !== token) return
       }
       moveToStep(target)
     },
@@ -615,7 +649,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
           <CardHeader className="gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Badge variant="info">Step 2 of 4 · Optional check</Badge>
-              <span className="text-xs text-muted-foreground">Read-only · Zero downloads</span>
+              <span className="text-xs text-muted-foreground">Zero downloads · Never changes your game</span>
             </div>
             <h1
               ref={stepHeadingRef}
@@ -625,12 +659,29 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               Check your Sims 4 folder &amp; PC
             </h1>
             <CardDescription>
-              When you click below, Sims Helper looks for your Sims 4 installation and checks what 3D tools fit this
-              PC. Nothing is downloaded or changed.
+              When you click below, Sims Helper looks for your Sims 4 installation
+              {studio3dEnabled ? ' and checks what 3D tools fit this PC' : ''}. Nothing is downloaded, and your game
+              folders and saves are never changed.
             </CardDescription>
           </CardHeader>
 
           <CardContent className="gap-4">
+            {studio3dEnabled && (
+              <div
+                className="flex items-start gap-2.5 rounded-lg border border-border/80 bg-background/60 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground"
+                id="wizard-pc-report-notice"
+                data-testid="wizard-pc-report-notice"
+              >
+                <Cpu className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                <p>
+                  <span className="font-medium text-foreground">Sims Helper saves the result on this PC.</span> If your{' '}
+                  <strong>Sims Helper Mods</strong> folder is connected, the first check also shares a summary with
+                  Tyler there. It includes your graphics card and driver, memory, processor, free space and recommended
+                  3D tools, never your name, files, mods or saves. Later checks share updates only when results change.
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-muted/40 p-4">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="text-sm font-semibold text-foreground">
@@ -641,13 +692,14 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                       : 'Ready when you are'}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Only reads folder locations, free disk space, and graphics info. Never scans Mods or starts a
-                  download.
+                  Looks at folder locations{studio3dEnabled ? ', free disk space, and graphics info' : ''}. Never scans
+                  Mods or starts a download.
                 </p>
               </div>
               <Button
                 type="button"
                 variant={detection.kind === 'done' ? 'outline' : 'default'}
+                aria-describedby={studio3dEnabled ? 'wizard-pc-report-notice' : undefined}
                 disabled={detection.kind === 'checking'}
                 onClick={() => void runDetection()}
               >
