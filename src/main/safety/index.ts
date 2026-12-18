@@ -5,6 +5,7 @@ import { backupInFlight, backupStatus as checkBackup, makeBackup, tracked } from
 import { listEntries } from './journal.ts'
 import { oneAtATime } from './lock.ts'
 import { pruneBackupsNow, readBackupSummary } from './prune.ts'
+import { withStoredCopyHashes } from './stored-hashes.ts'
 
 // backupStatus never waits for the lock: the gate asks it in the middle of runAction and undo.
 export async function backupStatus(deps: SafetyDeps, folderPath: string): Promise<BackupStatus> {
@@ -26,11 +27,11 @@ export async function createBackup(deps: SafetyDeps, folderPath: string, onProgr
 }
 
 export async function runAction(deps: SafetyDeps, plan: ActionPlan, onProgress?: OnProgress): Promise<FixOutcome> {
-  return await oneAtATime(deps, () => runActionNow(deps, plan, onProgress))
+  return await oneAtATime(deps, () => withStoredCopyHashes(deps.paths, () => runActionNow(deps, plan, onProgress)))
 }
 
 export async function undo(deps: SafetyDeps, entryId: string, onProgress?: OnProgress): Promise<FixOutcome> {
-  return await oneAtATime(deps, () => undoNow(deps, entryId, onProgress))
+  return await oneAtATime(deps, () => withStoredCopyHashes(deps.paths, () => undoNow(deps, entryId, onProgress)))
 }
 
 export async function listJournal(deps: SafetyDeps): Promise<JournalEntry[]> {

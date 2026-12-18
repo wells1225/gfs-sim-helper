@@ -156,8 +156,11 @@ export function extractPythonFrames(lines: readonly string[]): {
   firstFrameLineIndex: number
   lastFrameLineIndex: number
 } {
-  const allFrames: LogFrame[] = []
-  const frameHints: (string | null)[] = []
+  // Keep only the last MAX_FRAMES frames in a fixed-size ring and the MAX_MOD_HINTS most recent distinct mod hints.
+  const ring = new Array<LogFrame>(MAX_FRAMES)
+  let ringWrite = 0
+  let frameCount = 0
+  const recentHints = new Set<string>()
   let firstFrameLineIndex = -1
   let lastFrameLineIndex = -1
 
@@ -168,27 +171,37 @@ export function extractPythonFrames(lines: readonly string[]): {
     const lineNum = Number.parseInt(match[2]!, 10)
     const normalized = framePath.replaceAll('\\', '/').toLowerCase()
     const origin: 'game' | 'mod' = isGameFramePath(normalized) ? 'game' : 'mod'
-    const hint = origin === 'mod' ? normalized.replace(PY_EXTENSION_PATTERN, '') : ''
-    frameHints.push(hint.length > 0 ? hint : null)
-    allFrames.push({
+    if (origin === 'mod') {
+      const hint = normalized.replace(PY_EXTENSION_PATTERN, '')
+      if (hint.length > 0) {
+        recentHints.delete(hint)
+        recentHints.add(hint)
+        if (recentHints.size > MAX_MOD_HINTS) {
+          const oldest = recentHints.values().next()
+          if (!oldest.done) recentHints.delete(oldest.value)
+        }
+      }
+    }
+    ring[ringWrite] = {
       path: framePath,
       line: Number.isFinite(lineNum) ? lineNum : null,
       origin
-    })
+    }
+    ringWrite = (ringWrite + 1) % MAX_FRAMES
+    frameCount += 1
     if (firstFrameLineIndex === -1) firstFrameLineIndex = i
     lastFrameLineIndex = i
   }
 
-  // Hints come from every frame, not only the 60 kept: mod injectors often sit at the outer end of a long traceback.
-  // The list is capped, so it starts at the frame closest to the error and walks outward.
-  const seenHints = new Set<string>()
-  for (let i = frameHints.length - 1; i >= 0 && seenHints.size < MAX_MOD_HINTS; i -= 1) {
-    const hint = frameHints[i]
-    if (hint !== null && hint !== undefined) seenHints.add(hint)
-  }
-  const modHints = [...seenHints]
+  // Reversing the recency-ordered set yields the closest-to-error hints first, matching a backward walk from the end.
+  const modHints = [...recentHints].reverse()
 
-  const frames = allFrames.length > MAX_FRAMES ? allFrames.slice(-MAX_FRAMES) : allFrames
+  let frames: LogFrame[]
+  if (frameCount <= MAX_FRAMES) {
+    frames = ring.slice(0, frameCount)
+  } else {
+    frames = [...ring.slice(ringWrite), ...ring.slice(0, ringWrite)]
+  }
   return { frames, modHints, firstFrameLineIndex, lastFrameLineIndex }
 }
 

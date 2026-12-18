@@ -15,6 +15,7 @@ import {
 import type { CcItemSort } from '../../shared/ccv2.ts'
 import { measuringLabel } from '../../shared/copy/ccperf.ts'
 import type { FixOutcome, Progress } from '../../shared/model.ts'
+import { CountPop, Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -43,7 +44,10 @@ import {
   trayFallbackTitle,
   trayKindLabel
 } from './copy.ts'
+import { CollectionEditor, CollectionShelf, useCollections, type Collections } from './Collections.tsx'
+import { FileImpact, impactMessage } from './FileImpact.tsx'
 import { PerfBadge, PerfControls, PerfDetail, type CcWeightFilter } from './perf/index.tsx'
+import { rememberPicture, SimilarPictures } from './SimilarPictures.tsx'
 import { useVisibleThumbnails, type ThumbRequest } from './thumb-queue.ts'
 
 const PAGE_SIZE = 24
@@ -95,6 +99,7 @@ export function CcInspectorScreen() {
   const [needsScan, setNeedsScan] = useState(false)
   const [summary, setSummary] = useState<CcSnapshotSummary | null>(null)
 
+  const saved = useCollections()
   const [tab, setTab] = useState<ActiveTab>('items')
   const [page, setPage] = useState(0)
   const [searchText, setSearchText] = useState('')
@@ -124,6 +129,20 @@ export function CcInspectorScreen() {
   const [actionBanner, setActionBanner] = useState<{ variant: 'ok' | 'warn'; text: string } | null>(null)
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set())
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const mountedRef = useRef(true)
+  const buildBusyRef = useRef(false)
+  const cancelBusyRef = useRef(false)
+  const actionBusyRef = useRef(false)
+  const itemsSeqRef = useRef(0)
+  const trayListSeqRef = useRef(0)
+  const trayDetailSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Observe visible tiles so thumbnails are fetched only for tiles on screen (plan §8).
   useEffect(() => {
@@ -217,22 +236,32 @@ export function CcInspectorScreen() {
   const loadItemsPage = useCallback(
     async (snap: CcSnapshotSummary, pageNum: number, filter: CcItemFilter, itemSort: CcItemSort) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:items', {
-        snapshotId: snap.snapshotId,
-        page: pageNum,
-        pageSize: PAGE_SIZE,
-        filter,
-        ...(itemSort !== 'default' && snap.perf.state === 'on' ? { sort: itemSort } : {})
-      })
-      if (res.status === 'ok') {
-        setItemsTotal(res.total)
-        setItems(res.items)
-        const map: Record<string, CcPackage> = {}
-        for (const p of res.packages) map[p.id] = p
-        setPackagesById(map)
-      } else if (res.status === 'stale') {
-        setSummary(null)
-        setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+      const seq = ++itemsSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:items', {
+          snapshotId: snap.snapshotId,
+          page: pageNum,
+          pageSize: PAGE_SIZE,
+          filter,
+          ...(itemSort !== 'default' && snap.perf.state === 'on' ? { sort: itemSort } : {})
+        })
+        if (!mountedRef.current || itemsSeqRef.current !== seq) return
+        if (res.status === 'ok') {
+          setItemsTotal(res.total)
+          setItems(res.items)
+          const map: Record<string, CcPackage> = {}
+          for (const p of res.packages) map[p.id] = p
+          setPackagesById(map)
+        } else if (res.status === 'stale') {
+          setSummary(null)
+          setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+        }
+      } catch {
+        if (!mountedRef.current || itemsSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load this page of custom content right now. Try refreshing in a moment.'
+        })
       }
     },
     [api]
@@ -241,11 +270,21 @@ export function CcInspectorScreen() {
   const loadTrayList = useCallback(
     async (snap: CcSnapshotSummary) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId })
-      if (res.status === 'ok' && 'trayItems' in res) {
-        setTrayItems(res.trayItems)
-      } else if (res.status === 'stale') {
-        setSummary(null)
+      const seq = ++trayListSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId })
+        if (!mountedRef.current || trayListSeqRef.current !== seq) return
+        if (res.status === 'ok' && 'trayItems' in res) {
+          setTrayItems(res.trayItems)
+        } else if (res.status === 'stale') {
+          setSummary(null)
+        }
+      } catch {
+        if (!mountedRef.current || trayListSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load your saved Library list right now. Try refreshing in a moment.'
+        })
       }
     },
     [api]
@@ -254,21 +293,31 @@ export function CcInspectorScreen() {
   const loadTrayDetail = useCallback(
     async (snap: CcSnapshotSummary, trayId: string) => {
       if (!api) return
-      const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId, trayId })
-      if (res.status === 'ok' && 'trayItem' in res) {
-        const map: Record<string, CcPackage> = {}
-        for (const p of res.packages) map[p.id] = p
-        setTrayDetail({
-          trayItem: res.trayItem,
-          items: res.items,
-          packages: map,
-          truncated: res.truncated
+      const seq = ++trayDetailSeqRef.current
+      try {
+        const res = await api.invoke('ccinspector:tray', { snapshotId: snap.snapshotId, trayId })
+        if (!mountedRef.current || trayDetailSeqRef.current !== seq) return
+        if (res.status === 'ok' && 'trayItem' in res) {
+          const map: Record<string, CcPackage> = {}
+          for (const p of res.packages) map[p.id] = p
+          setTrayDetail({
+            trayItem: res.trayItem,
+            items: res.items,
+            packages: map,
+            truncated: res.truncated
+          })
+        } else if (res.status === 'stale') {
+          setSummary(null)
+          setSelectedTrayId(null)
+          setTrayDetail(null)
+          setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
+        }
+      } catch {
+        if (!mountedRef.current || trayDetailSeqRef.current !== seq) return
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not load the details for that Library item right now. Try again in a moment.'
         })
-      } else if (res.status === 'stale') {
-        setSummary(null)
-        setSelectedTrayId(null)
-        setTrayDetail(null)
-        setBuildMessage('A new check-up ran. Click below to refresh your custom content list.')
       }
     },
     [api]
@@ -331,7 +380,8 @@ export function CcInspectorScreen() {
   const thumbs = useVisibleThumbnails(api, summary?.snapshotId ?? null, thumbRequests)
 
   const startBuild = async (refresh: boolean) => {
-    if (!api || building) return
+    if (!api || buildBusyRef.current || building) return
+    buildBusyRef.current = true
     setBuilding(true)
     setBuildProgress(null)
     setBuildMessage(null)
@@ -339,6 +389,7 @@ export function CcInspectorScreen() {
     setActionBanner(null)
     try {
       const res = await api.invoke('ccinspector:build', { refresh })
+      if (!mountedRef.current) return
       if (res.status === 'not-ready') {
         setNotReady(true)
       } else if (res.status === 'no-scan') {
@@ -356,19 +407,34 @@ export function CcInspectorScreen() {
       } else {
         setBuildMessage('Sims Helper could not read your custom content right now. Try again in a moment.')
       }
+    } catch {
+      if (mountedRef.current) {
+        setBuildMessage('Sims Helper could not read your custom content right now. Try again in a moment.')
+      }
     } finally {
-      setBuilding(false)
-      setBuildProgress(null)
+      buildBusyRef.current = false
+      if (mountedRef.current) {
+        setBuilding(false)
+        setBuildProgress(null)
+      }
     }
   }
 
   const cancelBuild = async () => {
-    if (!api) return
-    await api.invoke('ccinspector:cancel')
+    if (!api || cancelBusyRef.current) return
+    cancelBusyRef.current = true
+    try {
+      await api.invoke('ccinspector:cancel')
+    } catch {
+      // Ignore cancel errors; the running build resolves with its own final status.
+    } finally {
+      cancelBusyRef.current = false
+    }
   }
 
   const confirmSetAsideFile = async () => {
-    if (!api || !summary || !confirmPkg || actionBusy) return
+    if (!api || !summary || !confirmPkg || actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     setActionBanner(null)
     try {
@@ -378,6 +444,7 @@ export function CcInspectorScreen() {
         snapshotId: summary.snapshotId,
         packageIds: [confirmPkg.id]
       })
+      if (!mountedRef.current) return
       if (outcome.status === 'done') {
         const name = fileNameOf(confirmPkg.relPath)
         setConfirmPkg(null)
@@ -387,6 +454,7 @@ export function CcInspectorScreen() {
           text: `Set aside "${name}". A safety copy was made first, and you can put it back anytime from History.`
         })
         const statusRes = await api.invoke('ccinspector:status')
+        if (!mountedRef.current) return
         const nextSnap = statusRes.status === 'ok' && statusRes.snapshot ? statusRes.snapshot : summary
         if (statusRes.status === 'ok' && statusRes.snapshot) {
           setSummary(statusRes.snapshot)
@@ -409,8 +477,17 @@ export function CcInspectorScreen() {
         setConfirmPkg(null)
         setActionBanner({ variant: 'warn', text: refusalMessage(outcome) })
       }
+    } catch {
+      if (mountedRef.current) {
+        setConfirmPkg(null)
+        setActionBanner({
+          variant: 'warn',
+          text: 'Could not set that file aside right now. Close The Sims 4 and try again.'
+        })
+      }
     } finally {
-      setActionBusy(false)
+      actionBusyRef.current = false
+      if (mountedRef.current) setActionBusy(false)
     }
   }
 
@@ -473,10 +550,12 @@ export function CcInspectorScreen() {
       )}
 
       {building && (
-        <Card>
+        <Card className="motion-expand-enter">
           <CardHeader>
             <CardTitle>Looking through your custom content...</CardTitle>
-            <CardDescription>{progressLabel(buildProgress).label}</CardDescription>
+            <CardDescription>
+              <StatusText text={progressLabel(buildProgress).label} />
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <ProgressBar value={progressLabel(buildProgress).pct ?? 20} />
@@ -537,7 +616,8 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('items')}
               >
-                My custom content ({summary.items.toLocaleString()})
+                My custom content (
+                <CountPop value={summary.items}>{summary.items.toLocaleString()}</CountPop>)
               </Button>
               <Button
                 role="tab"
@@ -546,7 +626,8 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('library')}
               >
-                My Library ({summary.trayItems.toLocaleString()})
+                My Library (
+                <CountPop value={summary.trayItems}>{summary.trayItems.toLocaleString()}</CountPop>)
               </Button>
             </div>
             <div className="text-xs text-muted-foreground">
@@ -567,6 +648,15 @@ export function CcInspectorScreen() {
           {tab === 'items' && (
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
+                <CollectionShelf saved={saved} onFind={(file) => {
+                  setSearchText(file.slice(0, CC_CAPS.maxFilterTextChars))
+                  setKindFilter(undefined)
+                  setHealthFilter(undefined)
+                  setWeightFilter(undefined)
+                  setNotInTrayOnly(false)
+                  setPage(0)
+                  setSelectedItem(null)
+                }} />
                 <div className="relative">
                   <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
                   <Input
@@ -708,9 +798,12 @@ export function CcInspectorScreen() {
                           isSelected ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card hover:bg-accent/40'
                         }`}
                       >
-                        <div className="flex aspect-square w-full items-center justify-center bg-muted/40">
+                        <div className="motion-thumb-slot relative flex aspect-square w-full items-center justify-center bg-muted/40">
+                          {visibleKeys.has(`item:${item.id}`) && !(`item:${item.id}` in thumbs) && (
+                            <Skeleton className="absolute inset-0 z-10 rounded-none" />
+                          )}
                           {thumbUrl ? (
-                            <img src={thumbUrl} alt={label} className="size-full object-cover" />
+                            <img src={thumbUrl} alt={label} onLoad={(e) => rememberPicture(item, e.currentTarget)} className="size-full object-cover" />
                           ) : item.kind === 'cas' ? (
                             <Shirt className="size-8 text-muted-foreground/60" />
                           ) : (
@@ -720,6 +813,11 @@ export function CcInspectorScreen() {
                         <div className="flex flex-col gap-1 p-2.5">
                           <span className="line-clamp-2 text-xs font-medium leading-snug">{label}</span>
                           <div className="flex flex-wrap gap-1">
+                            {pkg && saved.listsFor(item, pkg).map((name) => (
+                              <Badge key={name} variant="secondary" className="max-w-full truncate text-[10px]">
+                                {name === 'Favorites' ? '♥ Favorites' : name}
+                              </Badge>
+                            ))}
                             {item.health.map((h) => (
                               <Badge key={h} variant={h === 'shared-key' ? 'secondary' : 'destructive'} className="text-[10px]">
                                 {healthLabel(h)}
@@ -760,8 +858,12 @@ export function CcInspectorScreen() {
                 </div>
               )}
 
-              {selectedItem && packagesById[selectedItem.packageId] && (
+              {selectedItem && items.includes(selectedItem) && packagesById[selectedItem.packageId] && (
                 <ItemDetailCard
+                  key={summary.snapshotId + ':' + selectedItem.id}
+                  saved={saved}
+                  related={<SimilarPictures item={selectedItem} page={items} packages={packagesById} onPick={setSelectedItem} />}
+                  summary={summary}
                   item={selectedItem}
                   pkg={packagesById[selectedItem.packageId]!}
                   thumbUrl={thumbs[`item:${selectedItem.id}`] ?? null}
@@ -849,7 +951,9 @@ export function CcInspectorScreen() {
                                 <div className="flex min-w-0 items-center gap-3">
                                   <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/50">
                                     {thumbUrl ? (
-                                      <img src={thumbUrl} alt={title} className="size-full object-cover" />
+                                      <img src={thumbUrl} alt={title} className="motion-image-reveal size-full object-cover" />
+                                    ) : visibleKeys.has(`item:${it.id}`) && !(`item:${it.id}` in thumbs) ? (
+                                      <Skeleton className="size-full rounded-none" />
                                     ) : it.kind === 'cas' ? (
                                       <Shirt className="size-5 text-muted-foreground" />
                                     ) : (
@@ -898,7 +1002,9 @@ export function CcInspectorScreen() {
                       >
                         <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/50">
                           {thumbUrl ? (
-                            <img src={thumbUrl} alt={label} className="size-full object-cover" />
+                            <img src={thumbUrl} alt={label} className="motion-image-reveal size-full object-cover" />
+                          ) : visibleKeys.has(`tray:${t.id}:0`) && !(`tray:${t.id}:0` in thumbs) ? (
+                            <Skeleton className="size-full rounded-none" />
                           ) : t.kind === 'household' ? (
                             <Users className="size-6 text-muted-foreground" />
                           ) : t.kind === 'lot' ? (
@@ -940,6 +1046,7 @@ export function CcInspectorScreen() {
                         confirmPkg.itemCount - 1 === 1 ? '' : 's'
                       }. `
                     : 'This is the only item in this file. '}
+                  {impactMessage(confirmPkg)}{' '}
                   A safety copy is made first, and you can put it back anytime from History.
                 </>
               )}
@@ -960,12 +1067,18 @@ export function CcInspectorScreen() {
 }
 
 function ItemDetailCard({
+  related,
+  saved,
+  summary,
   item,
   pkg,
   thumbUrl,
   onClose,
   onSetAside
 }: {
+  related: React.ReactNode
+  saved: Collections
+  summary: CcSnapshotSummary
   item: CcItem
   pkg: CcPackage
   thumbUrl: string | null
@@ -1023,7 +1136,10 @@ function ItemDetailCard({
           </p>
         </div>
 
+        <CollectionEditor item={item} pkg={pkg} saved={saved} />
+        {related}
         <PerfDetail item={item} pkg={pkg} />
+        <FileImpact pkg={pkg} summary={summary} />
 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => onSetAside(pkg)}>

@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Gate } from '../../ports.ts'
+import { BPY_GUARD_MODULE } from '../bpy/guard.ts'
 import { compileObjectPackage } from '../package/compile.ts'
 import { encodeGlb } from '../package/glb.ts'
 import { K1_DECOR_DONOR_PROFILE } from '../package/k1-cube.ts'
@@ -201,7 +202,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     const res = await runBlenderPipeline(
       {
         archetype: 'dining-chair',
-        input: { kind: 'bpy-script', script: VALID_CHAIR_BPY },
+        input: { kind: 'bpy-script', script: VALID_CHAIR_BPY, guardModule: BPY_GUARD_MODULE },
         textureSize: 256,
         bakeDiffuse: true
       },
@@ -231,7 +232,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     const res = await runBlenderPipeline(
       {
         archetype: 'dining-chair',
-        input: { kind: 'bpy-script', script: HIGH_SEAT_CHAIR_BPY },
+        input: { kind: 'bpy-script', script: HIGH_SEAT_CHAIR_BPY, guardModule: BPY_GUARD_MODULE },
         textureSize: 256
       },
       deps
@@ -247,7 +248,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     const res = await runBlenderPipeline(
       {
         archetype: 'dining-chair',
-        input: { kind: 'bpy-script', script: BLOCKED_CHAIR_BPY },
+        input: { kind: 'bpy-script', script: BLOCKED_CHAIR_BPY, guardModule: BPY_GUARD_MODULE },
         textureSize: 256
       },
       deps
@@ -294,7 +295,7 @@ describe.skipIf(!live)('Blender geometry pipeline live inside sandbox-run.exe (W
     expect(compiled.ok).toBe(true)
   }, 240_000)
 
-  it('loads optional guardModule before running a side-table bpy script and verifies slot support', async () => {
+  it('loads required guardModule before running a side-table bpy script and verifies slot support', async () => {
     const { deps } = await makeDeps()
     const guardSource = [
       'installed = False',
@@ -378,7 +379,7 @@ cube.data.materials.append(mat)
     const res = await runBlenderPipeline(
       {
         archetype: 'tabletop-decor',
-        input: { kind: 'bpy-script', script },
+        input: { kind: 'bpy-script', script, guardModule: BPY_GUARD_MODULE },
         textureSize: 256,
         bakeDiffuse: true
       },

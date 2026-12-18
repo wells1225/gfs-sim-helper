@@ -3,6 +3,15 @@
 // stops the job the first time the answer is anything but 'not-running'. Before the start, admit.ts decides.
 import type { GameRunState } from '../../../shared/model.ts'
 
+export const SAVE_AND_CLOSE = 'Save and close The Sims 4, then try again. Keep it closed until the job finishes.'
+
+export async function gameEligibility(deps: { gameState(): Promise<GameRunState> }) {
+  // Fails closed: an unknown answer is treated as running, as the job guard does.
+  const game = await deps.gameState().catch((): GameRunState => 'unknown')
+  if (game !== 'not-running') return { kind: 'game-running' } as const
+  return { kind: 'ok' } as const
+}
+
 export const GAME_POLL_MS = 5000
 
 export interface GuardTimers {

@@ -298,6 +298,7 @@ const DEFAULT_ANSWERS: FakeApiAnswers = {
     estimatedMaxCents: 0
   }),
   'studio3d:create': { status: 'not-ready' },
+  'studio3d:local-picture': { status: 'needs-setup' },
   'studio3d:job-cancel': { status: 'nothing-running' },
   'studio3d:qa-sheet': { status: 'not-ready' },
   'studio3d:install': { status: 'refused', refusal: { why: 'not-started' } },

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { GameRunState } from '../../../shared/model.ts'
 import type { Gate } from '../../ports.ts'
 import type { AdmitDenial, AdmitRequest, AdmitVerdict, JobKind, PinnedFile } from './admit-types.ts'
-import { watchGame, type GuardTimers } from './guard.ts'
+import { gameEligibility, SAVE_AND_CLOSE, watchGame, type GuardTimers } from './guard.ts'
 import { clearOutbox, outboxFolder, writeOutbox, type OutboxFile } from './outbox.ts'
 import { cleanupArgs, parseRunAnswer, runArgs, type LaunchAnswer, type SandboxLauncher, type SandboxProfile } from './protocol.ts'
 
@@ -62,14 +62,16 @@ export const JOB_MESSAGES = {
   'exe-changed': 'A 3D tool file changed since it was installed. Open 3D Creator and choose Remove, then Install.',
   'harness-changed': "Sims Helper's own 3D files look changed. Restart Sims Helper and try again.",
   'bad-args': "Sims Helper couldn't start this 3D job. Nothing was changed.",
-  'game-running': 'Close The Sims 4 first, then try again.',
-  'game-unknown': "Sims Helper couldn't tell whether The Sims 4 is open. Close it if it is, then try again.",
+  'game-running': SAVE_AND_CLOSE,
+  'game-unknown': SAVE_AND_CLOSE,
   'vram-unknown': "Sims Helper couldn't check your graphics card's memory, so it didn't start this job.",
-  'vram-low': "Your graphics card doesn't have enough free memory right now. Close other programs and try again.",
-  'game-started': 'The Sims 4 started, so the 3D job stopped. Nothing was changed. Try again after you close the game.',
+  'vram-low':
+    "Your graphics card doesn't have enough free memory right now. Save and close The Sims 4 and other open apps, then try again.",
+  'game-started': 'The job stopped because The Sims 4 may be open. Save and close the game, then try again.',
   cancelled: 'Stopped. Nothing was changed.',
   timeout: 'The 3D job took too long, so it was stopped. Nothing was changed.',
-  memory: 'The 3D job ran out of memory, so it was stopped. Nothing was changed.',
+  memory:
+    'The 3D job ran out of memory, so it was stopped. Nothing was changed. Save and close The Sims 4 and other open apps, then try again.',
   launcher: "The 3D tools couldn't start on this PC. Nothing was changed.",
   'sandbox-refused': "The 3D tools couldn't start on this PC. Nothing was changed."
 } as const
@@ -119,16 +121,18 @@ export function createJobManager(deps: JobDeps): JobManager {
       if (job.stopWhy !== null) return (outcome = stopped(job, jobId))
       if (verdict.verdict !== 'allow') return (outcome = { status: 'refused', why: verdict.why, message: JOB_MESSAGES[verdict.why] })
 
-      const stopWatching = usesGpu(request.kind)
-        ? watchGame(
-            deps.gameState,
-            () => {
-              job.stopWhy ??= 'game-started'
-              job.controller.abort()
-            },
-            deps.timers
-          )
-        : () => undefined
+      // Refresh after hashing and the VRAM probe, including Blender cleanup and paid builds.
+      const game = await gameEligibility(deps)
+      if (job.stopWhy !== null) return (outcome = stopped(job, jobId))
+      if (game.kind === 'game-running') return { status: 'refused', why: game.kind, message: SAVE_AND_CLOSE }
+      const stopWatching = watchGame(
+        deps.gameState,
+        () => {
+          job.stopWhy ??= 'game-started'
+          job.controller.abort()
+        },
+        deps.timers
+      )
       try {
         const launchArgs = runArgs({
           jobId,
@@ -172,6 +176,9 @@ export function createJobManager(deps: JobDeps): JobManager {
         if (outcome.boundary !== BOUNDARY[profile]) {
           return { status: 'failed', why: 'launcher', jobId, detail: `boundary ${outcome.boundary}`, message: JOB_MESSAGES.launcher }
         }
+        if (outcome.detail !== undefined && outcome.detail !== '') {
+          return { status: 'failed', why: 'launcher', jobId, detail: outcome.detail, message: JOB_MESSAGES.launcher }
+        }
         return { status: 'done', jobId, exitCode: outcome.exitCode, workDir }
       case 'timeout':
       case 'memory':
@@ -206,8 +213,9 @@ export function createJobManager(deps: JobDeps): JobManager {
       }
       const job: Job = { controller: new AbortController(), stopWhy: null }
       current = job
-      const letGo = usesGpu(request.kind) ? deps.holdGpuJob() : () => undefined
+      let letGo: () => void = () => undefined
       try {
+        if (usesGpu(request.kind)) letGo = deps.holdGpuJob()
         return await runJob(request, job, deps.newId())
       } finally {
         letGo()

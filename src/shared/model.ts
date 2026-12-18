@@ -258,6 +258,7 @@ export interface Scan {
   inventory: Inventory
   logs: LogReport[]
   findings: Finding[]
+  modsFreeBytes?: number
   changes?: ScanChanges | null
   exceptionVerdict?: ExceptionVerdict | null
   culprit?: CulpritReport
@@ -496,19 +497,31 @@ export type KeyStatus = 'set' | 'not-set' | 'encryption-unavailable'
 /** What setKey answers: a KeyStatus, or 'not-saved' when the new key was refused and the old one is still stored. */
 export type KeySetResult = KeyStatus | 'not-saved'
 
+export type PlanAction = 'connect' | 'enable' | 'cancel' | 'disconnect' | 'usage'
+export type PlanState = 'unavailable' | 'disconnected' | 'connecting' | 'reauth_required' | 'permission' | 'ready'
+  | 'failed' | 'local-only' | 'ineligible'
+
 export interface AssistStatus {
+  plan?: PlanState
   key: KeyStatus
   offer: 'offer' | 'hide'
 }
 
+export type AssistProvider = 'claude' | 'chatgpt'
+
 export interface AssistPreview {
+  provider?: AssistProvider
+  model?: string
+  planProblem?: 'limit-reached' | 'plan-access' | 'error'
+  claudeAvailable?: boolean
+  plan?: PlanState
   id: string
   text: string
 } // text: exactly what will be sent
 
 export type AssistAnswer =
   | { status: 'answered'; text: string }
-  | { status: 'no-answer'; why: 'no-key' | 'key-rejected' | 'declined' | 'offline' | 'limit-reached' | 'preview-expired' | 'error' } // key-rejected: HTTP 401
+  | { status: 'no-answer'; why: 'plan-access' | 'no-key' | 'key-rejected' | 'declined' | 'offline' | 'limit-reached' | 'preview-expired' | 'error' } // key-rejected: HTTP 401
 
 // ── Updates (PR 13)
 export type UpdateState =
@@ -988,6 +1001,7 @@ export type Studio3dComponentId =
   | 'blender-skills'
   | 'autoremesher'
   | 'python'
+  | 'sd-turbo'
   | 'trellis-cpp'
   | 'trellis2-q8'
   | 'trellis2-q4'
@@ -1064,7 +1078,7 @@ export type Studio3dAddonRefusal =
   | 'check-failed' // size, SHA-256, entry or tree hash did not match the manifest
   | 'gate'
 
-export type Studio3dAddonInstallBy = 'install-all' | 'continue' | 'update'
+export type Studio3dAddonInstallBy = 'sd-turbo' | 'install-all' | 'continue' | 'update'
 
 export type Studio3dAddonResult =
   | { status: 'done'; addon: Studio3dAddonStatus }

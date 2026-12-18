@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   ChevronDown,
-  ChevronUp,
   Clock,
   History as HistoryIcon,
   Info,
@@ -13,6 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { FixOutcome, FixRefusal, JournalEntry, Progress } from '../../shared/model.ts'
+import { Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -66,6 +66,7 @@ export function HistoryScreen() {
   const [focusEntryId, setFocusEntryId] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
+  const undoBusyRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -139,7 +140,8 @@ export function HistoryScreen() {
 
   const handleUndo = useCallback(
     async (entry: JournalEntry) => {
-      if (!api || undoingId !== null || pruningBackups) return
+      if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
+      undoBusyRef.current = true
       setErrorState(null)
       setPartWayMessage(null)
       setProgress(null)
@@ -189,8 +191,9 @@ export function HistoryScreen() {
         setBackupRefreshKey((n) => n + 1)
         setPartWayMessage(outcome.detail || 'Undo stopped partway through.')
       } finally {
+        undoBusyRef.current = false
         if (mountedRef.current) {
-          setUndoingId(null)
+          setUndoingId((current) => (current === entry.id ? null : current))
         }
       }
     },
@@ -199,11 +202,13 @@ export function HistoryScreen() {
 
   const handleUndoAutoFixRun = useCallback(
     async (runId: string) => {
-      if (!api || undoingId !== null || pruningBackups) return
+      if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
+      undoBusyRef.current = true
+      const runKey = `run:${runId}`
       setErrorState(null)
       setPartWayMessage(null)
       setProgress(null)
-      setUndoingId(`run:${runId}`)
+      setUndoingId(runKey)
       try {
         const outcome = await api.invoke('autofix:undo-run', { runId })
         // Anything put back makes a check-up of that folder stale, even if she left History meanwhile.
@@ -233,7 +238,8 @@ export function HistoryScreen() {
           setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: 'unexpected' })
         }
       } finally {
-        if (mountedRef.current) setUndoingId(null)
+        undoBusyRef.current = false
+        if (mountedRef.current) setUndoingId((current) => (current === runKey ? null : current))
       }
     },
     [api, undoingId, pruningBackups, setScan]
@@ -302,10 +308,10 @@ export function HistoryScreen() {
       {undoingId && (
         <div
           aria-live="polite"
-          className="flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
+          className="motion-expand-enter flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-            <span>{progress ? progressText.heading : 'Putting files back…'}</span>
+            <StatusText text={progress ? progressText.heading : 'Putting files back…'} />
             {progressText.detail && (
               <span className="tabular-nums text-muted-foreground">{progressText.detail}</span>
             )}
@@ -384,6 +390,17 @@ export function HistoryScreen() {
             </div>
           </div>
         </Alert>
+      )}
+
+      {loading && rows.length === 0 && (
+        <div className="flex flex-col gap-3" aria-busy="true">
+          {[0, 1].map((idx) => (
+            <Card key={idx} className="gap-2 px-4 py-3.5">
+              <Skeleton className="h-4 w-52" />
+              <Skeleton className="h-3.5 w-36" />
+            </Card>
+          ))}
+        </div>
       )}
 
       {!loading && !loadFailed && rows.length === 0 && (
@@ -495,23 +512,17 @@ export function HistoryScreen() {
                         aria-expanded={expanded}
                         onClick={() => toggleSession(`af:${row.runId}`)}
                       >
-                        {expanded ? (
-                          <>
-                            Hide details
-                            <ChevronUp className="size-4" aria-hidden="true" />
-                          </>
-                        ) : (
-                          <>
-                            Show details
-                            <ChevronDown className="size-4" aria-hidden="true" />
-                          </>
-                        )}
+                        {expanded ? 'Hide details' : 'Show details'}
+                        <ChevronDown
+                          className={`size-4 transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
                       </Button>
                     </div>
                   </div>
 
                   {expanded && (
-                    <>
+                    <div className="motion-expand-enter flex flex-col gap-3">
                       <Separator />
                       <div className="flex flex-col gap-2.5">
                         {row.entries.map((entry) => (
@@ -531,7 +542,7 @@ export function HistoryScreen() {
                           </div>
                         ))}
                       </div>
-                    </>
+                    </div>
                   )}
                 </Card>
               )
@@ -576,22 +587,16 @@ export function HistoryScreen() {
                       aria-expanded={expanded}
                       onClick={() => toggleSession(`ps:${row.switchId}`)}
                     >
-                      {expanded ? (
-                        <>
-                          Hide details
-                          <ChevronUp className="size-4" aria-hidden="true" />
-                        </>
-                      ) : (
-                        <>
-                          Show details
-                          <ChevronDown className="size-4" aria-hidden="true" />
-                        </>
-                      )}
+                      {expanded ? 'Hide details' : 'Show details'}
+                      <ChevronDown
+                        className={`size-4 transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
                     </Button>
                   </div>
 
                   {expanded && (
-                    <>
+                    <div className="motion-expand-enter flex flex-col gap-3">
                       <Separator />
                       <div className="flex flex-col gap-2.5">
                         {row.entries.map((entry) => (
@@ -614,7 +619,7 @@ export function HistoryScreen() {
                           </div>
                         ))}
                       </div>
-                    </>
+                    </div>
                   )}
                 </Card>
               )
@@ -664,22 +669,16 @@ export function HistoryScreen() {
                     aria-expanded={expanded}
                     onClick={() => toggleSession(row.sessionId)}
                   >
-                    {expanded ? (
-                      <>
-                        Hide details
-                        <ChevronUp className="size-4" aria-hidden="true" />
-                      </>
-                    ) : (
-                      <>
-                        Show details
-                        <ChevronDown className="size-4" aria-hidden="true" />
-                      </>
-                    )}
+                    {expanded ? 'Hide details' : 'Show details'}
+                    <ChevronDown
+                      className={`size-4 transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
                   </Button>
                 </div>
 
                 {expanded && (
-                  <>
+                  <div className="motion-expand-enter flex flex-col gap-3">
                     <Separator />
                     <div className="flex flex-col gap-2.5">
                       {row.entries.map((entry) => (
@@ -700,7 +699,7 @@ export function HistoryScreen() {
                         </div>
                       ))}
                     </div>
-                  </>
+                  </div>
                 )}
               </Card>
             )

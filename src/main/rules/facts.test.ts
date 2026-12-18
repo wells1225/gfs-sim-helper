@@ -81,6 +81,17 @@ describe('readFolderFacts on hand-made folders', () => {
     await writeFile(join(folder, 'Options.ini'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]))
     expect((await readFolderFacts({ folderPath: folder, game: null })).options).toEqual({ status: 'ok', mods: 'on', scriptMods: 'off' })
   })
+
+  it('refuses an oversized Options.ini over the 1 MB cap as unreadable (Ember #3 M3)', async () => {
+    const folder = join(tmp, 'oversized-options')
+    await mkdir(folder, { recursive: true })
+    await writeFile(
+      join(folder, 'Options.ini'),
+      '[options]\nmodsdisabled=0\nscriptmodsenabled=1\n' + 'x'.repeat(1024 * 1024 + 64)
+    )
+    const facts = await readFolderFacts({ folderPath: folder, game: null })
+    expect(facts.options.status).toBe('unreadable')
+  })
 })
 
 describe('parseOptionsIni', () => {

@@ -149,6 +149,20 @@ async function start(w: World, prompt = 'A tall blue ceramic vase'): Promise<{ p
 const spent = async (w: World): Promise<number> => (await readBudgetSummary({ gate: w.ctx.gate, paths: w.ctx.paths, clock: w.ctx.clock })).summary.monthlySpentCents
 
 describe('Describe it engine', () => {
+  it('blocks unknown state at preview and checks again before spending', async () => {
+    const w = await makeWorld()
+    const request = { mode: 'describe', archetype: 'tabletop-decor', prompt: 'A blue vase' } as const
+    w.ctx.gameState = async () => 'unknown'
+    expect((await w.engine.preview(request)).eligibility.kind).toBe('game-running')
+    w.ctx.gameState = async () => 'not-running'
+    const preview = await w.engine.preview(request)
+    let calls = 0
+    w.ctx.gameState = async () => ++calls === 1 ? 'not-running' : 'unknown'
+    expect(await w.engine.create(preview.id)).toMatchObject({ status: 'failed', why: 'game-running' })
+    expect(w.texts).toHaveLength(0)
+    expect(await spent(w)).toBe(0)
+  })
+
   it('previews what is sent, with the whole cost, and sends nothing yet', async () => {
     const w = await makeWorld()
     const preview = await w.engine.preview({ mode: 'describe', archetype: 'table-plant', prompt: `Pink tulips for ${USER}` })
@@ -278,6 +292,27 @@ describe('Describe it engine', () => {
     await start(w)
     expect(await w.engine.cancel('s3d-someone-else')).toEqual({ status: 'nothing-running' })
     expect(w.holds.released).toBe(0)
+  })
+
+  it('answers nothing-running for a wrong jobId even while a real cancel is in progress', async () => {
+    const w = await makeWorld()
+    let releaseCall!: () => void
+    const held = new Promise<void>((r) => (releaseCall = r))
+    let markStarted!: () => void
+    const started = new Promise<void>((r) => (markStarted = r))
+    const preview = await w.engine.preview({ mode: 'describe', archetype: 'tabletop-decor', prompt: 'A vase' })
+    const origGenerate = w.ctx.keyStore.generate
+    w.ctx.keyStore.generate = async (msg) => {
+      markStarted()
+      await held
+      return await origGenerate(msg)
+    }
+    const pending = w.engine.create(preview.id)
+    await started
+    expect(await w.engine.cancel(preview.id)).toEqual({ status: 'cancelled' })
+    expect(await w.engine.cancel('s3d-wrong-id')).toEqual({ status: 'nothing-running' })
+    releaseCall()
+    await pending
   })
 
   it('stays off and sends nothing when the safety box is off', async () => {

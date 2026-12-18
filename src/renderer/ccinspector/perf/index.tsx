@@ -169,6 +169,14 @@ export function PerfDetail({ item, pkg }: PerfDetailProps) {
         <PerfBadge item={item} pkg={pkg} />
         <p className="font-medium text-foreground">{weightSummary(weight, effective.why)}</p>
       </div>
+      {isHeavy && (
+        <p className="mt-2">
+          This rating estimates drawing work. It cannot tell what caused a slowdown.
+          {effective.why.includes('mesh') && ' Look for a simpler version from the creator, sometimes called low poly.'}
+          {effective.why.includes('picture') && ' Look for a smaller texture option from the creator.'}
+          {' '}To compare, test one change in a copy of your save and put the file back from History afterward.
+        </p>
+      )}
       {lines.length > 0 && (
         <ul className="mt-1.5 flex flex-col gap-0.5 text-muted-foreground">
           {lines.map((line) => (

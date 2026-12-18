@@ -439,6 +439,65 @@ describe('buildInventory safety and edge cases', () => {
       const otherGameOnly = join(dir, 'other-game.json')
       await writeFile(otherGameOnly, JSON.stringify([{ gameID: 1, installedAddons: [] }]))
       expect(await readCurseForge(otherGameOnly)).toEqual({ status: 'not-found' })
+
+      // Ember #2 M4: malformed entries for other games or single broken addons must not poison valid Sims addons.
+      const partialBad = join(dir, 'partial-bad.json')
+      await writeFile(
+        partialBad,
+        JSON.stringify([
+          'stray-non-object-entry',
+          {
+            gameID: 78062,
+            installedAddons: [
+              null,
+              { addonID: 10, installedFile: null },
+              {
+                addonID: 101,
+                installed: true,
+                installedFile: {
+                  id: 201,
+                  displayName: 'Good Mod',
+                  fileNameOnDisk: 'Good/good_mod.package',
+                  fileDate: '2026-11-15T12:00:00Z',
+                  modules: [{ name: 'part1.package' }, { bad: true }]
+                }
+              },
+              {
+                addonID: 102,
+                installed: true,
+                installedFile: {
+                  id: 202,
+                  displayName: '',
+                  fileNameOnDisk: 'Fallback/fallback_stem.package',
+                  fileDate: '2026-11-16T12:00:00Z'
+                }
+              }
+            ]
+          }
+        ])
+      )
+      const partialRes = await readCurseForge(partialBad)
+      expect(partialRes.status).toBe('found')
+      if (partialRes.status === 'found') {
+        expect(partialRes.addons).toEqual([
+          {
+            addonId: 101,
+            fileId: 201,
+            name: 'Good Mod',
+            fileNameOnDisk: 'Good/good_mod.package',
+            fileDate: '2026-11-15T12:00:00.000Z',
+            moduleNames: ['part1.package']
+          },
+          {
+            addonId: 102,
+            fileId: 202,
+            name: 'fallback_stem',
+            fileNameOnDisk: 'Fallback/fallback_stem.package',
+            fileDate: '2026-11-16T12:00:00.000Z',
+            moduleNames: []
+          }
+        ])
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

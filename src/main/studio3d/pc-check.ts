@@ -48,7 +48,8 @@ export interface PcAddonOutcome {
 export const MAX_ADDON_OUTCOME_COMPONENTS = 10
 
 // Records (not arrays) so the compiler fails here when model.ts gains a value; relay/pc-report.mjs keeps the same lists.
-const COMPONENT_IDS: Record<Studio3dComponentId, true> = {
+// Local pictures are never part of a PC report.
+const COMPONENT_IDS: Record<Exclude<Studio3dComponentId, 'sd-turbo'>, true> = {
   blender: true,
   'blender-skills': true,
   autoremesher: true,
@@ -80,7 +81,7 @@ const REFUSALS: Record<Studio3dAddonRefusal, true> = {
   'check-failed': true,
   gate: true
 }
-const INSTALL_BY: Record<Studio3dAddonInstallBy, true> = { 'install-all': true, continue: true, update: true }
+const INSTALL_BY: Record<Exclude<Studio3dAddonInstallBy, 'sd-turbo'>, true> = { 'install-all': true, continue: true, update: true }
 const OUTCOME_RESULTS: Record<PcAddonOutcomeResult, true> = { installed: true, failed: true, cancelled: true }
 const SMOKE_TESTS: Record<PcAddonSmokeTest, true> = { passed: true, failed: true, 'not-run': true }
 
@@ -156,7 +157,7 @@ export function addonOutcomeFrom(
     result: outcome,
     reason,
     smokeTest: result.status === 'done' ? smokeTest : 'not-run',
-    components: (result.addon?.components ?? []).map((c) => ({ id: c.id, state: c.state }))
+    components: (result.addon?.components ?? []).filter((c) => c.id !== 'sd-turbo').map((c) => ({ id: c.id, state: c.state }))
   })
 }
 

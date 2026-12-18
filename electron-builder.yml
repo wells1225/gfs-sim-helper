@@ -16,6 +16,8 @@ files:
   - package.json
 
 extraResources:
+  - from: build/sd-turbo
+    to: sd-turbo
   - from: native/sandbox-run/bin/sandbox-run.exe
     to: sandbox-run.exe
 

@@ -49,7 +49,7 @@
         {
           "relPath": "Updated/new_mod.package",
           "mtime": "2026-11-22T09:00:00.000Z",
-          "keys": [{ "type": "0x6017E896", "group": "0x00000000", "instance": "0x7E5D3C1B2A496870" }]
+          "keys": [{ "type": "0x6017E896", "group": "0x00000000", "instance": "0x1122334411223344" }]
         }
       ],
       "scripts": [
@@ -81,10 +81,10 @@
                 "createTime": "2026-11-20 19:42:09",
                 "buildSignature": "Local.Unknown.Unknown.1.130.60.1030-1.200.000.999.Release",
                 "categoryId": "resource_loader.py:88",
-                "message": "Could not load resource 545AC67A!00000000!00B2D882B9A0E1C8 or object 0x7E5D3C1B2A496870 (KeyError)",
+                "message": "Could not load resource 545AC67A!00000000!00B2D882B9A0E1C8 or object 0x1122334411223344 (KeyError)",
                 "tracebackLines": [
                   "  File \"T:\\InGame\\Gameplay\\Scripts\\Core\\sims4\\resources.py\", line 88, in load",
-                  "KeyError: 0x7E5D3C1B2A496870"
+                  "KeyError: 0x1122334411223344"
                 ]
               },
               {

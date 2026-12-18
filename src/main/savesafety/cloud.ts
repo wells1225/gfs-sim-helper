@@ -37,7 +37,8 @@ export async function checkCloudFiles(input: CheckCloudInput): Promise<CloudFile
     const statFn = input.stat ?? ((p: string) => nodeStat(p))
     const readdirFn = input.readdir ?? ((p: string) => nodeReaddir(p))
 
-    const candidates: Array<{ relPath: string; fullPath: string }> = []
+    const saveCandidates: Array<{ relPath: string; fullPath: string }> = []
+    const modCandidates: Array<{ relPath: string; fullPath: string }> = []
 
     // 1. Every Slot_*.save directly inside saves/
     let saveNames: string[] = []
@@ -49,26 +50,35 @@ export async function checkCloudFiles(input: CheckCloudInput): Promise<CloudFile
       }
     }
     for (const name of [...saveNames].sort()) {
-      if (candidates.length >= CORE_CAPS.cloudSampleFiles) break
+      if (saveCandidates.length >= CORE_CAPS.cloudSampleFiles) break
       if (!SAVE_NAME.test(name)) continue
-      candidates.push({
+      saveCandidates.push({
         relPath: `saves/${name}`,
         fullPath: join(input.folder.path, 'saves', name)
       })
     }
 
-    // 2. Mods files >= cloudMinBytes, up to cloudSampleFiles total
+    // 2. Mods files >= cloudMinBytes
     for (const file of input.inventory.files) {
-      if (candidates.length >= CORE_CAPS.cloudSampleFiles) break
+      if (modCandidates.length >= CORE_CAPS.cloudSampleFiles) break
       if (file.bytes < CORE_CAPS.cloudMinBytes) continue
       const normalizedRel = file.relPath.replaceAll('\\', '/')
-      candidates.push({
+      modCandidates.push({
         relPath: `Mods/${normalizedRel}`,
         fullPath: join(input.folder.path, 'Mods', ...normalizedRel.split('/'))
       })
     }
 
+    // Reserve up to half of the sample cap for Mods so a large saves/ folder cannot starve Mods checks.
+    const cap = CORE_CAPS.cloudSampleFiles
+    const modsReserve = Math.min(modCandidates.length, Math.floor(cap / 2))
+    const saveQuota = cap - modsReserve
+    const pickedSaves = saveCandidates.slice(0, saveQuota)
+    const pickedMods = modCandidates.slice(0, cap - pickedSaves.length)
+    const candidates = [...pickedSaves, ...pickedMods]
+
     let sampled = 0
+    let statFailures = 0
     let onlineOnly = 0
     const examples: string[] = []
 
@@ -77,6 +87,7 @@ export async function checkCloudFiles(input: CheckCloudInput): Promise<CloudFile
       try {
         info = await statFn(candidate.fullPath)
       } catch {
+        statFailures += 1
         continue
       }
       if (!info.isFile()) continue
@@ -87,6 +98,10 @@ export async function checkCloudFiles(input: CheckCloudInput): Promise<CloudFile
           examples.push(candidate.relPath)
         }
       }
+    }
+
+    if (candidates.length > 0 && sampled === 0 && statFailures > 0) {
+      return { status: 'not-checked', why: 'error' }
     }
 
     return {

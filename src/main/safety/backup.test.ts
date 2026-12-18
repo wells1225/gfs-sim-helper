@@ -486,6 +486,37 @@ describe('backupStatus', () => {
     }
   })
 
+  it('detects same-size in-place corruption of a stored backup copy and re-copies instead of reusing corrupt bytes', async () => {
+    const ws = await makeWorkspace(TOOLS)
+    const first = await createBackup(ws.deps, ws.simsFolder)
+    if (first.status !== 'verified') throw new Error(first.status)
+    const manifest1 = await readManifest(ws.paths.backupsDir, first.record.id)
+    const lampLine = manifest1.files.find((f) => f.path === 'Mods/BuildBuy/lamp_a.package')!
+    const storedLamp = join(ws.paths.backupsDir, lampLine.storedIn, 'files', ...lampLine.path.split('/'))
+
+    // Corrupt the stored backup copy in place keeping its exact byte size.
+    const bytes = await readFile(storedLamp)
+    bytes[0] = bytes[0]! ^ 0xff
+    await writeFile(storedLamp, bytes)
+
+    // backupStatus MUST catch the hash mismatch and report stale (not verified).
+    expect((await backupStatus(ws.deps, ws.simsFolder)).state).toBe('stale')
+
+    // Next backup MUST NOT reuse the corrupted stored copy; it re-copies the healthy live file.
+    const mark = ws.gate.requests.length
+    const second = await createBackup(ws.deps, ws.simsFolder)
+    expect(second.status).toBe('verified')
+    if (second.status !== 'verified') return
+    expect(copyOps(ws, mark)).toBe(1)
+
+    const manifest2 = await readManifest(ws.paths.backupsDir, second.record.id)
+    const newLine = manifest2.files.find((f) => f.path === 'Mods/BuildBuy/lamp_a.package')!
+    expect(newLine.storedIn).toBe(second.record.id)
+    const newStored = join(ws.paths.backupsDir, newLine.storedIn, 'files', ...newLine.path.split('/'))
+    expect(await sha256File(newStored)).toBe(newLine.sha256)
+    expect((await backupStatus(ws.deps, ws.simsFolder)).state).toBe('verified')
+  })
+
   it('is unknown with a plain detail, never the raw error or a path, when History cannot be read', async () => {
     const ws = await makeWorkspace(TOOLS)
     const made = await createBackup(ws.deps, ws.simsFolder)

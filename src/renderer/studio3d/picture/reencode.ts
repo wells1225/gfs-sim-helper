@@ -31,7 +31,7 @@ async function pngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
 }
 
 /** Throws when the bytes are not a picture this PC can open. */
-export async function reencodeToPng(bytes: Uint8Array): Promise<ReencodedPicture> {
+export async function reencodeToPng(bytes: Uint8Array, thumbSide = THUMB_SIDE): Promise<ReencodedPicture> {
   const bitmap = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' })
   try {
     const size = fit(bitmap.width, bitmap.height, LONGEST_SIDE)
@@ -39,7 +39,7 @@ export async function reencodeToPng(bytes: Uint8Array): Promise<ReencodedPicture
     const context = canvas.getContext('2d')
     if (context === null) throw new Error('no canvas')
     context.drawImage(bitmap, 0, 0, size.width, size.height)
-    const thumbSize = fit(size.width, size.height, THUMB_SIDE)
+    const thumbSize = fit(size.width, size.height, thumbSide)
     const thumb = canvasOf(thumbSize.width, thumbSize.height)
     thumb.getContext('2d')?.drawImage(canvas, 0, 0, thumbSize.width, thumbSize.height)
     return { png: await pngBytes(canvas), width: size.width, height: size.height, thumbnail: thumb.toDataURL('image/png') }

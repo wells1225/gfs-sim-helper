@@ -4,11 +4,17 @@ on:
     paths: ['src/main/safety/**', '.github/workflows/pr-09-backup.yml']
   push:
     branches: [main]
+    paths: ['src/main/safety/**', '.github/workflows/pr-09-backup.yml']
+permissions:
+  contents: read
 jobs:
   probe:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22

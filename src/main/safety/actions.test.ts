@@ -4,9 +4,10 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, syml
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import type { JournalEntry, Progress } from '../../shared/model.ts'
+import * as fileReads from '../fs-read.ts'
 import { sha256File } from '../fs-read.ts'
 import type { ActionPlan, GateDeps, GateResult, PlannedStep, WriteOp, WriteRequest } from '../ports.ts'
 import { runGate } from './gate.ts'
@@ -120,6 +121,58 @@ async function writeEntry(
 }
 
 describe('runAction', () => {
+  it('shares stored file reads with the gate for just one action or undo', async () => {
+    const ws = await backedUp()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+    const hash = vi.spyOn(fileReads, 'sha256File')
+    const reads = () =>
+      hash.mock.calls.filter(([path]) => path.startsWith(ws.paths.backupsDir) && path.endsWith('lamp_b.package')).length
+    try {
+      const moved = await runAction(ws.deps, disablePlan(ws))
+      if (moved.status !== 'done') throw new Error(moved.status)
+      expect(reads()).toBe(1)
+      expect((await undo(ws.deps, moved.entry.id)).status).toBe('done')
+      expect(reads()).toBe(2)
+      expect((await backupStatus(ws.deps, ws.simsFolder)).state).toBe('verified')
+      expect(reads()).toBe(3)
+    } finally {
+      hash.mockRestore()
+      now.mockRestore()
+    }
+  })
+
+  it.each(['in-place edit', 'replacement', 'deletion'])('blocks a %s of a backup file before the gate', async (change) => {
+    const ws = await backedUp()
+    const status = await backupStatus(ws.deps, ws.simsFolder)
+    if (status.state !== 'verified') throw new Error(status.state)
+    const stored = join(ws.paths.backupsDir, status.backupId, 'files', 'Mods', 'BuildBuy', 'lamp_a.package')
+    const stamp = new Date('2025-01-02T00:00:00Z')
+    await utimes(stored, stamp, stamp)
+    const damaged = await readFile(stored)
+    damaged[0] = damaged[0]! ^ 0xff
+    ws.gate.hooks.beforeRequest = async (request) => {
+      if (request.reason !== 'fix') return undefined
+      if (change === 'replacement') await rename(stored, stored + '.old')
+      if (change === 'deletion') {
+        await rm(stored)
+      } else {
+        await writeFile(stored, damaged)
+        await utimes(stored, stamp, stamp)
+      }
+      return undefined
+    }
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+    try {
+      expect(await runAction(ws.deps, disablePlan(ws))).toMatchObject({
+        status: 'refused',
+        refusal: { why: 'gate', refusal: { reason: 'no-verified-backup', backup: 'stale' } }
+      })
+      expect(await pathExists(join(ws.mods, 'BuildBuy', 'lamp_a.package'))).toBe(true)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it('writes the journal entry before the first op, then marks every step applied', async () => {
     const ws = await backedUp()
     let journalSeen: JournalEntry | null = null

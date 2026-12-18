@@ -1,12 +1,61 @@
-import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, realpath } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import type { GateRefusal, LogKind, ReportResult, Scan, Severity, Symptom } from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
 import type { AppContext } from '../ports.ts'
 import { sanitizeSnapshotLabel } from '../scan/snapshot.ts'
 
 const MAX_REPORT_FILE_BYTES = 8 * 1024 * 1024
+const MAX_REPORT_NAME_ATTEMPTS = 10
 const ALLOWED_CURSEFORGE_BASENAME = 'addongameinstance.json'
+
+function normalizePathKey(filePath: string): string {
+  const resolved = resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isInsideRoot(targetPath: string, rootPath: string): boolean {
+  const normTarget = normalizePathKey(targetPath)
+  const normRoot = normalizePathKey(rootPath).replace(/[\\/]+$/, '')
+  return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
+}
+
+async function readHandleBounded(
+  filePath: string,
+  expectedDev: bigint,
+  expectedIno: bigint,
+  maxBytes: number
+): Promise<{ status: 'ok'; data: Buffer } | { status: 'too-large' } | { status: 'unreadable' }> {
+  const handle = await openForRead(filePath)
+  try {
+    if (!handle.identity?.isFile || handle.identity.dev !== expectedDev || handle.identity.ino !== expectedIno) {
+      return { status: 'unreadable' }
+    }
+    if (handle.size > maxBytes) {
+      return { status: 'too-large' }
+    }
+    const chunks: Buffer[] = []
+    let offset = 0
+    const initialSize = Math.min(Math.max(handle.size, 4096), maxBytes + 1)
+    let nextChunkSize = initialSize
+    while (offset <= maxBytes) {
+      const want = Math.min(nextChunkSize, maxBytes + 1 - offset)
+      const buf = Buffer.allocUnsafe(want)
+      const bytesRead = await handle.read(buf, offset, want)
+      if (bytesRead === 0) break
+      offset += bytesRead
+      if (offset > maxBytes) {
+        return { status: 'too-large' }
+      }
+      chunks.push(bytesRead === want ? buf : buf.subarray(0, bytesRead))
+      nextChunkSize = 64 * 1024
+    }
+    return { status: 'ok', data: chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, offset) }
+  } finally {
+    await handle.close()
+  }
+}
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -346,9 +395,13 @@ export async function buildReport(
   scan: Scan
 ): Promise<{ result: ReportResult; file: string | null }> {
   try {
-    const fileName = `Sims Helper report ${formatReportTimestamp(deps.clock.now())}.zip`
-    const destPath = join(deps.paths.desktopDir, fileName)
+    const timestamp = formatReportTimestamp(deps.clock.now())
     const planned = planReport(scan, deps.redact)
+    const simsRealRoot = await realpath(scan.folder.path).catch(() => null)
+    const cfFileKey =
+      scan.inventory.curseForge.status === 'found'
+        ? scan.inventory.curseForge.file.replaceAll('\\', '/').toLowerCase()
+        : null
 
     const zipEntries: Record<string, Uint8Array> = {}
     const skippedLines: string[] = []
@@ -364,14 +417,12 @@ export async function buildReport(
         continue
       }
 
-      let fileSize: number
+      const filePath = entry.source.file
+      const isCurseForge = cfFileKey !== null && filePath.replaceAll('\\', '/').toLowerCase() === cfFileKey
+
+      let linfo
       try {
-        const info = await stat(entry.source.file)
-        if (!info.isFile()) {
-          skippedLines.push(`${entry.name} (skipped: not a regular file)`)
-          continue
-        }
-        fileSize = info.size
+        linfo = await lstat(filePath, { bigint: true })
       } catch (err) {
         if (isMissingFileError(err)) {
           continue
@@ -380,18 +431,70 @@ export async function buildReport(
         continue
       }
 
-      if (fileSize > MAX_REPORT_FILE_BYTES) {
+      if (linfo.isSymbolicLink()) {
+        skippedLines.push(`${entry.name} (skipped: symbolic link)`)
+        continue
+      }
+      if (!linfo.isFile()) {
+        skippedLines.push(`${entry.name} (skipped: not a regular file)`)
+        continue
+      }
+      if (linfo.size > BigInt(MAX_REPORT_FILE_BYTES)) {
         skippedLines.push(`${entry.name} (skipped: larger than 8 MB)`)
         continue
       }
 
+      let realFile: string
       try {
-        const raw = await readFile(entry.source.file)
-        if (raw.byteLength > MAX_REPORT_FILE_BYTES) {
+        realFile = await realpath(filePath)
+      } catch (err) {
+        if (isMissingFileError(err)) {
+          continue
+        }
+        skippedLines.push(`${entry.name} (skipped: unreadable)`)
+        continue
+      }
+
+      if (isCurseForge) {
+        if (
+          deps.paths.curseForgeInstanceFile !== null &&
+          normalizePathKey(filePath) !== normalizePathKey(deps.paths.curseForgeInstanceFile)
+        ) {
+          skippedLines.push(`${entry.name} (skipped: outside CurseForge folder)`)
+          continue
+        }
+        try {
+          const parentDir = dirname(filePath)
+          const parentLstat = await lstat(parentDir)
+          if (!parentLstat.isDirectory()) {
+            skippedLines.push(`${entry.name} (skipped: outside CurseForge folder)`)
+            continue
+          }
+          const realParent = await realpath(parentDir)
+          if (normalizePathKey(realFile) !== normalizePathKey(join(realParent, basename(filePath)))) {
+            skippedLines.push(`${entry.name} (skipped: outside CurseForge folder)`)
+            continue
+          }
+        } catch {
+          skippedLines.push(`${entry.name} (skipped: unreadable)`)
+          continue
+        }
+      } else if (simsRealRoot === null || !isInsideRoot(realFile, simsRealRoot)) {
+        skippedLines.push(`${entry.name} (skipped: resolves outside Sims folder)`)
+        continue
+      }
+
+      try {
+        const read = await readHandleBounded(realFile, linfo.dev, linfo.ino, MAX_REPORT_FILE_BYTES)
+        if (read.status === 'too-large') {
           skippedLines.push(`${entry.name} (skipped: larger than 8 MB)`)
           continue
         }
-        const redactedText = deps.redact(raw.toString('utf8'))
+        if (read.status !== 'ok') {
+          skippedLines.push(`${entry.name} (skipped: unreadable)`)
+          continue
+        }
+        const redactedText = sanitizeSnapshotLabel(read.data.toString('utf8'), deps.redact)
         zipEntries[entry.name] = strToU8(redactedText)
       } catch (err) {
         if (isMissingFileError(err)) {
@@ -402,42 +505,61 @@ export async function buildReport(
     }
 
     if (skippedLines.length > 0) {
-      const skippedText = deps.redact(`${skippedLines.join('\n')}\n`)
+      const skippedText = sanitizeSnapshotLabel(`${skippedLines.join('\n')}\n`, deps.redact)
       zipEntries['skipped.txt'] = strToU8(skippedText)
     }
 
     const zipBytes = zipSync(zipEntries, { level: 6 })
 
-    const gateResult = await deps.gate.run({
-      reason: 'report',
-      folderPath: null,
-      ops: [
-        {
-          op: 'write',
-          path: destPath,
-          data: zipBytes,
-          mode: 'create'
+    for (let attempt = 1; attempt <= MAX_REPORT_NAME_ATTEMPTS; attempt += 1) {
+      const suffix = attempt === 1 ? '' : ` (${attempt})`
+      const fileName = `Sims Helper report ${timestamp}${suffix}.zip`
+      const destPath = join(deps.paths.desktopDir, fileName)
+
+      const gateResult = await deps.gate.run({
+        reason: 'report',
+        folderPath: null,
+        ops: [
+          {
+            op: 'write',
+            path: destPath,
+            data: zipBytes,
+            mode: 'create'
+          }
+        ]
+      })
+
+      if (gateResult.status === 'done') {
+        return {
+          result: {
+            status: 'saved',
+            fileName,
+            entries: Object.keys(zipEntries)
+          },
+          file: destPath
         }
-      ]
-    })
-
-    if (gateResult.status === 'done') {
-      return {
-        result: {
-          status: 'saved',
-          fileName,
-          entries: Object.keys(zipEntries)
-        },
-        file: destPath
       }
-    }
 
-    if (gateResult.status === 'refused') {
+      if (gateResult.status === 'refused') {
+        return {
+          result: {
+            status: 'failed',
+            why: 'write-refused',
+            detail: formatGateRefusal(gateResult.refusal)
+          },
+          file: null
+        }
+      }
+
+      if (attempt < MAX_REPORT_NAME_ATTEMPTS && /already exists/i.test(gateResult.detail)) {
+        continue
+      }
+
       return {
         result: {
           status: 'failed',
-          why: 'write-refused',
-          detail: formatGateRefusal(gateResult.refusal)
+          why: 'unexpected',
+          detail: gateResult.detail
         },
         file: null
       }
@@ -447,7 +569,7 @@ export async function buildReport(
       result: {
         status: 'failed',
         why: 'unexpected',
-        detail: gateResult.detail
+        detail: 'Could not pick a free report filename on Desktop'
       },
       file: null
     }

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -151,5 +151,35 @@ describe('readClueText', () => {
     expect(
       await readClueText(dir, makeReport({ file: 'lastException_empty.txt', fileModifiedAt: info.mtime.toISOString() }))
     ).toBe('')
+  })
+
+  it('returns null for symlinked log files or directory symlinks escaping the Sims folder (Ember #3 M5)', async () => {
+    if (process.platform === 'win32') return
+    const root = await realpath(await makeTempFolder())
+    const simsDir = join(root, 'Sims')
+    const outsideDir = join(root, 'Outside')
+    await mkdir(join(simsDir, 'Mods'), { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+
+    const outsideFile = join(outsideDir, 'secret.txt')
+    await writeFile(outsideFile, 'secret clue 0x123456789abcdef0', 'utf8')
+    const outsideInfo = await stat(outsideFile)
+
+    await symlink(outsideFile, join(simsDir, 'lastException_link.txt'))
+    await symlink(outsideDir, join(simsDir, 'Mods', 'Escaped'), 'dir')
+
+    expect(
+      await readClueText(
+        simsDir,
+        makeReport({ file: 'lastException_link.txt', fileModifiedAt: outsideInfo.mtime.toISOString() })
+      )
+    ).toBeNull()
+
+    expect(
+      await readClueText(
+        simsDir,
+        makeReport({ file: 'Mods/Escaped/secret.txt', fileModifiedAt: outsideInfo.mtime.toISOString() })
+      )
+    ).toBeNull()
   })
 })

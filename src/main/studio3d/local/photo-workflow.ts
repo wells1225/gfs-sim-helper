@@ -1,3 +1,4 @@
+import { gameEligibility } from '../run/guard.ts'
 // Photo to 3D (PR 3D-12): her re-encoded photo -> local model (trellis.cpp Q8/Q4 or TripoSR, local/tier.ts) ->
 // sandboxed Blender cleanup (fit, LODs, clean PNG re-export, blender/pipeline.ts) -> package compile
 // (package/compile.ts) -> saved project. Every step is injected, so creator-handlers.ts wires it with one call to
@@ -22,8 +23,8 @@ import { PYTHON_EMBED_PIN } from './python-runtime.ts'
 import { checkLocalRunnerReadiness } from './tier.ts'
 import { LOCAL_AI_MESSAGES, type LocalAiFailureCode, type LocalAiInput, type LocalAiOutcome } from './types.ts'
 
-/** The five kinds she can pick, each fitted by Blender to one archetype's envelope. */
-export const PHOTO_ARCHETYPES = ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair'] as const
+/** The six kinds she can pick, each fitted by Blender to one archetype's envelope. */
+export const PHOTO_ARCHETYPES = ['tabletop-decor', 'table-plant', 'lamp', 'side-table', 'dining-chair', 'armchair'] as const
 export type PhotoArchetype = (typeof PHOTO_ARCHETYPES)[number]
 
 export function isPhotoArchetype(value: unknown): value is PhotoArchetype {
@@ -35,7 +36,8 @@ const PHOTO_PRICE: Readonly<Record<PhotoArchetype, number>> = {
   'table-plant': 60,
   lamp: 120,
   'side-table': 150,
-  'dining-chair': 180
+  'dining-chair': 180,
+  armchair: 350
 }
 
 const PHOTO_DESCRIPTION = 'Made from your own photo with Sims Helper.'
@@ -122,10 +124,7 @@ export async function photoEligibility(deps: Pick<PhotoWorkflowDeps, 'tier' | 'r
   }
   if (deps.resolveBlender(installed) === null) missing.unshift('blender')
   if (missing.length > 0) return { kind: 'needs-addon', components: missing }
-  // Fails closed: an unknown answer is treated as running, as the job guard does.
-  const game = await deps.gameState().catch((): GameRunState => 'unknown')
-  if (game !== 'not-running') return { kind: 'game-running' }
-  return { kind: 'ok' }
+  return gameEligibility(deps)
 }
 
 /** How each local-runner refusal reads as a create failure. */
@@ -283,6 +282,7 @@ export async function handlePhotoCreate(
       })
       .catch(() => null)
     if (saved === null) return failed('error', PHOTO_MESSAGES.notSaved)
+    if (runs.cancelled(item.jobId)) return stopped()
     deps.emit(progress(PHOTO_STEPS))
     return { status: 'ready', project: saved }
   } finally {

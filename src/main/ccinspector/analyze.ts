@@ -81,10 +81,12 @@ export function analyzeCcCollection(input: {
   eaIndex: EaIndexResult
   /** True when any package or item count cap was hit before analysis. */
   truncated: boolean
+  maxItems?: number
   minMeshCheckedItems?: number
   maxMissingMeshShare?: number
 }): AnalysisOutput {
   const { packages, tray, eaIndex, truncated } = input
+  const maxItems = input.maxItems ?? CC_CAPS.maxItems
   const minMeshCheckedItems = input.minMeshCheckedItems ?? CC_CAPS.minMeshCheckedItems
   const maxMissingMeshShare = input.maxMissingMeshShare ?? CC_CAPS.maxMissingMeshShare
 
@@ -142,6 +144,10 @@ export function analyzeCcCollection(input: {
     }
 
     for (let i = 0; i < ins.items.length; i += 1) {
+      if (flatItems.length >= maxItems) {
+        anyPackageTooBigOrSkipped = true
+        break
+      }
       const item = ins.items[i]!
       const flatIdx = flatItems.length
       const h = new Set<CcHealthKind>()

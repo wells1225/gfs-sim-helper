@@ -21,15 +21,27 @@ function stripExtension(fileName: string): string {
   return fileName.slice(0, dot)
 }
 
+function recordUniqueBaseName(map: Map<string, CurseForgeAddon | null>, key: string, addon: CurseForgeAddon): void {
+  if (key === '') return
+  const existing = map.get(key)
+  if (existing === undefined) {
+    map.set(key, addon)
+  } else if (existing !== null && existing.addonId !== addon.addonId) {
+    map.set(key, null)
+  }
+}
+
 function buildCurseForgeLookup(curseForge: CurseForgeRead): {
   byRelPath: Map<string, CurseForgeAddon>
-  byBaseName: Map<string, CurseForgeAddon>
+  byDiskBaseName: Map<string, CurseForgeAddon | null>
+  byModuleBaseName: Map<string, CurseForgeAddon | null>
 } {
   const byRelPath = new Map<string, CurseForgeAddon>()
-  const byBaseName = new Map<string, CurseForgeAddon>()
+  const byDiskBaseName = new Map<string, CurseForgeAddon | null>()
+  const byModuleBaseName = new Map<string, CurseForgeAddon | null>()
 
   if (curseForge.status !== 'found') {
-    return { byRelPath, byBaseName }
+    return { byRelPath, byDiskBaseName, byModuleBaseName }
   }
 
   for (const addon of curseForge.addons) {
@@ -39,29 +51,23 @@ function buildCurseForgeLookup(curseForge: CurseForgeRead): {
       if (!byRelPath.has(lowerRel)) {
         byRelPath.set(lowerRel, addon)
       }
-      const lowerBase = baseNameOf(diskPath).toLowerCase()
-      if (lowerBase !== '' && !byBaseName.has(lowerBase)) {
-        byBaseName.set(lowerBase, addon)
-      }
+      recordUniqueBaseName(byDiskBaseName, baseNameOf(diskPath).toLowerCase(), addon)
     }
 
     for (const modName of addon.moduleNames) {
       const normalized = normalizeSlashPath(modName)
-      const lowerBase = baseNameOf(normalized).toLowerCase()
-      if (lowerBase !== '' && !byBaseName.has(lowerBase)) {
-        byBaseName.set(lowerBase, addon)
-      }
+      recordUniqueBaseName(byModuleBaseName, baseNameOf(normalized).toLowerCase(), addon)
     }
   }
 
-  return { byRelPath, byBaseName }
+  return { byRelPath, byDiskBaseName, byModuleBaseName }
 }
 
 export function assignGroups(
   sortedFiles: readonly UngroupedModFile[],
   curseForge: CurseForgeRead
 ): { files: ModFile[]; groups: ModGroup[] } {
-  const { byRelPath, byBaseName } = buildCurseForgeLookup(curseForge)
+  const { byRelPath, byDiskBaseName, byModuleBaseName } = buildCurseForgeLookup(curseForge)
   const groupMap = new Map<string, ModGroup>()
   const files: ModFile[] = new Array(sortedFiles.length)
 
@@ -69,7 +75,11 @@ export function assignGroups(
     const file = sortedFiles[i]!
     const lowerRel = file.relPath.toLowerCase()
     const lowerBase = baseNameOf(file.relPath).toLowerCase()
-    const matchedAddon = byRelPath.get(lowerRel) ?? byBaseName.get(lowerBase)
+    const diskMatch = byDiskBaseName.get(lowerBase)
+    const moduleMatch = byModuleBaseName.get(lowerBase)
+    const matchedAddon =
+      byRelPath.get(lowerRel) ??
+      (diskMatch !== undefined ? (diskMatch ?? undefined) : (moduleMatch ?? undefined))
 
     let groupId: string
     if (matchedAddon) {

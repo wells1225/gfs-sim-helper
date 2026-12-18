@@ -1,9 +1,10 @@
 // Package index lookup for Crash-to-Culprit v2 (docs/plan/v0.9.0-core-bundle.md §5.1.2).
 // Reads each package's index only (never a resource body), keeps only the probes that matched, and gives up cleanly
 // on the time cap. Opens files read-only through the CC Inspector reader; writes nothing, not even a cache file.
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { join, resolve } from 'node:path'
 import { CORE_CAPS } from '../../shared/corebundle.ts'
-import type { IsoTime, RelPath } from '../../shared/model.ts'
+import type { IsoTime, RelPath, Sha256 } from '../../shared/model.ts'
 import { mapWithReaderLimit, readPackageIndexFromHandle, withPackageFile } from '../ccinspector/package/reader.ts'
 
 /** One thing to look for: an instance, optionally only under one resource type. `id` names the clue it came from. */
@@ -17,6 +18,7 @@ export interface LookupPackage {
   relPath: RelPath
   bytes: number
   modifiedAt: IsoTime
+  sha256?: Sha256
 }
 
 export interface LookupInput {
@@ -58,14 +60,20 @@ export function clearLookupCache(): void {
 }
 
 function probeSignature(probes: readonly Probe[]): string {
-  return probes
+  const canonical = probes
     .map((p) => `${p.id}=${p.type ?? '*'}/${p.instance}`)
     .sort()
     .join(',')
+  return createHash('sha256').update(canonical).digest('hex')
 }
 
-function cacheKey(signature: string, pkg: LookupPackage): string {
-  return `${signature}\n${pkg.relPath.toLowerCase()}|${pkg.bytes}|${pkg.modifiedAt}`
+function normalizeRootKey(modsDir: string): string {
+  const resolved = resolve(modsDir)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function cacheKey(signatureHash: string, modsDirKey: string, pkg: LookupPackage): string {
+  return `${signatureHash}\n${modsDirKey}\n${pkg.relPath.toLowerCase()}|${pkg.bytes}|${pkg.modifiedAt}|${pkg.sha256 ?? ''}`
 }
 
 function remember(key: string, outcome: PackageOutcome): void {
@@ -113,6 +121,7 @@ export async function lookUpProbes(input: LookupInput, options: LookupOptions = 
     else byInstance.set(probe.instance, [probe])
   }
   const signature = probeSignature(input.probes)
+  const modsDirKey = normalizeRootKey(input.modsDir)
 
   const stop = new AbortController()
   let timedOut = false
@@ -124,7 +133,7 @@ export async function lookUpProbes(input: LookupInput, options: LookupOptions = 
         stop.abort()
         return undefined
       }
-      const key = cacheKey(signature, pkg)
+      const key = cacheKey(signature, modsDirKey, pkg)
       const cached = sessionCache.get(key)
       if (cached) return cached
       const outcome = await readOne(join(input.modsDir, ...pkg.relPath.split('/')), byInstance)
@@ -133,7 +142,9 @@ export async function lookUpProbes(input: LookupInput, options: LookupOptions = 
         stop.abort()
         return undefined
       }
-      remember(key, outcome)
+      if (!(outcome.kind === 'skipped' && outcome.uncertain)) {
+        remember(key, outcome)
+      }
       return outcome
     },
     { signal: stop.signal, ...(options.concurrency !== undefined ? { concurrency: options.concurrency } : {}) }

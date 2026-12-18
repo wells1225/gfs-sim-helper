@@ -100,6 +100,12 @@ describe('readDbpfIndex', () => {
       const emptyWithFlags = join(dir, 'empty-100.package')
       await writeFile(emptyWithFlags, writeDbpf({ keys: [] }))
       expect(await readDbpfIndex(emptyWithFlags)).toEqual({ status: 'ok', keys: [] })
+
+      // Ember #2 L1: count 0 with lying out-of-bounds indexSize/offset must be flagged as broken/bad-index.
+      const lyingEmpty = join(dir, 'empty-lying.package')
+      await writeFile(lyingEmpty, makeHeader({ entryCount: 0, indexSize: 999999, longOffset: 50000n }))
+      expect(await readDbpfIndex(lyingEmpty)).toMatchObject({ status: 'broken', problem: 'bad-index' })
+      expect(await readDbpfSummary(lyingEmpty)).toMatchObject({ status: 'broken', problem: 'bad-index' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

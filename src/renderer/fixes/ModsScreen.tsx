@@ -1,7 +1,8 @@
-import { AlertTriangle, ChevronDown, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress } from '../../shared/model.ts'
+import { CountPop, Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -12,6 +13,7 @@ import { Switch } from '../components/ui/switch.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { FILE_LIST_CAP, applyModsView, summarizeMods, type ModsFilter, type ModsSort } from './mods-filter.ts'
+import { DownloadsInbox } from './DownloadsInbox.tsx'
 import { useOptionalApi } from './optional-api.ts'
 import {
   LOAD_FAILED_COPY,
@@ -74,14 +76,14 @@ function fileListId(index: number): string {
 export function ModsScreen() {
   const api = useOptionalApi()
   const { scan } = useSession()
-  const { go } = useNav()
+  const { go, route } = useNav()
 
   const [disabled, setDisabled] = useState<DisabledGroup[]>([])
   /** Every set-aside entry for one group: the stuck ones get a row, and the done ones give a script mark. */
   const [groupEntries, setGroupEntries] = useState<JournalEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(route.screen === 'mods' ? route.query ?? '' : '')
   const [filter, setFilter] = useState<ModsFilter>('all')
   const [sort, setSort] = useState<ModsSort>('name')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -96,6 +98,7 @@ export function ModsScreen() {
   } | null>(null)
 
   const mountedRef = useRef(true)
+  const busyRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const focusAfterRef = useRef<string | null>(null)
 
@@ -242,9 +245,13 @@ export function ModsScreen() {
   const filterChoices: ModsFilter[] =
     gameUpdatedAt === null ? ['all', 'scripts', 'set-aside'] : ['all', 'scripts', 'older-than-update', 'set-aside']
 
+  const [reviewing, setReviewing] = useState(true)
+  const review = route.screen === 'mods' ? route.review : undefined
+  const reviewIds = useMemo(() => reviewing && review && review.scanId === scan?.id
+    ? new Set(review.groupIds) : null, [reviewing, review, scan?.id])
   const rows = useMemo(
-    () => applyModsView(items, { query, filter: activeFilter, sort, gameUpdatedAt }),
-    [items, query, activeFilter, sort, gameUpdatedAt]
+    () => applyModsView(reviewIds ? items.filter(item => reviewIds.has(item.groupId)) : items, { query, filter: activeFilter, sort, gameUpdatedAt }),
+    [items, query, activeFilter, sort, gameUpdatedAt, reviewIds]
   )
   const summary = useMemo(() => summarizeMods(items), [items])
 
@@ -267,7 +274,8 @@ export function ModsScreen() {
       targetEnabled: boolean
       entryId?: string
     }) => {
-      if (!api) return
+      if (!api || busyRef.current) return
+      busyRef.current = true
       setRefusalState(null)
       setProgress(null)
       focusAfterRef.current = item.groupId
@@ -295,6 +303,7 @@ export function ModsScreen() {
               ...prev.filter((d) => d.groupId !== item.groupId)
             ])
             toast(`Set aside ${item.label}`, {
+              duration: 7000,
               description: 'Moved safely out of Mods. You can turn it back on anytime.',
               action: {
                 label: 'Undo',
@@ -368,8 +377,9 @@ export function ModsScreen() {
           })
         }
       } finally {
+        busyRef.current = false
         if (mountedRef.current) {
-          setBusyGroupId(null)
+          setBusyGroupId((current) => (current === item.groupId ? null : current))
         }
       }
     },
@@ -397,16 +407,20 @@ export function ModsScreen() {
         {!loading && items.length > 0 && (
           <div className="flex items-center gap-2 tabular-nums">
             {scan && (
-              <Badge variant="ok">
-                {activeCount} active
-              </Badge>
+              <CountPop value={activeCount}>
+                <Badge variant="ok">{activeCount} active</Badge>
+              </CountPop>
             )}
             {setAsideCount > 0 && (
-              <Badge variant="warn">{setAsideCount} set aside</Badge>
+              <CountPop value={setAsideCount}>
+                <Badge variant="warn">{setAsideCount} set aside</Badge>
+              </CountPop>
             )}
           </div>
         )}
       </div>
+
+      <DownloadsInbox key={scan?.id} files={scan?.inventory.files ?? null} />
 
       {!scan && (
         <Card>
@@ -431,10 +445,10 @@ export function ModsScreen() {
       {busyGroupId && (
         <div
           aria-live="polite"
-          className="flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
+          className="motion-expand-enter flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3.5 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2 text-sm font-medium text-foreground">
-            <span>{progressText.heading}</span>
+            <StatusText text={progressText.heading} />
             {progressText.detail && (
               <span className="tabular-nums text-muted-foreground">{progressText.detail}</span>
             )}
@@ -523,6 +537,11 @@ export function ModsScreen() {
             ].join(' · ')}
           </p>
 
+          {reviewIds && <div className="grid gap-2 rounded border p-3 text-sm">
+            <p>Only new groups from your working setup comparison are shown. Review each before switching it off.
+              Other mods may depend on it. Use a test save and put groups back through History.</p>
+            <Button variant="outline" onClick={() => setReviewing(false)}>Show all groups</Button>
+          </div>}
           <div className="relative">
             <Search
               className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
@@ -568,6 +587,23 @@ export function ModsScreen() {
               </select>
             </label>
           </div>
+        </div>
+      )}
+
+      {loading && items.length === 0 && (
+        <div className="flex flex-col gap-2.5" aria-busy="true" data-testid="mods-loading-skeleton">
+          <span className="sr-only">Loading your mods…</span>
+          {[0, 1, 2].map((idx) => (
+            <Card key={idx} className="gap-2 px-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-1 flex-col gap-2">
+                  <Skeleton className="h-4 w-44" />
+                  <Skeleton className="h-3.5 w-28" />
+                </div>
+                <Skeleton className="h-6 w-11 rounded-full" />
+              </div>
+            </Card>
+          ))}
         </div>
       )}
 
@@ -694,12 +730,15 @@ export function ModsScreen() {
                         aria-label={`Files (${item.files.length.toLocaleString()}) in ${item.label}`}
                         onClick={() => toggleFiles(item.groupId)}
                       >
-                        {isOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                        <ChevronRight
+                          className={`transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}`}
+                          aria-hidden="true"
+                        />
                         Files ({item.files.length.toLocaleString()})
                       </Button>
                     </div>
                     {isOpen && (
-                      <div id={listId} className="flex flex-col gap-1 pl-6">
+                      <div id={listId} className="motion-expand-enter flex flex-col gap-1 pl-6">
                         <ul aria-label={`Files in ${item.label}`} className="flex flex-col gap-1">
                           {item.files.slice(0, FILE_LIST_CAP).map((file) => (
                             <li

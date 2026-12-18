@@ -1,8 +1,8 @@
+import { SaveTimeline } from '../recovery/Slots.tsx'
 import {
   AlertTriangle,
   ArchiveRestore,
   ArrowLeft,
-  CheckCircle2,
   Copy,
   FolderClock,
   Info,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SaveCopy, SaveCopyFile, SaveCopyMade, SavePutBack } from '../../shared/model.ts'
+import { CountPop, Skeleton, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -82,9 +83,9 @@ function NoticeView({ notice }: { notice: Notice }) {
       )
     }
     return (
-      <Alert variant="ok">
+      <Alert variant="ok" className="motion-expand-enter">
         <div className="flex items-start gap-2.5">
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <SuccessCheck className="mt-0.5 size-4 shrink-0" />
           <div className="flex flex-1 flex-col gap-1">
             <AlertTitle>Copy made and checked</AlertTitle>
             <AlertDescription>
@@ -97,9 +98,9 @@ function NoticeView({ notice }: { notice: Notice }) {
   }
   if (notice.kind === 'put-back-done') {
     return (
-      <Alert variant="ok">
+      <Alert variant="ok" className="motion-expand-enter">
         <div className="flex items-start gap-2.5">
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <SuccessCheck className="mt-0.5 size-4 shrink-0" />
           <div className="flex flex-1 flex-col gap-1">
             <AlertTitle>Your save is back</AlertTitle>
             <AlertDescription>{PUT_BACK_DONE}</AlertDescription>
@@ -387,7 +388,11 @@ export function SaveCopiesScreen() {
       <SaveSafetyControls />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground tabular-nums" data-testid="save-copies-summary">
-          {loading ? 'Looking for your copies…' : plural(copies.length, 'copy kept', 'copies kept')}
+          {loading ? (
+            'Looking for your copies…'
+          ) : (
+            <CountPop value={copies.length}>{plural(copies.length, 'copy kept', 'copies kept')}</CountPop>
+          )}
         </p>
         <Button disabled={busy || !api} onClick={() => void makeCopy()}>
           {making ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Copy aria-hidden="true" />}
@@ -408,7 +413,14 @@ export function SaveCopiesScreen() {
         />
       )}
 
-      {!loading && !loadFailed && copies.length === 0 ? (
+      {loading && copies.length === 0 ? (
+        <div className="flex flex-col gap-3" aria-busy="true">
+          <Card className="gap-2">
+            <Skeleton className="h-5 w-48" />
+            <Skeleton className="h-4 w-64" />
+          </Card>
+        </div>
+      ) : !loading && !loadFailed && copies.length === 0 ? (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -423,6 +435,10 @@ export function SaveCopiesScreen() {
         </Card>
       ) : (
         <div className="flex flex-col gap-3">
+          {!loadFailed && !loading && <SaveTimeline copies={copies} busy={busy} pick={copy => {
+            setNotice(null)
+            setPicking(copy)
+          }} />}
           {copies.map((copy) => (
             <CopyCard
               key={copy.id}

@@ -118,4 +118,28 @@ describe('ScriptRiskStop', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(onDismiss).not.toHaveBeenCalled()
   })
+
+  it('shows the true total and sets aside every risky script when more than 20 are reported', async () => {
+    const onDismiss = vi.fn()
+    const many: RiskyScript[] = Array.from({ length: 22 }, (_, i) => ({
+      ...SAMPLE_RISKY,
+      relPath: `SuspiciousMod/mod_${String(i + 1).padStart(2, '0')}.ts4script`
+    }))
+    const api = fakeApi({
+      'fix:apply': { status: 'done', entry: sampleJournalEntry({ action: 'set-aside-files' }) }
+    })
+
+    render(
+      <ApiProvider value={api}>
+        <ScriptRiskStop risky={many} onPlayAnyway={vi.fn()} onDismiss={onDismiss} enabled />
+      </ApiProvider>
+    )
+
+    expect(screen.getByText(/Script mods \(22\)/)).toBeTruthy()
+    expect(screen.getByText(/Showing first 20 of 22/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set these aside' }))
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1))
+    expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(22)
+  })
 })

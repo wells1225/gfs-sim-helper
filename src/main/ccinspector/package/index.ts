@@ -71,6 +71,9 @@ export interface InspectedPackage {
 
 const DEFINED_KEY_TYPES = new Set<number>([CC_TYPES.CASP, CC_TYPES.COBJ, CC_TYPES.OBJD])
 const SUPPLIED_MESH_TYPES = new Set<number>([CC_TYPES.GEOM, CC_TYPES.MODL, CC_TYPES.MLOD])
+export const MAX_STBL_RESOURCES_PER_PACKAGE = 64
+export const MAX_STBL_STRINGS_PER_PACKAGE = 100_000
+const MAX_STBL_OVERLAP_SKIPS = 64
 
 /**
  * Inspects one Mods `.package` file selectively via range reads:
@@ -83,12 +86,16 @@ export async function inspectPackageFile(
   options: {
     maxItems?: number
     maxResourceBytes?: number
+    maxStblResources?: number
+    maxStblStrings?: number
     /** v0.10.0: called once after the items are decoded, while the handle is open. A throw becomes `perf: null`. */
     measure?: MeasurePackage
   } = {}
 ): Promise<InspectedPackage> {
   const maxItems = options.maxItems ?? CC_CAPS.maxItemsPerPackage
   const maxResourceBytes = options.maxResourceBytes ?? CC_CAPS.maxResourceBytes
+  const maxStblResources = options.maxStblResources ?? MAX_STBL_RESOURCES_PER_PACKAGE
+  const maxStblStrings = options.maxStblStrings ?? MAX_STBL_STRINGS_PER_PACKAGE
 
   const empty = (read: CcPackageRead, damaged: boolean): InspectedPackage => ({
     read,
@@ -146,21 +153,61 @@ export async function inspectPackageFile(
 
     let damaged = false
     let allItemsDecoded = true
+    let itemsTruncated = false
 
-    // 1. Decode English STBL tables for object names.
+    // 1. Decode English STBL tables for object names (only when items may be decoded; deduped, non-overlapping, capped).
     const stblMap = new Map<number, string>()
-    for (const e of stblEntries) {
-      const read = await readResourceRange(fh, e, maxResourceBytes)
-      if (!read.ok) {
-        if (read.damaged) damaged = true
-        continue
+    if (maxItems > 0 && stblEntries.length > 0) {
+      const seenStblKeys = new Set<string>()
+      const acceptedStblRanges: Array<{ start: number; end: number }> = []
+      let decodedStbls = 0
+      let overlapSkips = 0
+      for (const e of stblEntries) {
+        const rangeKey = `${e.offset}:${e.storedSize}:${e.memSize}:${e.compression}`
+        if (seenStblKeys.has(rangeKey)) {
+          itemsTruncated = true
+          continue
+        }
+        const eEnd = e.offset + e.storedSize
+        if (e.storedSize > 0) {
+          let overlaps = false
+          for (const r of acceptedStblRanges) {
+            if (e.offset < r.end && eEnd > r.start) {
+              overlaps = true
+              break
+            }
+          }
+          if (overlaps) {
+            itemsTruncated = true
+            overlapSkips += 1
+            if (overlapSkips >= MAX_STBL_OVERLAP_SKIPS) break
+            continue
+          }
+        }
+        if (decodedStbls >= maxStblResources || stblMap.size >= maxStblStrings) {
+          itemsTruncated = true
+          break
+        }
+        seenStblKeys.add(rangeKey)
+        if (e.storedSize > 0) {
+          acceptedStblRanges.push({ start: e.offset, end: eEnd })
+        }
+        decodedStbls += 1
+        const read = await readResourceRange(fh, e, maxResourceBytes)
+        if (!read.ok) {
+          if (read.damaged) damaged = true
+          continue
+        }
+        const decodedStbl = decodeEnglishStbl(read.bytes, stblMap, maxStblStrings)
+        if (decodedStbl.ok && decodedStbl.truncated) {
+          itemsTruncated = true
+          break
+        }
       }
-      decodeEnglishStbl(read.bytes, stblMap)
     }
 
     // 2. Decode CASP items (up to maxItems).
     const items: DecodedPackageItem[] = []
-    let itemsTruncated = false
 
     for (const e of caspEntries) {
       if (items.length >= maxItems) {

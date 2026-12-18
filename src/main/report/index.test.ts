@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
@@ -588,5 +588,183 @@ describe('buildReport', () => {
     expect(result.status).toBe('failed')
     if (result.status !== 'failed') return
     expect(result.why).toBe('write-refused')
+  })
+
+  it('redacts emails and space/punctuation-preceded usernames inside attached text/HTML/CurseForge files (Ember #2 H1)', async () => {
+    const root = await realpath(await makeTempDir())
+    const userDir = join(root, 'Users', 'Lila')
+    const simsDir = join(userDir, 'Documents', 'Electronic Arts', 'The Sims 4')
+    const cfDir = join(userDir, 'AppData', 'Roaming', 'CurseForge', 'agent', 'GameInstances')
+    const desktopDir = join(userDir, 'Desktop')
+
+    await Promise.all([
+      mkdir(join(simsDir, 'Mods', 'MCCC'), { recursive: true }),
+      mkdir(cfDir, { recursive: true }),
+      mkdir(desktopDir, { recursive: true })
+    ])
+
+    const cfFile = join(cfDir, 'AddonGameInstance.json')
+    await writeFile(
+      join(simsDir, 'lastException_1.txt'),
+      'Created by Lila (lila.sims@example.com) — owner: Lila, note: Lila_pack\n',
+      'utf8'
+    )
+    await writeFile(
+      join(simsDir, 'Mods', 'MCCC', 'mc_lastexception.html'),
+      '<p>Contact lila.sims@example.com or Lila for help</p>',
+      'utf8'
+    )
+    await writeFile(cfFile, JSON.stringify({ note: 'Owned by Lila (lila.sims@example.com)', installedAddons: [] }), 'utf8')
+
+    const base = sampleScan()
+    const scan = sampleScan({
+      folder: { ...base.folder, path: simsDir },
+      inventory: {
+        ...base.inventory,
+        modsDir: join(simsDir, 'Mods'),
+        curseForge: { status: 'found', file: cfFile, addons: [] }
+      },
+      logs: [
+        { ...base.logs[0]!, file: 'lastException_1.txt' },
+        { ...base.logs[0]!, kind: 'mccc', file: 'Mods/MCCC/mc_lastexception.html' }
+      ]
+    })
+
+    const requests: WriteRequest[] = []
+    const gate: Gate = {
+      async run(request) {
+        requests.push(request)
+        return { status: 'done' }
+      }
+    }
+    const paths = appPaths({
+      localAppData: join(userDir, 'AppData', 'Local'),
+      appData: join(userDir, 'AppData', 'Roaming'),
+      desktopDir
+    })
+    const clock = { now: () => new Date(2026, 10, 24, 12, 0, 0) }
+    const redact = makeRedactor({ USERNAME: 'Lila', USERPROFILE: userDir })
+
+    const { result } = await buildReport({ gate, paths, clock, redact }, scan)
+    expect(result.status).toBe('saved')
+    const op = requests[0]!.ops[0]!
+    if (op.op !== 'write') throw new Error('expected write')
+    const unzipped = unzipSync(op.data as Uint8Array)
+
+    for (const name of ['lastException_1.txt', 'Mods/MCCC/mc_lastexception.html', 'AddonGameInstance.json']) {
+      const content = strFromU8(unzipped[name]!)
+      expect(content.toLowerCase(), name).not.toContain('lila')
+      expect(content, name).not.toContain('lila.sims@example.com')
+      expect(content, name).toContain('<email>')
+      expect(content, name).toContain('<user>')
+    }
+  })
+
+  it('refuses file symlinks and directory symlinks escaping the Sims folder or CurseForge dir (Ember #2 H2)', async () => {
+    if (process.platform === 'win32') return
+    const root = await realpath(await makeTempDir())
+    const userDir = join(root, 'Users', 'Lila')
+    const simsDir = join(userDir, 'Documents', 'Electronic Arts', 'The Sims 4')
+    const outsideDir = join(root, 'OutsideSecret')
+    const cfDir = join(userDir, 'AppData', 'Roaming', 'CurseForge', 'agent', 'GameInstances')
+    const desktopDir = join(userDir, 'Desktop')
+
+    await Promise.all([
+      mkdir(join(simsDir, 'Mods'), { recursive: true }),
+      mkdir(outsideDir, { recursive: true }),
+      mkdir(cfDir, { recursive: true }),
+      mkdir(desktopDir, { recursive: true })
+    ])
+
+    const secretFile = join(outsideDir, 'secret.txt')
+    await writeFile(secretFile, 'TOP_SECRET_OUTSIDE_CONTENT', 'utf8')
+    await writeFile(join(outsideDir, 'mc_lastexception.html'), 'TOP_SECRET_DIR_ESCAPE', 'utf8')
+    await writeFile(join(simsDir, 'lastException_real.txt'), 'legit-log-line', 'utf8')
+
+    // 1. Direct file symlinks inside Sims folder
+    await symlink(secretFile, join(simsDir, 'lastException_link.txt'))
+    await symlink(secretFile, join(simsDir, 'Options.ini'))
+    // 2. Directory symlink inside Mods escaping outside Sims folder
+    await symlink(outsideDir, join(simsDir, 'Mods', 'EscapedMCCC'), 'dir')
+    // 3. Direct file symlink for CurseForge AddonGameInstance.json
+    const cfFile = join(cfDir, 'AddonGameInstance.json')
+    await symlink(secretFile, cfFile)
+
+    const base = sampleScan()
+    const scan = sampleScan({
+      folder: { ...base.folder, path: simsDir },
+      inventory: {
+        ...base.inventory,
+        modsDir: join(simsDir, 'Mods'),
+        curseForge: { status: 'found', file: cfFile, addons: [] }
+      },
+      logs: [
+        { ...base.logs[0]!, file: 'lastException_real.txt' },
+        { ...base.logs[0]!, file: 'lastException_link.txt' },
+        { ...base.logs[0]!, kind: 'mccc', file: 'Mods/EscapedMCCC/mc_lastexception.html' }
+      ]
+    })
+
+    const requests: WriteRequest[] = []
+    const gate: Gate = {
+      async run(request) {
+        requests.push(request)
+        return { status: 'done' }
+      }
+    }
+    const paths = appPaths({
+      localAppData: join(userDir, 'AppData', 'Local'),
+      appData: join(userDir, 'AppData', 'Roaming'),
+      desktopDir
+    })
+    const clock = { now: () => new Date(2026, 10, 24, 12, 0, 0) }
+
+    const { result } = await buildReport({ gate, paths, clock, redact: makeRedactor({ USERNAME: 'Lila' }) }, scan)
+    expect(result.status).toBe('saved')
+    const op = requests[0]!.ops[0]!
+    if (op.op !== 'write') throw new Error('expected write')
+    const unzipped = unzipSync(op.data as Uint8Array)
+
+    expect(unzipped['lastException_real.txt']).toBeDefined()
+    expect(unzipped['lastException_link.txt']).toBeUndefined()
+    expect(unzipped['Options.ini']).toBeUndefined()
+    expect(unzipped['Mods/EscapedMCCC/mc_lastexception.html']).toBeUndefined()
+    expect(unzipped['AddonGameInstance.json']).toBeUndefined()
+
+    for (const [name, bytes] of Object.entries(unzipped)) {
+      const text = strFromU8(bytes)
+      expect(text, name).not.toContain('TOP_SECRET_OUTSIDE_CONTENT')
+      expect(text, name).not.toContain('TOP_SECRET_DIR_ESCAPE')
+    }
+
+    const skippedText = strFromU8(unzipped['skipped.txt']!)
+    expect(skippedText).toContain('lastException_link.txt')
+    expect(skippedText).toContain('Options.ini')
+    expect(skippedText).toContain('Mods/EscapedMCCC/mc_lastexception.html')
+    expect(skippedText).toContain('AddonGameInstance.json')
+  })
+
+  it('picks a suffixed filename when a report already exists in the same second (Ember #2 L6)', async () => {
+    const scan = sampleScan({ logs: [] })
+    const attemptedPaths: string[] = []
+    const gate: Gate = {
+      async run(request) {
+        const op = request.ops[0]!
+        if (op.op === 'write') attemptedPaths.push(op.path)
+        if (attemptedPaths.length === 1) {
+          return { status: 'failed', opsDone: 0, detail: 'the target already exists' }
+        }
+        return { status: 'done' }
+      }
+    }
+    const paths = appPaths({ localAppData: '/tmp/local', appData: '/tmp/roaming', desktopDir: '/tmp/desktop' })
+    const clock = { now: () => new Date(2026, 10, 24, 12, 0, 0) }
+
+    const { result, file } = await buildReport({ gate, paths, clock, redact: (s) => s }, scan)
+    expect(result.status).toBe('saved')
+    if (result.status !== 'saved') return
+    expect(result.fileName).toBe('Sims Helper report 20261124-120000 (2).zip')
+    expect(file).toBe(join('/tmp/desktop', 'Sims Helper report 20261124-120000 (2).zip'))
+    expect(attemptedPaths).toHaveLength(2)
   })
 })

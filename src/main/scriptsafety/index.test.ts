@@ -315,4 +315,29 @@ describe('checkScripts (§5.2.1, §5.2.3)', () => {
     expect(third.scriptsSkipped).toBe(1)
     expect(third.risky).toEqual([])
   })
+
+  it('marks the report partial when a script hits the per-file inflated cap instead of claiming done', async () => {
+    const folder = await makeTempSimsFolder()
+    const pad = new Uint8Array(50 * 1024).fill(0x20)
+    const paddedFile = await writeScriptZip(folder, 'padded.ts4script', {
+      'pad1.py': pad,
+      'pad2.py': pad,
+      'pad3.py': pad,
+      'tail.py': utf8('urlretrieve(u, "x.exe")\nsubprocess.Popen(["x.exe"])')
+    })
+    const laterRisky = await writeScriptZip(folder, 'later.ts4script', {
+      'mod/drop.py': utf8('urlretrieve(u, "y.exe")\nsubprocess.Popen(["y.exe"])')
+    })
+
+    const report = await checkScripts(
+      { folderPath: folder, inventory: makeInventory([paddedFile, laterRisky]) },
+      { enabled: true, caps: { maxEntryBytes: 64 * 1024, maxInflatedPerFile: 110 * 1024 } }
+    )
+    expect(report.status).toBe('partial')
+    if (report.status !== 'partial') return
+    // Padded file was truncated (not counted as cleanly checked), and later scripts were still scanned!
+    expect(report.scriptsSkipped).toBe(1)
+    expect(report.scriptsChecked).toBe(1)
+    expect(report.risky.map((r) => r.relPath)).toEqual(['later.ts4script'])
+  })
 })

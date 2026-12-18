@@ -7,6 +7,7 @@ import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { NavProvider } from '../nav.tsx'
 import { fakeApi } from '../testing/fake-api.ts'
+import { pictureMatches } from './SimilarPictures.tsx'
 import { CcInspectorScreen } from './CcInspectorScreen.tsx'
 import { checkStateNotice, NOT_IN_TRAY_LABEL, NOT_IN_TRAY_NOTICE } from './copy.ts'
 
@@ -295,5 +296,119 @@ describe('CcInspectorScreen townie fixer seam', () => {
     expect(screen.getByTestId('townie-fixer-card')).toBeInTheDocument()
     expect(townie.mounts).toBe(1)
     expect(townie.last?.summary).toBeNull()
+  })
+})
+
+describe('custom content bookmarks and Library impact', () => {
+  afterEach(() => localStorage.removeItem('sims-helper.cc.collections.v1'))
+
+  function withScan(item = ITEM_1, pkg = PKG_1) {
+    return fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': { status: 'ok', page: 0, total: 1, items: [item], packages: [pkg] },
+      'ccinspector:thumbnail': { status: 'none' },
+      'ccinspector:tray': (req) => req.trayId
+        ? { status: 'ok', trayItem: TRAY_1, items: [{ ...item, id: 'i5' }], packages: [pkg], truncated: true }
+        : { status: 'ok', trayItems: [TRAY_1] }
+    })
+  }
+
+  it('keeps collections across changed scan ids and lets her filter and remove bookmarks independently', async () => {
+    const user = userEvent.setup()
+    const first = renderScreen(withScan())
+    await user.click(await screen.findByRole('button', { name: /Wavy Heart Hair/ }))
+    await user.click(screen.getByRole('button', { name: '♥ Favorites' }))
+    await user.type(screen.getByLabelText('New collection name'), 'Wedding')
+    await user.click(screen.getByRole('button', { name: 'Create and add' }))
+    first.unmount()
+    renderScreen(withScan({ ...ITEM_1, id: 'i8', packageId: 'p6' }, { ...PKG_1, id: 'p6' }))
+    await user.click(await screen.findByRole('button', { name: /Wavy Heart Hair/ }))
+    expect(screen.getByRole('button', { name: 'Wedding' })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByText('Favorites and collections (1)'))
+    await user.selectOptions(screen.getByLabelText('Collection'), 'Wedding')
+    await user.selectOptions(screen.getByLabelText('Saved item type'), 'object')
+    expect(screen.getByText('No saved items match this view.')).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Saved item type'), 'cas')
+    await user.click(screen.getByRole('button', { name: 'Remove bookmark from Wedding' }))
+    expect(screen.getByRole('button', { name: '♥ Favorites' })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Find file' }))
+    expect(screen.getByLabelText('Search custom content')).toHaveValue('♡_WavyHair.package')
+  })
+
+  it('warns about another item in the same file, partial checks and restoration before moving it', async () => {
+    const user = userEvent.setup()
+    renderScreen(withScan())
+    await user.click(await screen.findByRole('button', { name: /Wavy Heart Hair/ }))
+    expect(screen.getByText(/original mesh/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Find Library matches' }))
+    expect(await screen.findByText('Sunny Family')).toBeInTheDocument()
+    expect(screen.getByText(/Some Library matches may be missing/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Set this file aside' }))
+    expect(within(screen.getByRole('dialog')).getByText(/Your Library references this file/)).toBeInTheDocument()
+  })
+})
+
+it('ranks only similar loaded thumbnails of the same type and never compares the item to itself', () => {
+  const near = { ...ITEM_1, id: 'i1' }
+  const nearest = { ...ITEM_1, id: 'i2' }
+  const different = { ...ITEM_1, id: 'i3' }
+  const furniture: CcItem = { ...ITEM_1, id: 'i4', kind: 'object' }
+  const unavailable = { ...ITEM_1, id: 'i5' }
+  const samples = new WeakMap<CcItem, Uint8ClampedArray>()
+  for (const [item, value] of [[ITEM_1, 100], [near, 110], [nearest, 101], [different, 200], [furniture, 100]] as const) {
+    samples.set(item, new Uint8ClampedArray(256).fill(value))
+  }
+  expect(pictureMatches(ITEM_1, [ITEM_1, near, nearest, different, furniture, unavailable], samples)).toEqual([nearest, near])
+})
+
+describe('CcInspectorScreen list sequencing and error handling', () => {
+  it('ignores out-of-order ccinspector:items replies so an older filter never overwrites a newer one', async () => {
+    const user = userEvent.setup()
+    let resolveFirst!: (value: {
+      status: 'ok'
+      total: number
+      page: number
+      items: (typeof ITEM_1)[]
+      packages: (typeof PKG_1)[]
+    }) => void
+    const secondItem = { ...ITEM_1, id: 'item-2', name: 'Braided Crown' }
+    let calls = 0
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': (req) => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        if (req.filter?.text === 'b') {
+          return { status: 'ok', total: 1, page: 0, items: [secondItem], packages: [PKG_1] }
+        }
+        return { status: 'ok', total: 0, page: 0, items: [], packages: [] }
+      },
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+
+    renderScreen(api)
+    const search = await screen.findByRole('textbox', { name: 'Search custom content' })
+    await user.type(search, 'b')
+    expect(await screen.findByText('Braided Crown')).toBeInTheDocument()
+
+    resolveFirst({ status: 'ok', total: 1, page: 0, items: [ITEM_1], packages: [PKG_1] })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(screen.getByText('Braided Crown')).toBeInTheDocument()
+    expect(screen.queryByText('Wavy Heart Hair')).not.toBeInTheDocument()
+  })
+
+  it('handles a rejected ccinspector:items load gracefully with a calm notice', async () => {
+    const api = fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': () => Promise.reject(new Error('disk busy')),
+      'ccinspector:thumbnail': { status: 'none' }
+    })
+
+    renderScreen(api)
+    expect(await screen.findByText(/could not load/i)).toBeInTheDocument()
   })
 })

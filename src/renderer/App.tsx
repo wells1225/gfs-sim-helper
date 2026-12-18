@@ -3,10 +3,12 @@ import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
 import { CC_INSPECTOR_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
 import { About } from './About.tsx'
+import { ProvidersScreen } from './assist/ProvidersScreen.tsx'
 import { AskScreen } from './assist/AskScreen.tsx'
 import { KeySetupScreen } from './assist/KeySetupScreen.tsx'
 import { CcInspectorScreen } from './ccinspector/CcInspectorScreen.tsx'
 import { Emblem } from './components/Emblem.tsx'
+import { StatusText } from './components/motion/MotionPrimitives.tsx'
 import { Button } from './components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card.tsx'
 import { Toaster } from './components/ui/sonner.tsx'
@@ -17,6 +19,7 @@ import { HistoryScreen } from './fixes/HistoryScreen.tsx'
 import { ModsScreen } from './fixes/ModsScreen.tsx'
 import { useOptionalApi } from './fixes/optional-api.ts'
 import { RecoveryNotice } from './fixes/RecoveryNotice.tsx'
+import { useMotionPreference } from './lib/motion.ts'
 import { NavProvider, useNav, type Route } from './nav.tsx'
 import { MAKER_READY } from './maker/feature.ts'
 import { ModMakerScreen } from './maker/ModMakerScreen.tsx'
@@ -36,6 +39,7 @@ import { PickFolder } from './screens/PickFolder.tsx'
 import { SendToTyler } from './screens/SendToTyler.tsx'
 import { Start } from './screens/Start.tsx'
 import { Welcome } from './screens/Welcome.tsx'
+import { SetupWizard } from './setup/SetupWizard.tsx'
 import { WhatHappened } from './screens/WhatHappened.tsx'
 import { SessionProvider } from './session.tsx'
 import { SHARE_READY } from './share/feature.ts'
@@ -55,6 +59,8 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <Start />
     case 'welcome':
       return <Welcome />
+    case 'setup-wizard':
+      return <SetupWizard mode="reopen" />
     case 'pick-folder':
       return <PickFolder />
     case 'what-happened':
@@ -76,8 +82,10 @@ function renderScreen(route: Route, hasApi: boolean) {
       return <HistoryScreen />
     case 'fifty-fifty':
       return <FiftyFiftyScreen />
+    case 'ai-helpers':
+      return <ProvidersScreen />
     case 'ask-for-help':
-      return <AskScreen />
+      return <AskScreen initialProvider={route.provider} />
     case 'key-setup':
       return <KeySetupScreen />
     case 'share':
@@ -134,6 +142,13 @@ function recoveryProgressCopy(progress: Progress | null): { label: string; detai
 function Shell() {
   const api = useOptionalApi()
   const { route, go } = useNav()
+  useMotionPreference()
+  const prevScreenRef = useRef(route.screen)
+  const screenPhaseRef = useRef<0 | 1>(0)
+  if (prevScreenRef.current !== route.screen) {
+    prevScreenRef.current = route.screen
+    screenPhaseRef.current = screenPhaseRef.current === 0 ? 1 : 0
+  }
   const [recoveryState, setRecoveryState] = useState<{ api: NonNullable<typeof api>; value: StartupRecovery } | null>(
     null
   )
@@ -195,7 +210,7 @@ function Shell() {
     }
   }, [go])
 
-  const navItems: { label: string; screen: Route['screen'] }[] = [
+  const navItems = [
     { label: 'Check-up', screen: 'check-up' },
     ...(FIXES_READY
       ? [
@@ -211,8 +226,9 @@ function Shell() {
     ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : []),
     ...(PLAY_SETS_READY ? [{ label: 'Play sets', screen: 'play-sets' as const }] : []),
     ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
+    ...(api ? [{ label: 'AI helpers', screen: 'ai-helpers' as const }] : []),
     { label: 'About', screen: 'about' }
-  ]
+  ] satisfies { label: string; screen: Route['screen'] }[]
 
   const progressCopy = recoveryProgressCopy(recoveryProgress)
 
@@ -236,6 +252,7 @@ function Shell() {
                   key={item.screen}
                   variant={active ? 'secondary' : 'ghost'}
                   size="sm"
+                  className="motion-nav-item"
                   disabled={recoveryPending}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => go({ screen: item.screen })}
@@ -265,7 +282,7 @@ function Shell() {
                 </CardHeader>
                 {progressCopy && (
                   <CardContent className="text-sm text-muted-foreground">
-                    <p className="font-medium text-foreground">{progressCopy.label}</p>
+                    <StatusText as="p" text={progressCopy.label} className="font-medium text-foreground" />
                     {progressCopy.detail && <p>{progressCopy.detail}</p>}
                   </CardContent>
                 )}
@@ -280,7 +297,12 @@ function Shell() {
             <ShareBanner />
             <RecoveryNotice recovery={recovery} />
             <ResumeBanner />
-            <div className="flex-1">{renderScreen(route, api !== null)}</div>
+            <div
+              data-testid="screen-stage"
+              className={screenPhaseRef.current === 0 ? 'flex-1 motion-page-enter-a' : 'flex-1 motion-page-enter-b'}
+            >
+              {renderScreen(route, api !== null)}
+            </div>
           </>
         )}
       </div>

@@ -110,4 +110,40 @@ describe('lookUpProbes', () => {
     await lookUpProbes({ modsDir, packages: [{ ...a, modifiedAt: '2026-11-02T00:00:00.000Z' }], probes })
     expect(spy).toHaveBeenCalledTimes(1)
   })
+
+  it('keys cache by sha256 and modsDir, and never caches transient uncertain skips (Ember #3 M4)', async () => {
+    const a = await pkg('a.package', [{ type: 1, instance: 0x8e6a3f0c1a2b3c4dn }])
+    const probes = [{ id: 'x', instance: 0x8e6a3f0c1a2b3c4dn, type: null }]
+    await lookUpProbes({ modsDir, packages: [{ ...a, sha256: 'hash-v1' }], probes })
+
+    const spy = vi.spyOn(reader, 'readPackageIndexFromHandle')
+    // Same path/size/mtime but different sha256 -> cache miss, re-reads index
+    await lookUpProbes({ modsDir, packages: [{ ...a, sha256: 'hash-v2' }], probes })
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // Same relative path/size/mtime in a different modsDir -> cache miss
+    const otherMods = join(await mkdtemp(join(tmpdir(), 'culprit-lookup-other-')), 'Mods')
+    try {
+      await mkdir(otherMods, { recursive: true })
+      const otherBytes = packDbpf([{ type: 1, group: 0, instance: 0x9999999999999999n, data: new Uint8Array([1, 2, 3]) }])
+      await writeFile(join(otherMods, 'a.package'), otherBytes)
+      const otherRes = await lookUpProbes({
+        modsDir: otherMods,
+        packages: [{ relPath: 'a.package', bytes: a.bytes, modifiedAt: a.modifiedAt, sha256: 'hash-v1' }],
+        probes
+      })
+      expect(otherRes.status === 'done' && otherRes.matches.has('a.package')).toBe(false)
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally {
+      await rm(dirname(otherMods), { recursive: true, force: true })
+    }
+
+    // Transient uncertain skip (e.g. missing/locked file) is not cached once the file becomes readable
+    const transient: LookupPackage = { relPath: 'transient.package', bytes: a.bytes, modifiedAt: a.modifiedAt }
+    const firstMissing = await lookUpProbes({ modsDir, packages: [transient], probes })
+    expect(firstMissing).toMatchObject({ status: 'done', uncertain: 1 })
+    await pkg('transient.package', [{ type: 1, instance: 0x8e6a3f0c1a2b3c4dn }])
+    const nowPresent = await lookUpProbes({ modsDir, packages: [transient], probes })
+    expect(nowPresent.status === 'done' && nowPresent.matches.has('transient.package')).toBe(true)
+  })
 })

@@ -85,8 +85,8 @@ const MOD_LIST_TAIL = /^\*\s*\d{1,2}\/\d{1,2}\/\d{2,4}/
 
 function nameCandidates(run: string): string[] {
   // 'Error loading Long Wavy Hair.package' → 'error loading long wavy hair.package', 'loading long wavy hair.package',
-  // 'long wavy hair.package', 'wavy hair.package', 'hair.package'. The pipeline counts every candidate that
-  // matches a file, so prose before a name can never pick a different file than the name alone would.
+  // 'long wavy hair.package', 'wavy hair.package', 'hair.package'. The pipeline checks every candidate for ambiguity,
+  // and refuses to blame a single-word suffix stripped from a multi-word prose run on its own.
   const lower = run.trim().toLowerCase()
   const out: string[] = [lower]
   for (let i = lower.indexOf(' '); i !== -1; i = lower.indexOf(' ', i + 1)) {

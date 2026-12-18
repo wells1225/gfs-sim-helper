@@ -1,12 +1,14 @@
 import { ImagePlus, LoaderCircle, Sparkles } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { TiltPreview, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
+import { setSessionSourcePreview } from '../creations/source-preview-store.ts'
 import { PICTURE_KINDS, TITLE_CHARS_AT_MOST, pickedProblem, UNREADABLE_PICTURE, type PictureKind } from '../words.ts'
 import { reencodeToPng, type ReencodedPicture } from './reencode.ts'
 
@@ -21,8 +23,22 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
   const [title, setTitle] = useState('')
   const [working, setWorking] = useState<'pick' | 'make' | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  function showProblem(text: string) {
+    setProblem(text)
+    triggerShake()
+  }
 
   async function pick() {
     if (busy.current) return
@@ -31,54 +47,61 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
     setProblem(null)
     try {
       const answer = await api.invoke('studio3d:pick-image')
+      if (!mounted.current) return
       if (answer.status === 'cancelled') return
       if (answer.status === 'refused') {
-        setProblem(pickedProblem(answer))
+        showProblem(pickedProblem(answer))
         return
       }
       let picture: ReencodedPicture
       try {
         picture = await reencodeToPng(answer.bytes)
       } catch {
-        setProblem(UNREADABLE_PICTURE)
+        if (mounted.current) showProblem(UNREADABLE_PICTURE)
         return
       }
+      if (!mounted.current) return
       setPicked({ ...picture, name: answer.name })
       setTitle((current) => (current.trim() === '' ? answer.name.slice(0, TITLE_CHARS_AT_MOST) : current))
     } catch {
-      setProblem('Sims Helper couldn’t open the picture chooser. Try again.')
+      if (mounted.current) showProblem('Sims Helper couldn’t open the picture chooser. Try again.')
     } finally {
       busy.current = false
-      setWorking(null)
+      if (mounted.current) setWorking(null)
     }
   }
 
   async function make() {
     if (picked === null || busy.current) return
+    const sourceThumbnail = picked.thumbnail
     busy.current = true
     setWorking('make')
     setProblem(null)
     try {
       const preview = await api.invoke('studio3d:create-preview', { mode: 'picture', archetype: kind, title, imagePng: picked.png })
+      // Start nothing she can no longer see or cancel if she navigated away during preview.
+      if (!mounted.current) return
       if (preview.eligibility.kind !== 'ok') {
-        setProblem('This part of Sims Helper is not ready yet.')
+        showProblem('This part of Sims Helper is not ready yet.')
         return
       }
       const result = await api.invoke('studio3d:create', { previewId: preview.id })
+      if (!mounted.current) return
       if (result.status === 'ready') {
+        setSessionSourcePreview(result.project.id, { thumbnail: sourceThumbnail, kind: 'picture' })
         setPicked(null)
         setTitle('')
         onCreated(result.project)
       } else if (result.status === 'failed' || result.status === 'ask-tyler') {
-        setProblem(result.message)
+        showProblem(result.message)
       } else {
-        setProblem('That didn’t go through. Try again in a moment.')
+        showProblem('That didn’t go through. Try again in a moment.')
       }
     } catch {
-      setProblem('That didn’t go through. Try again in a moment.')
+      if (mounted.current) showProblem('That didn’t go through. Try again in a moment.')
     } finally {
       busy.current = false
-      setWorking(null)
+      if (mounted.current) setWorking(null)
     }
   }
 
@@ -93,7 +116,13 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
           <h3 className="font-medium">1. Pick a picture</h3>
           <div className="flex flex-wrap items-center gap-4">
             {picked !== null && (
-              <img src={picked.thumbnail} alt={`Your picture: ${picked.name}`} className="h-24 w-auto rounded-md border object-contain" />
+              <TiltPreview>
+                <img
+                  src={picked.thumbnail}
+                  alt={`Your picture: ${picked.name}`}
+                  className="motion-image-reveal h-24 w-auto rounded-md border object-contain"
+                />
+              </TiltPreview>
             )}
             <Button variant={picked === null ? 'default' : 'outline'} onClick={() => void pick()} disabled={working !== null}>
               {working === 'pick' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
@@ -132,14 +161,14 @@ export function PictureMode({ onCreated }: { onCreated: (project: Studio3dProjec
         </section>
 
         {problem !== null && (
-          <Alert variant="warn">
+          <Alert variant="warn" className={shakeClassName}>
             <AlertDescription>{problem}</AlertDescription>
           </Alert>
         )}
 
         <Button size="lg" onClick={() => void make()} disabled={picked === null || working !== null}>
           {working === 'make' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
-          Make it
+          {working === 'make' ? 'Making it…' : 'Make it'}
         </Button>
       </CardContent>
     </Card>

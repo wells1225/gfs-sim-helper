@@ -124,10 +124,17 @@ jobs:
 
       - name: Prove the newest published release updates itself to this build
         if: steps.last.outputs.tag != ''
+        shell: pwsh
         env:
           SIMS_HELPER_UPDATE_FEED_DIR: ${{ github.workspace }}\staged
           SIMS_HELPER_UPDATE_FEED_PORT: ${{ env.FEED_PORT }}
-        run: npx playwright test test/e2e/live/pr-13-update.spec.ts --project=live --reporter=list
+          SIMS_HELPER_REQUIRE_UPDATE_PROOF: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SIMS_HELPER_UPDATE_FEED_DIR -or -not (Test-Path (Join-Path $env:SIMS_HELPER_UPDATE_FEED_DIR 'latest.yml'))) {
+            throw "Update proof feed is missing: $env:SIMS_HELPER_UPDATE_FEED_DIR"
+          }
+          npx playwright test test/e2e/live/pr-13-update.spec.ts --project=live --reporter=list
 
       - name: Upload the staged release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

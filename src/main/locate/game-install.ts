@@ -1,6 +1,7 @@
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { GameInstall, PackCode, SimsFolder } from '../../shared/model.ts'
+import { openForRead } from '../fs-read.ts'
 import { getEnvValue } from './host.ts'
 import type { Host } from './host.ts'
 
@@ -8,6 +9,7 @@ export const SIMS_REGISTRY_KEY = 'HKLM\\SOFTWARE\\WOW6432Node\\Maxis\\The Sims 4
 export const SIMS_REGISTRY_VALUE = 'Install Dir'
 export const PACK_CODE_PATTERN = /^[EGSF]P\d{2,}$/
 export const VERSION_PATTERN = /\d+\.\d+\.\d+\.\d+/
+export const MAX_GAME_VERSION_BYTES = 64 * 1024
 
 const GAME_EXE_NAMES = ['TS4_x64.exe', 'TS4_DX9_x64.exe', 'TS4_x64_fpb.exe'] as const
 
@@ -19,8 +21,20 @@ export function extractVersion(raw: string | undefined): string | undefined {
 
 export async function readGameVersionFromTxt(userFolderPath: string): Promise<string | undefined> {
   try {
-    const raw = await readFile(join(userFolderPath, 'GameVersion.txt'))
-    return extractVersion(raw.toString('latin1'))
+    const handle = await openForRead(join(userFolderPath, 'GameVersion.txt'))
+    try {
+      if (!handle.identity?.isFile || handle.size > MAX_GAME_VERSION_BYTES) {
+        return undefined
+      }
+      const buffer = Buffer.allocUnsafe(MAX_GAME_VERSION_BYTES + 1)
+      const total = await handle.read(buffer, 0)
+      if (total > MAX_GAME_VERSION_BYTES) {
+        return undefined
+      }
+      return extractVersion(buffer.subarray(0, total).toString('latin1'))
+    } finally {
+      await handle.close()
+    }
   } catch {
     return undefined
   }
@@ -134,8 +148,13 @@ export async function findGameInstall(
     return null
   }
 
-  const exePath = join(installPath, 'Game', 'Bin', 'TS4_x64.exe')
-  let version = extractVersion(await host.fileVersion(exePath))
+  let version: string | undefined
+  for (let i = 0; i < GAME_EXE_NAMES.length; i += 1) {
+    const exePath = join(installPath, 'Game', 'Bin', GAME_EXE_NAMES[i]!)
+    if (i > 0 && !(await isFile(exePath))) continue
+    version = extractVersion(await host.fileVersion(exePath))
+    if (version) break
+  }
 
   if (!version) {
     for (const folder of userFolders) {

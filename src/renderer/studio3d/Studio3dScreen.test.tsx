@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../shared/model.ts'
 import { ApiProvider } from '../api.tsx'
-import { fakeApi, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { fakeApi, sampleStudio3dPcCheck, type FakeApiAnswers } from '../testing/fake-api.ts'
+import { designFromParts, MODULAR_KIT_ID } from './builder/kit.ts'
 import { Studio3dScreen } from './Studio3dScreen.tsx'
 
 vi.mock('./picture/reencode.ts', () => ({
@@ -234,5 +235,96 @@ describe('Studio3dScreen picture mode', () => {
     await user.click(screen.getByRole('button', { name: 'Yes, delete Sunny Rug' }))
     expect(await screen.findByText(/Nothing here yet/)).toBeInTheDocument()
     expect(screen.queryByText(/didn’t go through/)).not.toBeInTheDocument()
+  })
+
+  it('shows low-memory player guidance when the PC check picked tight-local and hides it on larger profiles', async () => {
+    renderScreen({ 'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'tight-local' }) } })
+    expect(await screen.findByTestId('studio3d-low-memory-note')).toHaveTextContent(/Memory-friendly mode/)
+    expectPlainWords()
+    cleanup()
+
+    renderScreen({ 'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'mid-local' }) } })
+    expect(await screen.findByText(/Nothing here yet/)).toBeInTheDocument()
+    expect(screen.queryByTestId('studio3d-low-memory-note')).toBeNull()
+  })
+
+  it('routes PhotoMode seat does-not-fit into pre-filled ModularBuilder only on click and keeps explicit create clicks', async () => {
+    const user = userEvent.setup()
+    const madeChair = project({
+      id: 's3-20261213-120000-ch1r',
+      title: 'pink velvet armchair with gold legs',
+      mode: 'modular',
+      archetype: 'armchair'
+    })
+    let made: Studio3dProject[] = []
+    const api = renderScreen({
+      'studio3d:projects': () => made,
+      'studio3d:pick-image': { status: 'picked', name: 'pink velvet armchair with gold legs', bytes: new Uint8Array([255, 216, 255]) },
+      'studio3d:create-preview': (req) => {
+        const mode = (req as { mode?: string }).mode
+        return {
+          id: mode === 'modular' ? 's3m-chair' : 's3f-chair',
+          projectId: '',
+          text: 'Stays on this PC.',
+          sendsToClaude: false,
+          eligibility: { kind: 'ok' },
+          estimatedMaxCents: 0
+        }
+      },
+      'studio3d:create': (req) => {
+        const id = (req as { previewId?: string }).previewId
+        if (id === 's3f-chair') {
+          return {
+            status: 'failed',
+            projectId: null,
+            why: 'does-not-fit',
+            message: "This doesn't fit as an armchair, try Dining Chair or Decor."
+          }
+        }
+        made = [madeChair]
+        return { status: 'ready', project: madeChair }
+      },
+      'studio3d:preview-mesh': MESH
+    })
+
+    const photoCard = screen.getByTestId('studio3d-photo')
+    await user.click(within(photoCard).getByRole('button', { name: 'Choose a photo' }))
+    await within(photoCard).findByRole('img', { name: 'Your photo: pink velvet armchair with gold legs' })
+    await user.click(within(photoCard).getByRole('radio', { name: 'Armchair' }))
+    await user.click(within(photoCard).getByRole('button', { name: 'Make it in 3D' }))
+
+    expect(await within(photoCard).findByText(/doesn't fit as an armchair/)).toBeInTheDocument()
+    const builderCard = screen.getByTestId('studio3d-builder')
+    // Builder stays closed until she explicitly clicks Build a usable chair.
+    expect(within(builderCard).getByRole('button', { name: 'Start building' })).toBeInTheDocument()
+
+    const previewCallsBefore = api.calls.filter((c) => c.channel === 'studio3d:create-preview').length
+    await user.click(within(photoCard).getByRole('button', { name: 'Build a usable chair' }))
+
+    // Builder opens pre-populated with Armchair, Blush fabric, Brass legs, and the title, with no automatic create call.
+    expect(await within(builderCard).findByRole('radio', { name: 'Armchair' })).toBeChecked()
+    expect(within(builderCard).getByRole('button', { name: 'Seat: Blush' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(builderCard).getByRole('button', { name: 'Arms: Blush' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(builderCard).getByRole('button', { name: 'Back: Blush' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(builderCard).getByRole('button', { name: 'Legs: Brass' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(builderCard).getByLabelText('4. Give it a name')).toHaveValue('pink velvet armchair with gold legs')
+    expect(api.calls.filter((c) => c.channel === 'studio3d:create-preview')).toHaveLength(previewCallsBefore)
+    expectPlainWords()
+
+    // Explicit click on Make my design sends the modular design and creates the usable chair.
+    await user.click(within(builderCard).getByRole('button', { name: 'Make my design' }))
+    await waitFor(() => expect(api.calls.filter((c) => c.channel === 'studio3d:create')).toHaveLength(2))
+    const modularReq = api.calls.filter((c) => c.channel === 'studio3d:create-preview').at(-1)!.req as {
+      mode: string
+      archetype: string
+      title: string
+      modular: { kitId: string; parts: unknown }
+    }
+    expect(modularReq).toMatchObject({ mode: 'modular', archetype: 'armchair', title: 'pink velvet armchair with gold legs' })
+    expect(modularReq.modular.kitId).toBe(MODULAR_KIT_ID)
+    expect(designFromParts(modularReq.archetype, modularReq.modular.kitId, modularReq.modular.parts)).toMatchObject({
+      archetype: 'armchair',
+      materials: { seat: 'blush', arms: 'blush', back: 'blush', legs: 'brass' }
+    })
   })
 })

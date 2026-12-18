@@ -1,5 +1,5 @@
 import { AlertTriangle, Info, Search, ShieldCheck } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   beforePlayLastNotice,
   EA_LOOKUP_UNKNOWN,
@@ -9,6 +9,7 @@ import {
 } from '../../shared/copy/savesafety.ts'
 import { SAVE_SAFETY_READY, type SaveSafetySettings, type VerBackups } from '../../shared/corebundle.ts'
 import type { Scan } from '../../shared/model.ts'
+import { useErrorShake } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx'
@@ -31,6 +32,7 @@ export interface EaErrorLookupProps {
 export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProps) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
 
   if (!enabled) return null
 
@@ -40,7 +42,12 @@ export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProp
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     const trimmed = query.trim()
-    setSubmitted(trimmed.length > 0 ? trimmed : null)
+    if (trimmed.length === 0) {
+      triggerShake()
+      setSubmitted(null)
+      return
+    }
+    setSubmitted(trimmed)
   }
 
   return (
@@ -56,7 +63,7 @@ export function EaErrorLookup({ enabled = SAVE_SAFETY_READY }: EaErrorLookupProp
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <form className="flex flex-wrap items-center gap-2" onSubmit={handleSubmit}>
+        <form className={`flex flex-wrap items-center gap-2 ${shakeClassName}`} onSubmit={handleSubmit}>
           <Input
             aria-label="Game error code"
             placeholder="Type or paste a code, like 85262c58"
@@ -130,6 +137,16 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
   const [settings, setSettings] = useState<SaveSafetySettings>({ beforePlayCopy: 'on', last: null })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const savingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!enabled || !api) {
@@ -156,15 +173,20 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
   if (!enabled) return null
 
   const toggle = async (nextOn: boolean) => {
-    if (!api || saving) return
+    if (!api || savingRef.current || saving) return
+    savingRef.current = true
     setSaving(true)
+    setSaveError(null)
     try {
       const updated = await api.invoke('savesafety:set-before-play', { on: nextOn })
-      setSettings(updated)
+      if (mountedRef.current) setSettings(updated)
     } catch {
-      // Keep previous setting on failure
+      if (mountedRef.current) {
+        setSaveError('Could not update that setting right now. Try again in a moment.')
+      }
     } finally {
-      setSaving(false)
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -191,8 +213,13 @@ export function SaveSafetyControls({ enabled = SAVE_SAFETY_READY, verOverride }:
           />
         </div>
       </CardHeader>
-      {(lastNotice !== null || (ver !== null && ver.slots > 0)) && (
+      {(saveError !== null || lastNotice !== null || (ver !== null && ver.slots > 0)) && (
         <CardContent className="flex flex-col gap-3 pt-0">
+          {saveError !== null && (
+            <Alert variant="warn" role="status">
+              <AlertDescription>{saveError}</AlertDescription>
+            </Alert>
+          )}
           {lastNotice !== null && (
             <Alert variant={lastNotice.tone} data-testid="before-play-last-notice">
               <div className="flex items-start gap-2.5">

@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   Eye,
   FolderSearch,
   LayoutGrid,
@@ -23,6 +22,7 @@ import type {
   Scan,
   Symptom
 } from '../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -108,6 +108,8 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   const [errorText, setErrorText] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
+  const actionBusyRef = useRef(false)
+  const aiBusyRef = useRef(false)
   const lastOwnScanIdRef = useRef<string | null>(null)
   // Only the newest preview request may fill the panel: an older answer or failure that lands late is ignored.
   const previewSeqRef = useRef(0)
@@ -147,7 +149,9 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   const suggestedIssue = defaultIssueForSymptom(scan.symptom)
 
   async function openPlan(issue: AutoFixIssue, useAi = false, aiPreviewId?: string) {
-    if (!api || running || undoing) return
+    if (!api || actionBusyRef.current || running || undoing) return
+    if (useAi && aiBusyRef.current) return
+    if (useAi) aiBusyRef.current = true
     const seq = ++previewSeqRef.current
     setSelectedIssue(issue)
     // The plan shown so far belongs to the last issue: never leave it to run under this one.
@@ -170,6 +174,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         setErrorText('We could not put a fix plan together right now. Try running Check again.')
       }
     } finally {
+      if (useAi) aiBusyRef.current = false
       if (mountedRef.current && previewSeqRef.current === seq) {
         setLoadingPreview(false)
         setLoadingAi(false)
@@ -178,7 +183,8 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   }
 
   async function runPlan() {
-    if (!api || !preview || preview.steps.length === 0 || running || undoing) return
+    if (!api || !preview || preview.steps.length === 0 || actionBusyRef.current || running || undoing) return
+    actionBusyRef.current = true
     // A check-up of another folder may finish before this run does: then this run's result never replaces it.
     // Another check-up of this same folder may have looked before the change: once files moved, it is dropped.
     const startedScanId = sessionScan?.id ?? scan.id
@@ -233,12 +239,14 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         setErrorText('Auto-fix could not finish. Nothing in your Saves or Tray was touched — check History.')
       }
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setRunning(false)
     }
   }
 
   async function undoRun(runId: string) {
-    if (!api || undoing || running) return
+    if (!api || actionBusyRef.current || undoing || running) return
+    actionBusyRef.current = true
     // Same for an undo: it drops a check-up of the folder it put files back in, never another folder's.
     const startedFolderPath = sessionScan?.folder.path ?? scan.folder.path
     setUndoing(true)
@@ -275,6 +283,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
     } catch {
       if (mountedRef.current) setErrorText('Could not undo right now. Try again from History.')
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setUndoing(false)
     }
   }
@@ -319,19 +328,19 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         </div>
 
         {(loadingPreview || loadingAi) && (
-          <div className="flex items-center gap-2.5 rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+          <div className="motion-ai-shimmer motion-expand-enter flex items-center gap-2.5 rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-            <span>
-              {loadingAi ? 'Asking AI to check your error logs safely…' : 'Building your safe fix plan…'}
-            </span>
+            <StatusText
+              text={loadingAi ? 'Asking AI to check your error logs safely…' : 'Building your safe fix plan…'}
+            />
           </div>
         )}
 
         {(running || undoing) && (
-          <div className="flex flex-col gap-2 rounded-lg bg-muted/50 px-4 py-3 text-sm">
+          <div className="motion-expand-enter flex flex-col gap-2 rounded-lg bg-muted/50 px-4 py-3 text-sm">
             <div className="flex items-center gap-2 font-medium text-foreground">
               <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-              <span>{prog?.heading ?? (undoing ? 'Putting your files back…' : 'Applying safe fixes…')}</span>
+              <StatusText text={prog?.heading ?? (undoing ? 'Putting your files back…' : 'Applying safe fixes…')} />
             </div>
             {prog && (
               <>
@@ -376,9 +385,9 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         )}
 
         {result && result.status === 'done' && (
-          <Alert variant="ok" data-testid="autofix-done">
+          <Alert variant="ok" data-testid="autofix-done" className="motion-expand-enter">
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 size-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <SuccessCheck className="mt-0.5 size-5 shrink-0" />
               <div className="flex flex-1 flex-col gap-2">
                 <AlertTitle>
                   {result.entries.length > 0
@@ -421,7 +430,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
         )}
 
         {preview && !loadingPreview && !loadingAi && (
-          <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-4" data-testid="autofix-preview">
+          <div className="motion-expand-enter flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-4" data-testid="autofix-preview">
             <div className="flex flex-col gap-1">
               <h3 className="text-base font-semibold text-foreground">{preview.headline}</h3>
               <p className="text-sm text-muted-foreground">{preview.summary}</p>

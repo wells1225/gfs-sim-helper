@@ -17,7 +17,7 @@ export interface SandboxRunSpec {
 }
 
 export type SandboxOutcome =
-  | { status: 'exited'; exitCode: number; boundary: string }
+  | { status: 'exited'; exitCode: number; boundary: string; detail?: string }
   | { status: 'timeout'; boundary: string }
   | { status: 'memory'; boundary: string }
   | { status: 'refused'; detail: string }
@@ -84,6 +84,10 @@ function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
+function optionalCount(value: unknown): number | null | undefined {
+  return value === undefined ? undefined : count(value)
+}
+
 export function parseRunAnswer(stdout: string): SandboxOutcome {
   const line = oneObject(stdout)
   if (line === null) return { status: 'failed', detail: 'the launcher gave no readable answer' }
@@ -91,7 +95,7 @@ export function parseRunAnswer(stdout: string): SandboxOutcome {
   const boundary = text(line.boundary)
   const detail = text(line.detail) ?? ''
   if (status === 'exited' && boundary !== null && typeof line.exitCode === 'number' && Number.isInteger(line.exitCode)) {
-    return { status: 'exited', exitCode: line.exitCode, boundary }
+    return detail === '' ? { status: 'exited', exitCode: line.exitCode, boundary } : { status: 'exited', exitCode: line.exitCode, boundary, detail }
   }
   if ((status === 'timeout' || status === 'memory') && boundary !== null) return { status, boundary }
   if (status === 'refused') return { status: 'refused', detail }
@@ -107,14 +111,32 @@ export function parseVramAnswer(stdout: string): VramReport {
   if (!Array.isArray(line.adapters) || line.adapters.length === 0) return { status: 'unknown', reason: 'no adapters' }
   const adapters: VramAdapter[] = []
   for (const raw of line.adapters as unknown[]) {
-    if (typeof raw !== 'object' || raw === null) return { status: 'unknown', reason: 'odd adapter entry' }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { status: 'unknown', reason: 'odd adapter entry' }
     const entry = raw as Record<string, unknown>
     const name = text(entry.name)
     const vendorId = count(entry.vendorId)
     const dedicatedBytes = count(entry.dedicatedBytes)
     const freeBytes = count(entry.freeBytes)
-    if (name === null || vendorId === null || dedicatedBytes === null || freeBytes === null) {
+    const budgetBytes = optionalCount(entry.budgetBytes)
+    const usageBytes = optionalCount(entry.usageBytes)
+    const processUsageBytes = optionalCount(entry.processUsageBytes)
+    if (
+      name === null ||
+      vendorId === null ||
+      dedicatedBytes === null ||
+      freeBytes === null ||
+      budgetBytes === null ||
+      usageBytes === null ||
+      processUsageBytes === null
+    ) {
       return { status: 'unknown', reason: 'odd adapter entry' }
+    }
+    if (usageBytes !== undefined && freeBytes > Math.max(0, dedicatedBytes - usageBytes)) {
+      return { status: 'unknown', reason: 'inconsistent adapter memory reading' }
+    }
+    if (budgetBytes !== undefined) {
+      const budgetHeadroom = processUsageBytes !== undefined ? Math.max(0, budgetBytes - processUsageBytes) : budgetBytes
+      if (freeBytes > budgetHeadroom) return { status: 'unknown', reason: 'inconsistent adapter memory reading' }
     }
     adapters.push({ name, vendorId, dedicatedBytes, freeBytes })
   }
@@ -131,7 +153,7 @@ export const NVIDIA_VENDOR_ID = 0x10de
  * The result is never above the plain per-adapter maximum, so this only ever makes the admit gate stricter.
  */
 export function mostFreeVram(report: VramReport): number | null {
-  if (report.status !== 'ok') return null
+  if (report.status !== 'ok' || report.adapters.length === 0) return null
   const nvidia = report.adapters.filter((adapter) => adapter.vendorId === NVIDIA_VENDOR_ID)
   const usable = nvidia.length > 0 ? nvidia : report.adapters
   return Math.max(...usable.map((adapter) => adapter.freeBytes))

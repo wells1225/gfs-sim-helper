@@ -57,6 +57,13 @@ const ALLOWED_PACKAGES: Record<string, 'any' | readonly string[]> = {
   // v0.6.0: the 3D preview. Main parses the model; only these two files draw it.
   three: ['renderer/studio3d/viewer/scene.ts', 'renderer/studio3d/viewer/Viewer.tsx']
 }
+// Packages whose exact specifier (never a sub-path, never a re-export) a listed file may load at runtime.
+const EXACT_PACKAGES: ReadonlyMap<string, readonly string[]> = new Map([['@siwc/local', ['main/index.ts']]])
+// Exact package specifiers a listed file may name only in `import type { ... }` (erased at build time, never loaded).
+const TYPE_ONLY_EXACT_PACKAGES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['@siwc/local', ['main/assist/plan.ts', 'main/assist/credential-encryption.ts']],
+  ['electron', ['main/assist/credential-encryption.ts']]
+])
 // v0.6.0: the one file that starts the sandbox launcher. What it may do with child_process is in launchProblems.
 const LAUNCH = 'main/studio3d/run/launch.ts'
 const BUILTINS_FOR_ONE_FILE: Record<string, readonly string[]> = {
@@ -242,6 +249,14 @@ export function moduleUseProblem(relFile: string, use: ModuleUse, files: Readonl
   if (HARMLESS_BUILTINS.has(builtin)) return undefined
   if (BUILTINS_FOR_ONE_FILE[builtin]?.includes(file)) return undefined
 
+  if (EXACT_PACKAGES.get(specifier)?.includes(file) && !use.clause?.startsWith('export ')) return undefined
+
+  if (TYPE_ONLY_EXACT_PACKAGES.get(specifier)?.includes(file)) {
+    return isNamedTypeOnlyImport(use.clause)
+      ? undefined
+      : `${file} may load ${specifier} only with a named import type`
+  }
+
   const packageName = Object.keys(ALLOWED_PACKAGES).find((name) => specifier === name || specifier.startsWith(`${name}/`))
   const allowed = packageName === undefined ? undefined : ALLOWED_PACKAGES[packageName]
   if (allowed === 'any' || allowed?.includes(file)) return undefined
@@ -338,6 +353,13 @@ function namedImports(clause: string | undefined): NamedImport[] | null {
     })
   }
   return items
+}
+
+/** True only for a non-empty `import type { ... } from '...'` clause (never a runtime import or re-export). */
+function isNamedTypeOnlyImport(clause: string | undefined): boolean {
+  if (clause === undefined || !/^type\s+\{/.test(clause)) return false
+  const items = namedImports(clause)
+  return items !== null && items.length > 0 && items.every((item) => item.typeOnly)
 }
 
 /** True when the text is one bracketed literal: its first bracket closes at its last character. */
@@ -604,6 +626,9 @@ const SAMPLE_FILES: ReadonlySet<string> = new Set([
   'main/inventory/index.test.ts',
   'main/scan/index.ts',
   'main/assist/index.ts',
+  'main/assist/handlers.ts',
+  'main/assist/plan.ts',
+  'main/assist/credential-encryption.ts',
   'main/assist/key-store.ts',
   'main/locate/host.ts',
   'main/safety/gate.ts',
@@ -1023,6 +1048,74 @@ describe('read and write gate lint', () => {
     const subPath = "import { NsisUpdater } from 'electron-updater/out/NsisUpdater'"
     expect(sourceProblems('main/update/updater.ts', subPath, SAMPLE_FILES)).toEqual([])
     expect(sourceProblems('main/update/handlers.ts', subPath, SAMPLE_FILES)).not.toEqual([])
+  })
+
+  it('@siwc/local loads only in main/index.ts, and only as exact type-only imports in plan.ts and credential-encryption.ts', () => {
+    const allowed: [string, string][] = [
+      ['main/index.ts', "const sdk = await import('@siwc/local')"],
+      ['main/index.ts', "import { createChatGPT, CHATGPT_USAGE_URL } from '@siwc/local'"],
+      ['main/index.ts', "import { createElectronCredentialEncryption } from './assist/credential-encryption.ts'"],
+      ['main/assist/plan.ts', "import type { ChatGPTClient } from '@siwc/local'"],
+      ['main/assist/credential-encryption.ts', "import type { CredentialEncryption } from '@siwc/local';"],
+      ['main/assist/credential-encryption.ts', "import type { SafeStorage } from 'electron';"]
+    ]
+    for (const [file, line] of allowed) {
+      expect(sourceProblems(file, line, SAMPLE_FILES), `${file}: ${line}`).toEqual([])
+    }
+
+    const refused: [string, string][] = [
+      // no subpaths, sibling packages, or re-exports even in main/index.ts
+      ['main/index.ts', "const storage = await import('@siwc/local/dist/storage.js')"],
+      ['main/index.ts', "import { readState } from '@siwc/local/oauth'"],
+      ['main/index.ts', "import { x } from '@siwc/other'"],
+      ['main/index.ts', "import { x } from '@siwc/local-extra'"],
+      ['main/index.ts', "export { createChatGPT } from '@siwc/local'"],
+      ['main/index.ts', "export * from '@siwc/local'"],
+      // global outside-src rule still blocks vendor imports
+      ['main/index.ts', "import { createElectronCredentialEncryption } from '../../vendor/siwc/credential-encryption.ts'"],
+      // type-only files may never load @siwc/local at runtime, via subpaths, or re-export it
+      ...(['main/assist/plan.ts', 'main/assist/credential-encryption.ts'] as const).flatMap((file): [string, string][] => [
+        [file, "import { createChatGPT } from '@siwc/local'"],
+        [file, "import { type ChatGPTClient } from '@siwc/local'"],
+        [file, "import { type ChatGPTClient, createChatGPT } from '@siwc/local'"],
+        [file, "import type, { createChatGPT } from '@siwc/local'"],
+        [file, "import * as siwc from '@siwc/local'"],
+        [file, "import type * as siwc from '@siwc/local'"],
+        [file, "import siwc from '@siwc/local'"],
+        [file, "import type {} from '@siwc/local'"],
+        [file, "import '@siwc/local'"],
+        [file, "const sdk = await import('@siwc/local')"],
+        [file, "type Sdk = typeof import('@siwc/local')"],
+        [file, "export type { ChatGPTClient } from '@siwc/local'"],
+        [file, "export { createChatGPT } from '@siwc/local'"],
+        [file, "import type { ChatGPTClient } from '@siwc/local/dist/types.js'"],
+        [file, "import type { ChatGPTClient } from '@siwc/other'"]
+      ]),
+      // credential-encryption.ts may never load electron at runtime, via subpaths, or re-export it
+      ['main/assist/credential-encryption.ts', "import { safeStorage } from 'electron'"],
+      ['main/assist/credential-encryption.ts', "import { type SafeStorage } from 'electron'"],
+      ['main/assist/credential-encryption.ts', "import * as electron from 'electron'"],
+      ['main/assist/credential-encryption.ts', "const electron = await import('electron')"],
+      ['main/assist/credential-encryption.ts', "export type { SafeStorage } from 'electron'"],
+      ['main/assist/credential-encryption.ts', "import type { SafeStorage } from 'electron/main'"],
+      // no other file may reach @siwc/local at all (runtime or type-only)
+      ...[
+        'main/assist/handlers.ts',
+        'main/assist/index.ts',
+        'main/assist/key-store.ts',
+        'main/ipc.ts',
+        'main/safety/gate.ts',
+        'preload/index.ts',
+        'renderer/App.tsx'
+      ].flatMap((file): [string, string][] => [
+        [file, "import { createChatGPT } from '@siwc/local'"],
+        [file, "import type { ChatGPTClient } from '@siwc/local'"],
+        [file, "const sdk = await import('@siwc/local')"]
+      ])
+    ]
+    for (const [file, line] of refused) {
+      expect(sourceProblems(file, line, SAMPLE_FILES), `${file}: ${line}`).not.toEqual([])
+    }
   })
 
   it('refuses every way to reach a write from a shipped file', () => {

@@ -178,16 +178,16 @@ export function prepareBlenderJob(
     normalizeScale = request.input.normalizeScale ?? false
     inputs.push({ name: USER_SCRIPT_FILE, data: request.input.script })
 
-    // TODO(3D-8): make guardModule mandatory for 'bpy-script' once PR 3D-8 lands guard.py.
-    if (request.input.guardModule !== undefined) {
-      const guard = request.input.guardModule
-      if (!isPlainSafeName(guard.name) || fileExtension(guard.name) !== '.py' || RESERVED_NAMES.has(guard.name.toLowerCase())) {
-        throw new Error(`Invalid guard module name: ${guard.name}`)
-      }
-      guardModuleName = guard.name
-      inputs.push({ name: guard.name, data: guard.source })
-      harness.push({ name: guard.name, bytes: guard.bytes, sha256: guard.sha256 })
+    const guard = request.input.guardModule
+    if (guard === undefined || guard === null) {
+      throw new Error('bpy-script requires a pinned guardModule')
     }
+    if (!isPlainSafeName(guard.name) || fileExtension(guard.name) !== '.py' || RESERVED_NAMES.has(guard.name.toLowerCase())) {
+      throw new Error(`Invalid guard module name: ${guard.name}`)
+    }
+    guardModuleName = guard.name
+    inputs.push({ name: guard.name, data: guard.source })
+    harness.push({ name: guard.name, bytes: guard.bytes, sha256: guard.sha256 })
 
     if (request.input.extraFiles !== undefined) {
       const used = new Set(inputs.map((item) => item.name.toLowerCase()))

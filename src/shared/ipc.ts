@@ -18,7 +18,10 @@ import type { CcItemSort, TownieAnswer, TownieOutcome, TowniePreview, TownieStat
 import type {
   AssistAnswer,
   AssistPreview,
+  AssistProvider,
   AssistStatus,
+  PlanAction,
+  PlanState,
   AutoFixIssue,
   AutoFixPlanPreview,
   AutoFixRunOutcome,
@@ -117,8 +120,9 @@ export interface IpcInvoke {
   'fifty:stop': { req: void; res: FiftyStopResult } // FiftyStopPartWay: a damaged-file stop that ended part way
   'fifty:finish': { req: { keep: 'keep-set-aside' | 'put-back' }; res: FiftyResult }
   // PR 12 owns this block
+  'assist:plan': { req: PlanAction; res: PlanState }
   'assist:status': { req: void; res: AssistStatus }
-  'assist:preview': { req: void; res: AssistPreview | null }
+  'assist:preview': { req: void | { provider: AssistProvider; question: string }; res: AssistPreview | null }
   'assist:send': { req: { previewId: string }; res: AssistAnswer }
   'assist:set-key': { req: { key: string }; res: KeySetResult } // the only message that carries the key
   'assist:clear-key': { req: void; res: KeyStatus }
@@ -187,6 +191,10 @@ export interface IpcInvoke {
   'studio3d:pick-image': { req: void; res: Studio3dPickedImage } // main's own dialog; never returns the path
   'studio3d:create-preview': { req: Studio3dCreateRequest; res: Studio3dCreatePreview }
   'studio3d:create': { req: { previewId: string }; res: Studio3dCreateResult }
+  'studio3d:local-picture': {
+    req: { jobId: string; prompt: string }
+    res: { status: 'ready'; png: Uint8Array } | { status: 'needs-setup' } | { status: 'failed'; message: string }
+  }
   'studio3d:job-cancel': { req: { jobId: string }; res: Studio3dJobCancel } // jobId: the create preview's id
   'studio3d:qa-sheet': { req: { jobId: string; round: 1 | 2; png: Uint8Array }; res: Studio3dCreateResult }
   'studio3d:install': { req: { projectId: string }; res: FixOutcome } // backup first, Undo in History
@@ -255,6 +263,7 @@ export const INVOKE_CHANNELS = [
   'fifty:answer',
   'fifty:stop',
   'fifty:finish',
+  'assist:plan',
   'assist:status',
   'assist:preview',
   'assist:send',
@@ -316,6 +325,7 @@ export const INVOKE_CHANNELS = [
   'studio3d:pick-image',
   'studio3d:create-preview',
   'studio3d:create',
+  'studio3d:local-picture',
   'studio3d:job-cancel',
   'studio3d:qa-sheet',
   'studio3d:install',

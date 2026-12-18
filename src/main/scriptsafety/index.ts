@@ -53,9 +53,33 @@ interface CachedVerdict {
 }
 
 const sessionCache = new Map<string, CachedVerdict>()
+const lastRiskyByFolder = new Map<string, readonly RiskyScript[]>()
+const MAX_FOLDER_RISKY_ENTRIES = 16
+
+function normalizeFolderKey(folderPath: string): string {
+  return folderPath.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+}
 
 export function clearScriptSafetyCache(): void {
   sessionCache.clear()
+  lastRiskyByFolder.clear()
+}
+
+export function rememberRiskyForFolder(folderPath: string, risky: readonly RiskyScript[]): void {
+  const key = normalizeFolderKey(folderPath)
+  if (risky.length === 0) {
+    lastRiskyByFolder.delete(key)
+    return
+  }
+  if (lastRiskyByFolder.size >= MAX_FOLDER_RISKY_ENTRIES && !lastRiskyByFolder.has(key)) {
+    const oldest = lastRiskyByFolder.keys().next().value
+    if (oldest !== undefined) lastRiskyByFolder.delete(oldest)
+  }
+  lastRiskyByFolder.set(key, [...risky])
+}
+
+export function getLastRiskyForFolder(folderPath: string): readonly RiskyScript[] {
+  return lastRiskyByFolder.get(normalizeFolderKey(folderPath)) ?? []
 }
 
 function cacheKeyOf(folderPath: string, file: ModFile): string {
@@ -120,6 +144,7 @@ interface ScanOneResult {
   risky: RiskyScript | null
   watch: ScriptWatchNote | null
   skipped: boolean
+  fileCapHit: boolean
   scanCapHit: boolean
   inflatedBytes: number
   complete: boolean
@@ -168,7 +193,7 @@ function scanZipBuffer(
       }
     })
   } catch {
-    return { risky: null, watch: null, skipped: true, scanCapHit: false, inflatedBytes: 0, complete: false }
+    return { risky: null, watch: null, skipped: true, fileCapHit: false, scanCapHit: false, inflatedBytes: 0, complete: false }
   }
 
   let fileInflated = 0
@@ -178,6 +203,10 @@ function scanZipBuffer(
   if (eligibleToInflate.size > 0) {
     const unzipper = new Unzip((zipFile) => {
       if (fileCapHit || scanCapHit) return
+      if (fileInflated >= caps.maxInflatedPerFile) {
+        fileCapHit = true
+        return
+      }
       if (now() - passStartMs > caps.maxScriptPassMs) {
         scanCapHit = true
         return
@@ -208,14 +237,14 @@ function scanZipBuffer(
             zipFile.terminate()
             return
           }
-          if (fileInflated > caps.maxInflatedPerFile) {
-            fileCapHit = true
+          if (entryBytes > caps.maxEntryBytes) {
             entryAborted = true
             chunks.length = 0
             zipFile.terminate()
             return
           }
-          if (entryBytes > caps.maxEntryBytes) {
+          if (fileInflated > caps.maxInflatedPerFile) {
+            fileCapHit = true
             entryAborted = true
             chunks.length = 0
             zipFile.terminate()
@@ -268,6 +297,7 @@ function scanZipBuffer(
         risky: null,
         watch: null,
         skipped: true,
+        fileCapHit,
         scanCapHit,
         inflatedBytes: fileInflated,
         complete: false
@@ -297,6 +327,7 @@ function scanZipBuffer(
     risky,
     watch,
     skipped: false,
+    fileCapHit,
     scanCapHit,
     inflatedBytes: fileInflated,
     complete: !fileCapHit && !scanCapHit
@@ -371,6 +402,13 @@ export async function checkScripts(
       if (useCache && result.complete) {
         rememberVerdict(key, { risky: null, watch: null, skipped: true })
       }
+    } else if (result.fileCapHit) {
+      // File hit the per-file inflated cap before every entry was scanned: mark the pass partial and count as skipped
+      // while preserving any indicators/watch notes already found before the cap.
+      partial = true
+      scriptsSkipped += 1
+      if (result.risky) risky.push(result.risky)
+      if (result.watch) watch.push(result.watch)
     } else {
       scriptsChecked += 1
       if (result.risky) risky.push(result.risky)
@@ -385,6 +423,8 @@ export async function checkScripts(
       break
     }
   }
+
+  rememberRiskyForFolder(input.folderPath, risky)
 
   return {
     status: partial ? 'partial' : 'done',

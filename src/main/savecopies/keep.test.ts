@@ -93,4 +93,33 @@ describe('copiesToKeep (v0.9.0 before-play bucket)', () => {
     expect(keep.has('reg-v130-oldest')).toBe(true)
     expect(keep.size).toBe(KEEP_NEWEST + KEEP_BEFORE_PLAY + 3)
   })
+
+  it('never lets broken copies occupy KEEP_NEWEST or KEEP_BEFORE_PLAY slots and evict usable checked copies', () => {
+    const copies: SaveCopy[] = []
+    // 10 older checked regular copies + 5 older checked before-play copies
+    for (let i = 0; i < KEEP_NEWEST; i += 1) {
+      copies.push(makeCopy(`reg-ok-${i}`, new Date(Date.UTC(2026, 9, 1 + i)).toISOString(), 'by-hand', '1.130.0.0', 'checked'))
+    }
+    for (let i = 0; i < KEEP_BEFORE_PLAY; i += 1) {
+      copies.push(makeCopy(`bp-ok-${i}`, new Date(Date.UTC(2026, 9, 20 + i)).toISOString(), 'before-play', '1.130.0.0', 'checked'))
+    }
+    // 10 newer broken regular copies + 5 newer broken before-play copies
+    for (let i = 0; i < KEEP_NEWEST; i += 1) {
+      copies.push(makeCopy(`reg-bad-${i}`, new Date(Date.UTC(2026, 11, 1 + i)).toISOString(), 'by-hand', '1.130.0.0', 'broken'))
+    }
+    for (let i = 0; i < KEEP_BEFORE_PLAY; i += 1) {
+      copies.push(makeCopy(`bp-bad-${i}`, new Date(Date.UTC(2026, 11, 20 + i)).toISOString(), 'before-play', '1.130.0.0', 'broken'))
+    }
+
+    const keep = copiesToKeep(copies)
+    for (let i = 0; i < KEEP_NEWEST; i += 1) {
+      expect(keep.has(`reg-ok-${i}`), `checked regular copy reg-ok-${i} must be kept`).toBe(true)
+      expect(keep.has(`reg-bad-${i}`), `broken regular copy reg-bad-${i} must not occupy a keep slot`).toBe(false)
+    }
+    for (let i = 0; i < KEEP_BEFORE_PLAY; i += 1) {
+      expect(keep.has(`bp-ok-${i}`), `checked before-play copy bp-ok-${i} must be kept`).toBe(true)
+      expect(keep.has(`bp-bad-${i}`), `broken before-play copy bp-bad-${i} must not occupy a keep slot`).toBe(false)
+    }
+    expect(keep.size).toBe(KEEP_NEWEST + KEEP_BEFORE_PLAY)
+  })
 })

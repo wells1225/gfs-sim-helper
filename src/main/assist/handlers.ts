@@ -1,9 +1,11 @@
+import { askPlan, changePlan, planModel, planState, type PlanSource } from './plan.ts'
 import type { Handlers } from '../../shared/ipc.ts'
 import type { AssistPreview, KeyStatus } from '../../shared/model.ts'
 import type { AppContext } from '../ports.ts'
 import { ask, assistOffer, buildPreview } from './index.ts'
 
 export type AssistChannel =
+  | 'assist:plan'
   | 'assist:status'
   | 'assist:preview'
   | 'assist:send'
@@ -11,8 +13,9 @@ export type AssistChannel =
   | 'assist:clear-key'
 
 // No handler here logs a request or passes on an error: `assist:set-key` carries the key.
-export function assistHandlers(ctx: AppContext): Handlers<AssistChannel> {
+export function assistHandlers(ctx: AppContext, runtime?: PlanSource): Handlers<AssistChannel> {
   // The newest preview she was shown. `assist:send` sends only this text, so the renderer cannot change it.
+  let revision = 0
   let kept: AssistPreview | null = null
 
   async function keyStatus(): Promise<KeyStatus> {
@@ -24,15 +27,41 @@ export function assistHandlers(ctx: AppContext): Handlers<AssistChannel> {
   }
 
   return {
-    async 'assist:status'() {
-      const key = await keyStatus()
-      return { key, offer: assistOffer(ctx.session.scan, key) }
+    async 'assist:plan'(action) {
+      if (action !== 'usage') {
+        revision++
+        kept = null
+      }
+      return changePlan(await runtime, action)
     },
 
-    async 'assist:preview'() {
+    async 'assist:status'() {
+      const key = await keyStatus()
+      const plan = await planState(await runtime)
+      const offer = assistOffer(ctx.session.scan, plan === 'ready' ? 'set' : key)
+      return { key, offer, ...(runtime ? { plan } : {}) }
+    },
+
+    async 'assist:preview'(req) {
+      kept = null
+      const current = ++revision
       const scan = ctx.session.scan
-      kept = scan === null ? null : buildPreview(scan, ctx.redact, ctx.newId())
-      return kept === null ? null : { id: kept.id, text: kept.text }
+      if (scan === null) return null
+      if (
+        req !== undefined &&
+        (!req ||
+          (req.provider !== 'claude' && req.provider !== 'chatgpt') ||
+          typeof req.question !== 'string' ||
+          req.question.length > 500)
+      )
+        return null
+      const provider = req?.provider ?? 'claude'
+      const preview = buildPreview(scan, ctx.redact, ctx.newId(), req?.question)
+      const [plan, key] = await Promise.all([planState(await runtime), keyStatus()])
+      const target = provider === 'chatgpt' ? await planModel(await runtime, plan) : {}
+      if (current !== revision || ctx.session.scan !== scan) return null
+      kept = { ...preview, ...target, plan, provider, claudeAvailable: key === 'set' }
+      return { ...kept }
     },
 
     async 'assist:send'(req) {
@@ -41,6 +70,8 @@ export function assistHandlers(ctx: AppContext): Handlers<AssistChannel> {
       if (preview === null || typeof previewId !== 'string' || previewId !== preview.id) {
         return { status: 'no-answer', why: 'preview-expired' }
       }
+      kept = null
+      if (preview.provider === 'chatgpt') return askPlan(await runtime, preview)
       return ask(ctx.keyStore, preview)
     },
 

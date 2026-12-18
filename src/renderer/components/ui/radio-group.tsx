@@ -18,7 +18,7 @@ export function RadioGroupItem({ className, ...props }: ComponentProps<typeof Ra
       {...props}
     >
       <RadioGroupPrimitive.Indicator data-slot="radio-group-indicator" className="flex items-center justify-center">
-        <Circle className="size-2.5 fill-primary text-primary" />
+        <Circle className="size-2.5 fill-primary text-primary motion-check-pop" />
       </RadioGroupPrimitive.Indicator>
     </RadioGroupPrimitive.Item>
   )

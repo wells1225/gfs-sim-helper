@@ -5,6 +5,7 @@ import { runTrellis } from './trellis.ts'
 import { runTripoSr } from './triposr.ts'
 import type { LocalAiDeps, LocalAiInput, LocalAiOutcome } from './types.ts'
 
+export * from './memory-profile.ts'
 export * from './output.ts'
 export * from './python-runtime.ts'
 export * from './tier.ts'

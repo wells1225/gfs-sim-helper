@@ -32,23 +32,41 @@ export function UpdateRow() {
   const { store, view } = useUpdateStore()
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<Result | null>(null)
-  const lastKnown = useRef<UpdateState | null>(null) // a rejected check keeps the version on screen
+  const [lastKnown, setLastKnown] = useState<UpdateState | null>(view.state)
+  const mountedRef = useRef(true)
+  const checkingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (store.view().state === null) void store.refresh()
   }, [store])
 
-  if (view.state !== null) lastKnown.current = view.state
-  const state = lastKnown.current
+  useEffect(() => {
+    if (view.state !== null) setLastKnown(view.state)
+  }, [view.state])
+
+  const state = view.state ?? lastKnown
   if (state === null) return null
   const version = 'current' in state ? state.current : null
 
   async function check() {
+    if (checkingRef.current) return
+    checkingRef.current = true
     setChecking(true)
     setResult(null)
-    const answer = await store.checkByClick()
-    setResult(resultOf(answer))
-    setChecking(false)
+    try {
+      const answer = await store.checkByClick()
+      if (mountedRef.current) setResult(resultOf(answer))
+    } finally {
+      checkingRef.current = false
+      if (mountedRef.current) setChecking(false)
+    }
   }
 
   const isChecking = checking || state.state === 'checking'

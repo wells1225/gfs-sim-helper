@@ -1,3 +1,4 @@
+import { statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { CulpritReport, SaveSafetyFacts, ScriptSafetyReport } from '../../shared/corebundle.ts'
 import type { LocateView, Progress, Scan, ScanResult, SimsFolder, Symptom } from '../../shared/model.ts'
@@ -95,6 +96,15 @@ export async function runScan(
       saveSafety
     }
 
+    if (inventory.modsDirState === 'present') {
+      try {
+        const stats = await statfs(modsDir)
+        const available = stats.bavail * stats.bsize
+        if (Number.isSafeInteger(available) && available >= 0) baseScan.modsFreeBytes = available
+      } catch {
+        // An unavailable disk estimate must not prevent a check-up.
+      }
+    }
     const findings = deps.runRules(baseScan)
     emit({ task: 'scan', stage: 'rules', done: 1, total: 1 })
 

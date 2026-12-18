@@ -16,6 +16,7 @@ import { isFiftyFiftyRunning, readSavedFolderPath } from '../fixes/handlers.ts'
 import { planOptionsEdit, readOptionsSnapshot } from '../fixes/options-ini.ts'
 import type { AppContext, GateResult } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
+import { withStoredCopyHashes } from '../safety/stored-hashes.ts'
 import { copyBeforeChange } from '../savecopies/index.ts'
 import {
   isPlaySetsRequest,
@@ -270,7 +271,9 @@ export function playSetsHandlers(ctx: AppContext, options: PlaySetsHandlerOption
     let moves: PlaySetMove[] = []
     await beginFolderWrite(ctx, folderPath)
     try {
-      const done = await runMoves(folderPath, work, { by: 'play-set', setId, switchId })
+      const done = await withStoredCopyHashes(ctx.paths, () =>
+        runMoves(folderPath, work, { by: 'play-set', setId, switchId })
+      )
       moves = done.moves
       changed = done.changed
     } finally {

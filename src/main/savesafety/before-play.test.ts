@@ -215,6 +215,32 @@ describe('beforePlayCopy (§5.3.1)', () => {
     expect(afterCooldown.kind).toBe('made')
   })
 
+  it('scopes before-play throttling to the current Sims folder and ignores future-dated copies', async () => {
+    const w = await makeWorld()
+    const first = await beforePlayCopy(w.ctx, { enabled: true })
+    expect(first.kind).toBe('made')
+
+    // Create a second valid Sims folder B with different saves and switch settings.json to it within 1 hour
+    const folderB = join(w.root, 'SimsFolderB')
+    await mkdir(join(folderB, 'saves'), { recursive: true })
+    await mkdir(join(folderB, 'Tray'), { recursive: true })
+    await writeFile(join(folderB, 'Options.ini'), '[options]\n')
+    await writeFile(join(folderB, 'saves', 'Slot_00000003.save'), 'folder B save data')
+    await writeFile(join(w.ctx.paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: folderB }))
+
+    w.now.at = new Date(w.now.at.getTime() + 30 * 60 * 1000)
+    const folderBOutcome = await beforePlayCopy(w.ctx, { enabled: true })
+    expect(folderBOutcome.kind).toBe('made')
+
+    // Clock jumps backwards by 2 hours while Folder B saves change: future-dated copy must NOT suppress a fresh copy
+    const saveB = join(folderB, 'saves', 'Slot_00000003.save')
+    await writeFile(saveB, 'folder B save modified after clock went back')
+    w.now.at = new Date(w.now.at.getTime() - 2 * 60 * 60 * 1000)
+    await utimes(saveB, w.now.at, w.now.at)
+    const afterBackwardsClock = await beforePlayCopy(w.ctx, { enabled: true })
+    expect(afterBackwardsClock.kind).toBe('made')
+  })
+
   it('returns not-made: too-big when saves + Tray exceed maxBytes', async () => {
     const w = await makeWorld()
     const outcome = await beforePlayCopy(w.ctx, { enabled: true, maxBytes: 1 })

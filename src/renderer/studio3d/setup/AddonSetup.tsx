@@ -7,6 +7,7 @@ import type {
   Studio3dAddonStatus,
   Studio3dComponentStatus
 } from '../../../shared/model.ts'
+import { StatusText, SuccessCheck } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.tsx'
 import { Badge } from '../../components/ui/badge.tsx'
 import { Button } from '../../components/ui/button.tsx'
@@ -25,7 +26,7 @@ function stateBadge(item: Studio3dComponentStatus) {
     case 'installed':
       return (
         <Badge variant="secondary" className="gap-1">
-          <CheckCircle2 className="size-3" aria-hidden="true" /> Installed
+          <CheckCircle2 className="motion-check-pop size-3" aria-hidden="true" /> Installed
         </Badge>
       )
     case 'needs-update':
@@ -35,11 +36,23 @@ function stateBadge(item: Studio3dComponentStatus) {
     case 'failed':
       return <Badge variant="outline">Did not finish</Badge>
     case 'downloading':
-      return <Badge variant="outline">Downloading…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Downloading…" />
+        </Badge>
+      )
     case 'unpacking':
-      return <Badge variant="outline">Unpacking…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Unpacking…" />
+        </Badge>
+      )
     case 'checking':
-      return <Badge variant="outline">Checking…</Badge>
+      return (
+        <Badge variant="outline">
+          <StatusText text="Checking…" />
+        </Badge>
+      )
     default:
       return null
   }
@@ -64,6 +77,8 @@ export function AddonSetup() {
   const [progress, setProgress] = useState<ProgressEvent | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const mounted = useRef(true)
+  const actionBusyRef = useRef(false)
+  const cancelBusyRef = useRef(false)
   const lastStage = useRef<string | null>(null)
   const lastTotal = useRef<number | null>(null)
   // Each status shown has a number; an older answer that arrives late never replaces a newer one.
@@ -115,7 +130,8 @@ export function AddonSetup() {
 
   const install = useCallback(
     async (by: Studio3dAddonInstallBy) => {
-      if (!api || working !== null) return
+      if (!api || actionBusyRef.current || working !== null) return
+      actionBusyRef.current = true
       setWorking('install')
       setMessage(null)
       setProgress(null)
@@ -129,6 +145,7 @@ export function AddonSetup() {
         if (mounted.current) setMessage('Setup stopped unexpectedly. Click Continue to pick up where it left off.')
         void refresh()
       } finally {
+        actionBusyRef.current = false
         if (mounted.current) {
           setWorking(null)
           setProgress(null)
@@ -139,7 +156,8 @@ export function AddonSetup() {
   )
 
   const cancel = useCallback(async () => {
-    if (!api) return
+    if (!api || cancelBusyRef.current) return
+    cancelBusyRef.current = true
     // When this screen started the install, its install call answers with what happened. When she came back to
     // an install already running, nothing here is waiting on it, so the cancel's answer is shown.
     const startedHere = working === 'install'
@@ -151,11 +169,14 @@ export function AddonSetup() {
       }
     } catch {
       void refresh()
+    } finally {
+      cancelBusyRef.current = false
     }
   }, [api, working, finish, refresh])
 
   const remove = useCallback(async () => {
-    if (!api || working !== null) return
+    if (!api || actionBusyRef.current || working !== null) return
+    actionBusyRef.current = true
     setWorking('remove')
     setMessage(null)
     try {
@@ -164,6 +185,7 @@ export function AddonSetup() {
       if (mounted.current) setMessage('The 3D tools could not be removed right now. Try again in a moment.')
       void refresh()
     } finally {
+      actionBusyRef.current = false
       if (mounted.current) setWorking(null)
     }
   }, [api, working, finish, refresh])
@@ -278,9 +300,9 @@ export function AddonSetup() {
                   </div>
                 </div>
                 {active && (
-                  <div className="flex flex-col gap-1" data-testid="studio3d-addon-progress">
+                  <div className="motion-expand-enter flex flex-col gap-1" data-testid="studio3d-addon-progress">
                     <Progress value={progressValue(progress)} aria-label={`${item.name} progress`} />
-                    <span className="text-xs tabular-nums text-muted-foreground">{progressLabel(progress)}</span>
+                    <StatusText text={progressLabel(progress)} className="text-xs tabular-nums text-muted-foreground" />
                   </div>
                 )}
               </li>
@@ -361,7 +383,7 @@ export function AddonSetup() {
         )}
         {allReady && !installing && !status.interrupted && (
           <p className="flex items-center gap-1.5 text-sm text-severity-ok" role="status">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
+            <SuccessCheck className="size-4" />
             Your 3D tools are ready.
           </p>
         )}

@@ -122,9 +122,22 @@ export async function findCulprits(
   for (const clue of clues) {
     if (clue.target.kind !== 'file-name') continue
     const files = new Set<ModFile>()
-    for (const name of clue.target.names) for (const file of byName.get(name) ?? []) files.add(file)
+    const isMultiWordRun = clue.target.names.length > 1
+    let matchedExactOrMultiWord = false
+    for (const name of clue.target.names) {
+      const matched = byName.get(name)
+      if (!matched || matched.length === 0) continue
+      // A single-word suffix stripped from a multi-word prose run (e.g. 'sofa.package' from
+      // 'Error loading Cozy Sofa.package') still counts toward ambiguity, but never blames an unrelated file alone.
+      if (!isMultiWordRun || name === clue.target.names[0] || name.includes(' ')) {
+        matchedExactOrMultiWord = true
+      }
+      for (const file of matched) files.add(file)
+    }
     if (files.size > 1) ambiguous += 1
-    else if (files.size === 1) candidates.push({ file: [...files][0]!, clue, match: 'named-in-log' })
+    else if (files.size === 1 && matchedExactOrMultiWord) {
+      candidates.push({ file: [...files][0]!, clue, match: 'named-in-log' })
+    }
   }
 
   // Key clues: looked up in package indexes, only when there are any.
@@ -141,8 +154,14 @@ export async function findCulprits(
       const readable = packages.filter((f) => f.kind === 'package' && f.dbpf.status === 'ok')
       const unreadable = packages.filter((f) => f.kind === 'package' && f.dbpf.status === 'unreadable').length
       packagesSkipped += packages.length - readable.length
+      const lookupPackages = readable.map((f) => ({
+        relPath: f.relPath,
+        bytes: f.bytes,
+        modifiedAt: f.modifiedAt,
+        ...(f.hash.status === 'hashed' ? { sha256: f.hash.sha256 } : {})
+      }))
       const result: LookupResult = await lookUpProbes(
-        { modsDir: input.inventory.modsDir, packages: readable, probes },
+        { modsDir: input.inventory.modsDir, packages: lookupPackages, probes },
         { now, startedAt }
       )
       packagesRead = result.packagesRead

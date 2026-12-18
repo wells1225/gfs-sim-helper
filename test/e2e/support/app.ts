@@ -81,74 +81,85 @@ export function launchEnv(base: NodeJS.ProcessEnv, overrides: Record<string, str
 
 export async function launchApp(options: LaunchAppOptions = {}): Promise<LaunchedApp> {
   let tempDir: string | null = null
+  let userDataDir: string | null = null
   let fixtureRoot: string | null = null
   let desktopDir: string | null = null
   let localAppData: string | null = null
   let envOverrides: Record<string, string | undefined> = {}
+  let app: ElectronApplication | null = null
 
-  if (options.fixture) {
-    tempDir = await mkdtemp(join(tmpdir(), `sims-helper-e2e-${options.fixture}-`))
-    await execFileAsync(process.execPath, [MAKE_FIXTURE_SCRIPT, '--out', tempDir, options.fixture], {
-      cwd: process.cwd(),
-      timeout: 60_000
-    })
-    fixtureRoot = join(tempDir, options.fixture)
-
-    const userRoot = join(fixtureRoot, 'Users', 'Player')
-    const documentsDir = join(userRoot, 'Documents')
-    desktopDir = join(userRoot, 'Desktop')
-    localAppData = join(userRoot, 'AppData', 'Local')
-    const appData = join(userRoot, 'AppData', 'Roaming')
-
-    await Promise.all([
-      mkdir(documentsDir, { recursive: true }),
-      mkdir(desktopDir, { recursive: true }),
-      mkdir(localAppData, { recursive: true }),
-      mkdir(appData, { recursive: true })
-    ])
-
-    envOverrides = {
-      SIMS_HELPER_DOCUMENTS_DIR: documentsDir,
-      SIMS_HELPER_DESKTOP_DIR: desktopDir,
-      LOCALAPPDATA: localAppData,
-      APPDATA: appData,
-      USERNAME: 'Player',
-      USERPROFILE: userRoot,
-      OneDrive: join(userRoot, 'OneDrive'),
-      OneDriveConsumer: undefined,
-      OneDriveCommercial: undefined,
-      ProgramFiles: join(fixtureRoot, 'Program Files'),
-      'ProgramFiles(x86)': join(fixtureRoot, 'Program Files (x86)')
+  const cleanupDirs = async (): Promise<void> => {
+    const dirs = [userDataDir, tempDir].filter((d): d is string => d !== null)
+    for (const dir of dirs) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   }
-
-  const shareDir = options.shareDir?.trim()
-  if (shareDir) {
-    envOverrides = { ...envOverrides, SIMS_HELPER_SHARE_DIR: shareDir }
-  }
-
-  if (options.env) {
-    envOverrides = { ...envOverrides, ...options.env }
-  }
-
-  const installedExe = process.env['SIMS_HELPER_EXE']
-  if (installedExe && !existsSync(installedExe)) {
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true })
-    }
-    throw new Error(`Installed executable not found at: ${installedExe}`)
-  }
-
-  const env = launchEnv(process.env, envOverrides)
-  const launchOptions = installedExe
-    ? { executablePath: installedExe, env }
-    : { args: [resolve(process.cwd(), 'out/main/index.js')], env }
-
-  const app = await electron.launch(launchOptions)
-  const consoleErrors: string[] = []
 
   try {
-    const page = await app.firstWindow()
+    if (options.fixture) {
+      tempDir = await mkdtemp(join(tmpdir(), `sims-helper-e2e-${options.fixture}-`))
+      await execFileAsync(process.execPath, [MAKE_FIXTURE_SCRIPT, '--out', tempDir, options.fixture], {
+        cwd: process.cwd(),
+        timeout: 60_000
+      })
+      fixtureRoot = join(tempDir, options.fixture)
+
+      const userRoot = join(fixtureRoot, 'Users', 'Player')
+      const documentsDir = join(userRoot, 'Documents')
+      desktopDir = join(userRoot, 'Desktop')
+      localAppData = join(userRoot, 'AppData', 'Local')
+      const appData = join(userRoot, 'AppData', 'Roaming')
+
+      await Promise.all([
+        mkdir(documentsDir, { recursive: true }),
+        mkdir(desktopDir, { recursive: true }),
+        mkdir(localAppData, { recursive: true }),
+        mkdir(appData, { recursive: true })
+      ])
+
+      envOverrides = {
+        SIMS_HELPER_DOCUMENTS_DIR: documentsDir,
+        SIMS_HELPER_DESKTOP_DIR: desktopDir,
+        LOCALAPPDATA: localAppData,
+        APPDATA: appData,
+        USERNAME: 'Player',
+        USERPROFILE: userRoot,
+        OneDrive: join(userRoot, 'OneDrive'),
+        OneDriveConsumer: undefined,
+        OneDriveCommercial: undefined,
+        ProgramFiles: join(fixtureRoot, 'Program Files'),
+        'ProgramFiles(x86)': join(fixtureRoot, 'Program Files (x86)')
+      }
+    }
+
+    const shareDir = options.shareDir?.trim()
+    if (shareDir) {
+      envOverrides = { ...envOverrides, SIMS_HELPER_SHARE_DIR: shareDir }
+    }
+
+    if (options.env) {
+      envOverrides = { ...envOverrides, ...options.env }
+    }
+
+    const installedExe = process.env['SIMS_HELPER_EXE']
+    if (installedExe && !existsSync(installedExe)) {
+      throw new Error(`Installed executable not found at: ${installedExe}`)
+    }
+
+    // Isolate Electron's userData per launch so tests never leak caches/settings into each other or host state.
+    userDataDir = await mkdtemp(join(tmpdir(), 'sims-helper-e2e-userdata-'))
+    const userDataArg = `--user-data-dir=${userDataDir}`
+
+    const env = launchEnv(process.env, envOverrides)
+    const launchOptions = installedExe
+      ? { executablePath: installedExe, args: [userDataArg], env }
+      : { args: [userDataArg, resolve(process.cwd(), 'out/main/index.js')], env }
+
+    app = await electron.launch(launchOptions)
+    const launchedApp = app
+    const consoleErrors: string[] = []
+
+    const page = await launchedApp.firstWindow()
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         consoleErrors.push(msg.text())
@@ -160,7 +171,7 @@ export async function launchApp(options: LaunchAppOptions = {}): Promise<Launche
     await page.waitForLoadState('domcontentloaded')
 
     return {
-      app,
+      app: launchedApp,
       page,
       tempDir,
       fixtureRoot,
@@ -169,19 +180,17 @@ export async function launchApp(options: LaunchAppOptions = {}): Promise<Launche
       consoleErrors,
       async close(): Promise<void> {
         try {
-          await app.close()
+          await launchedApp.close()
         } finally {
-          if (tempDir) {
-            await rm(tempDir, { recursive: true, force: true })
-          }
+          await cleanupDirs()
         }
       }
     }
   } catch (err) {
-    await app.close().catch(() => {})
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true })
+    if (app) {
+      await app.close().catch(() => {})
     }
+    await cleanupDirs()
     throw err
   }
 }

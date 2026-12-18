@@ -4,13 +4,17 @@ import { Toaster as Sonner, type ToasterProps } from 'sonner'
 export function Toaster({ ...props }: ToasterProps) {
   return (
     <Sonner
+      theme="system"
       position="bottom-right"
+      duration={5000}
       toastOptions={{
         classNames: {
           toast: 'rounded-xl border border-border bg-card text-card-foreground shadow-md',
           description: 'text-sm text-muted-foreground',
-          actionButton: 'rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground',
-          cancelButton: 'rounded-md bg-secondary px-3 py-1.5 text-sm font-medium text-secondary-foreground'
+          actionButton:
+            'rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+          cancelButton:
+            'rounded-md bg-secondary px-3 py-1.5 text-sm font-medium text-secondary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
         }
       }}
       style={

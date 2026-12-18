@@ -2,6 +2,7 @@ import { Eye, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Studio3dCreatePreview } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { StatusText, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
@@ -28,6 +29,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const [job, setJob] = useState<DescribeJobRunning | null>(() => runningDescribeJob(api))
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
   const onCreatedRef = useRef(onCreated)
@@ -69,6 +71,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
       setPreview(await api.invoke('studio3d:create-preview', { mode: 'describe', archetype: kind, title, prompt: words }))
     } catch {
       setProblem(DID_NOT_GO_THROUGH)
+      triggerShake()
     } finally {
       busy.current = false
       setPreviewing(false)
@@ -79,7 +82,10 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
     if (preview === null || busy.current) return
     setProblem(null)
     setNote(null)
-    if (!startDescribeJob(api, preview.id)) setProblem(MAKING_ALREADY)
+    if (!startDescribeJob(api, preview.id)) {
+      setProblem(MAKING_ALREADY)
+      triggerShake()
+    }
   }
 
   const blocked = preview === null ? null : eligibilityNote(preview)
@@ -174,7 +180,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
         )}
 
         {problem !== null && (
-          <Alert variant="warn">
+          <Alert variant="warn" className={shakeClassName}>
             <AlertDescription>{problem}</AlertDescription>
           </Alert>
         )}
@@ -186,9 +192,12 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
         )}
 
         {making && (
-          <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <div
+            role="status"
+            className="motion-ai-shimmer motion-expand-enter flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
+          >
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
-            <span>{job.step}</span>
+            <StatusText text={job.step} className="text-foreground" />
             <Button variant="outline" size="sm" onClick={() => void stopDescribeJob(api)}>
               <X className="size-4" aria-hidden="true" /> Stop
             </Button>
