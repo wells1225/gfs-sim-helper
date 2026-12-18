@@ -114,29 +114,21 @@ export function buildHardwareSummary(
   const guide = TIER_GUIDE[pcCheck.tier]
   const addonMatches = addon !== null && addon.ready && addon.tier === pcCheck.tier
 
-  const liveComponents = addonMatches
-    ? addon.components
-        .filter((c) => c.id !== 'sd-turbo' && c.downloadBytes !== null)
-        .map((c) => ({
-          id: c.id,
-          label: c.name,
-          sizeLabel: formatSize(c.downloadBytes ?? 0),
-          installed: c.state === 'installed'
-        }))
-    : []
-
-  const components =
-    liveComponents.length > 0
-      ? liveComponents
-      : guide.componentSummary.map((c) => ({
-          id: c.id,
-          label: c.label,
-          sizeLabel: formatSize(c.bytes),
-          installed: false
-        }))
+  // The installer also lists unavailable tools and the separate picture maker.
+  // Only the tools offered by Install all count toward the tier's completion.
+  const components = guide.componentSummary.map(({ id, label, bytes }) => {
+    const live = addonMatches ? addon.components.find((c) => c.id === id) : undefined
+    return {
+      id,
+      label: live?.name ?? label,
+      sizeLabel: formatSize(live?.downloadBytes || bytes),
+      installed: live?.state === 'installed'
+    }
+  })
 
   const remainingDownloadBytes = addonMatches ? addon.totalDownloadBytes : guide.stackDownloadBytes
-  const alreadyInstalled = addonMatches && components.length > 0 && remainingDownloadBytes === 0 && components.every((c) => c.installed)
+  const alreadyInstalled =
+    addonMatches && components.length > 0 && remainingDownloadBytes === 0 && components.every((c) => c.installed)
 
   const sdTurbo = addon?.components.find((c) => c.id === 'sd-turbo')
   const localPictureBytes = sdTurbo?.downloadBytes ?? LOCAL_PICTURE_DOWNLOAD_BYTES

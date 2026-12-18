@@ -18,8 +18,9 @@ import {
 } from './model-catalog.ts'
 
 describe('setup wizard model catalog', () => {
+  const tiers: Studio3dTier[] = ['high-local', 'mid-local', 'tight-local', 'procedural-only']
+
   it('matches ADDON_MANIFEST offered download totals byte-for-byte for every tier and SD-Turbo', () => {
-    const tiers: Studio3dTier[] = ['high-local', 'mid-local', 'tight-local', 'procedural-only']
     for (const tier of tiers) {
       const offered = tierComponents(tier, ADDON_MANIFEST).filter(isOffered)
       const manifestTotal = offered.reduce((sum, component) => sum + (downloadBytes(component) ?? 0), 0)
@@ -34,6 +35,35 @@ describe('setup wizard model catalog', () => {
     expect(isOffered(sdTurbo!)).toBe(true)
     expect(LOCAL_PICTURE_DOWNLOAD_BYTES).toBe(downloadBytes(sdTurbo!))
     expect(LOCAL_PICTURE_INSTALLED_BYTES).toBe(installedBytes(sdTurbo!))
+  })
+
+  it.each(tiers)('shows an installed %s tier even when the installer lists unavailable tools', (tier) => {
+    const pc = sampleStudio3dPcCheck({ tier })
+    const tools = tierComponents(tier)
+    // The status channel includes unpinned tools with a zero byte count. Install all skips them.
+    const addon: Studio3dAddonStatus = {
+      ready: true,
+      tier,
+      components: tools.map((tool) => ({
+        id: tool.id,
+        name: tool.name,
+        version: tool.version,
+        installedVersion: isOffered(tool) ? tool.version : null,
+        state: isOffered(tool) ? 'installed' : 'not-installed',
+        downloadBytes: downloadBytes(tool) ?? 0,
+        detail: null
+      })),
+      totalDownloadBytes: 0,
+      freeDiskBytes: null,
+      enoughDisk: true,
+      interrupted: false,
+      busy: false
+    }
+
+    const summary = buildHardwareSummary(pc, addon)
+    expect(summary.downloadSizeLabel).toBe('Already installed')
+    expect(summary.alreadyInstalled).toBe(true)
+    expect(summary.components.map((c) => c.id).sort()).toEqual(tools.filter(isOffered).map((c) => c.id).sort())
   })
 
   it('uses live addon status sizes and flags already-installed components accurately', () => {

@@ -8,8 +8,6 @@ export interface RiskyNowOptions {
   enabled?: boolean
 }
 
-const lastRiskyByCtx = new WeakMap<AppContext, { folderKey: string; risky: readonly RiskyScript[] }>()
-
 function normalizeFolder(folderPath: string): string {
   return folderPath.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 }
@@ -47,8 +45,8 @@ export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): 
   if (!(options.enabled ?? SCRIPT_SAFETY_READY)) return []
 
   try {
-    const scan = ctx.session.scan
     const activeFolder = await readActiveFolderPath(ctx.paths.stateDir)
+    const scan = ctx.session.scan
 
     let targetFolder: string | null = null
     let candidates: readonly RiskyScript[] = []
@@ -59,27 +57,16 @@ export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): 
       }
       const report = scan.scriptSafety
       if (!report || report.status === 'off' || report.risky.length === 0) {
-        lastRiskyByCtx.delete(ctx)
         rememberRiskyForFolder(scan.folder.path, [])
         return []
       }
       targetFolder = scan.folder.path
       candidates = report.risky
-      lastRiskyByCtx.set(ctx, { folderKey: normalizeFolder(scan.folder.path), risky: [...report.risky] })
       rememberRiskyForFolder(scan.folder.path, report.risky)
     } else if (activeFolder !== null) {
-      const activeKey = normalizeFolder(activeFolder)
-      const fromCtx = lastRiskyByCtx.get(ctx)
-      if (fromCtx && fromCtx.folderKey === activeKey) {
-        targetFolder = activeFolder
-        candidates = fromCtx.risky
-      } else {
-        const fromFolder = getLastRiskyForFolder(activeFolder)
-        if (fromFolder.length > 0) {
-          targetFolder = activeFolder
-          candidates = fromFolder
-        }
-      }
+      // checkScripts updates this list on every scan, even when Play wasn't pressed in between.
+      targetFolder = activeFolder
+      candidates = getLastRiskyForFolder(activeFolder)
     }
 
     if (targetFolder === null || candidates.length === 0) return []

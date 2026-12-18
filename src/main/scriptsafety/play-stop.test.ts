@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { zipSync } from 'fflate'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,8 +7,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CORE_CAPS, type RiskyScript } from '../../shared/corebundle.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
+import { buildInventory } from '../inventory/index.ts'
 import type { Host } from '../locate/host.ts'
 import { createContext } from '../services.ts'
+import { checkScripts, clearScriptSafetyCache } from './index.ts'
 import { riskyNow } from './play-stop.ts'
 
 const tempDirs: string[] = []
@@ -19,11 +22,35 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  clearScriptSafetyCache()
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+async function startWithOneWarning() {
+  const root = await makeTempDir('sims-playstop-')
+  const ctx = await makeCtx(root)
+  const folderPath = join(root, 'Sims4')
+  const modsDir = join(folderPath, 'Mods')
+  const settings = join(ctx.paths.stateDir, 'settings.json')
+  await mkdir(modsDir, { recursive: true })
+  await writeFile(settings, JSON.stringify({ folderPath }))
+  // The filename alone triggers a warning. No executable content is needed.
+  const flagged = zipSync({ 'placeholder.exe': new Uint8Array() })
+  await writeFile(join(modsDir, 'a.ts4script'), flagged)
+  async function scan() {
+    const inventory = await buildInventory({ modsDir, curseForgeInstanceFile: null })
+    const scriptSafety = await checkScripts({ folderPath, inventory }, { enabled: true })
+    expect(scriptSafety.status).toBe('done')
+    const sample = sampleScan()
+    ctx.session.scan = { ...sample, folder: { ...sample.folder, path: folderPath }, inventory, scriptSafety }
+  }
+  await scan()
+  expect((await riskyNow(ctx, { enabled: true })).map((r) => r.relPath)).toEqual(['a.ts4script'])
+  return { ctx, root, modsDir, settings, flagged, scan }
+}
 
 function makeHost(): Host {
   return {
@@ -225,6 +252,35 @@ describe('riskyNow (§5.2.5)', () => {
 
     // Once bad_b is also removed, riskyNow clears cleanly
     await rm(join(simsDir, 'Mods', 'bad_b.ts4script'))
+    expect(await riskyNow(ctx, { enabled: true })).toEqual([])
+  })
+
+  it('uses the latest check-up after a play-set switch clears the scan, scoped to the active folder', async () => {
+    const { ctx, root, modsDir, settings, flagged, scan } = await startWithOneWarning()
+    await writeFile(join(modsDir, 'b.ts4script'), flagged)
+    await scan()
+    expect(ctx.session.scan?.scriptSafety).toMatchObject({
+      risky: [{ relPath: 'a.ts4script' }, { relPath: 'b.ts4script' }]
+    })
+
+    // Switch play sets without pressing Play between the second check-up and the switch.
+    await rm(join(modsDir, 'a.ts4script'))
+    ctx.session.scan = null
+    expect((await riskyNow(ctx, { enabled: true })).map((r) => r.relPath)).toEqual(['b.ts4script'])
+
+    const other = join(root, 'OtherSims4')
+    await mkdir(join(other, 'Mods'), { recursive: true })
+    await writeFile(join(other, 'Mods', 'b.ts4script'), flagged)
+    await writeFile(settings, JSON.stringify({ folderPath: other }))
+    expect(await riskyNow(ctx, { enabled: true })).toEqual([])
+  })
+
+  it('forgets a previous Play warning after a clean rescan of a replacement at the same path', async () => {
+    const { ctx, modsDir, scan } = await startWithOneWarning()
+    await writeFile(join(modsDir, 'a.ts4script'), zipSync({ 'safe.py': new Uint8Array() }))
+    await scan()
+    expect(ctx.session.scan?.scriptSafety).toMatchObject({ risky: [], scriptsChecked: 1 })
+    ctx.session.scan = null
     expect(await riskyNow(ctx, { enabled: true })).toEqual([])
   })
 
