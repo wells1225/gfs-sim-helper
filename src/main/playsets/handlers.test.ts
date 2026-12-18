@@ -7,6 +7,7 @@ import { CORE_CAPS } from '../../shared/corebundle.ts'
 import type { ModGroup, Scan } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
+import * as fileReads from '../fs-read.ts'
 import type { Host } from '../locate/host.ts'
 import type { AppContext, Fixes, Safety } from '../ports.ts'
 import { createContext } from '../services.ts'
@@ -150,6 +151,31 @@ async function makeRealEnv(options: {
   return { root, simsDir, modsDir, paths, ctx, handlers, groups, setScan }
 }
 
+async function seedLightSet(stateDir: string, simsDir: string): Promise<void> {
+  // Seed a set that wants Alpha and Beta OFF
+  const seeded: PlaySetsFile = {
+    v: 1,
+    folderPath: simsDir,
+    sets: [
+      {
+        id: 'set-off',
+        name: 'Light',
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        on: [{ groupId: 'dir:gamma', label: 'Gamma' }],
+        off: [
+          { groupId: 'dir:alpha', label: 'Alpha' },
+          { groupId: 'dir:beta', label: 'Beta' }
+        ]
+      }
+    ],
+    activeSetId: null,
+    modsOff: null,
+    pending: null
+  }
+  await writeFile(playSetsFilePath(stateDir), serializePlaySetsFile(seeded), 'utf8')
+}
+
 describe('playSetsHandlers', () => {
   it('saves, renames, deletes sets, enforces caps and duplicate names, and moves nothing on delete', async () => {
     const { handlers, groups, modsDir } = await makeRealEnv()
@@ -284,6 +310,29 @@ describe('playSetsHandlers', () => {
     expect(journal.find((e) => e.id === userEntryId)?.status).toBe('done')
   })
 
+  it('reads an unchanged stored file once per switch, then checks it afresh on Restore all', async () => {
+    const { handlers, paths, simsDir, groups, setScan } = await makeRealEnv()
+    await seedLightSet(paths.stateDir, simsDir)
+    // Simulate a backup made before this click, outside the window for coarse file timestamps.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+    const hash = vi.spyOn(fileReads, 'sha256File')
+    const storedReads = () =>
+      hash.mock.calls.filter(([path]) => path.startsWith(paths.backupsDir) && path.endsWith('gamma.package')).length
+    try {
+      const switched = await handlers['playsets:switch']({ scanId: 'scan-1', setId: 'set-off' })
+      expect(switched.ok && switched.moves.map((m) => m.ok)).toEqual([true, true])
+      expect(storedReads()).toBe(1)
+
+      setScan('scan-2', [groups[2]!])
+      const restored = await handlers['playsets:restore-all']({ scanId: 'scan-2' })
+      expect(restored.ok && restored.moves.map((m) => m.ok)).toEqual([true, true])
+      expect(storedReads()).toBe(2)
+    } finally {
+      hash.mockRestore()
+      now.mockRestore()
+    }
+  })
+
   it('continues remaining groups on partial failure during switch and reports per-group FixRefusal', async () => {
     let setAsideCalls = 0
     const { handlers, groups, setScan, paths, simsDir } = await makeRealEnv({
@@ -311,28 +360,7 @@ describe('playSetsHandlers', () => {
       }
     })
 
-    // Seed a set that wants Alpha and Beta OFF
-    const seeded: PlaySetsFile = {
-      v: 1,
-      folderPath: simsDir,
-      sets: [
-        {
-          id: 'set-off',
-          name: 'Light',
-          createdAt: new Date('2026-12-01T00:00:00.000Z'),
-          updatedAt: new Date('2026-12-01T00:00:00.000Z'),
-          on: [{ groupId: 'dir:gamma', label: 'Gamma' }],
-          off: [
-            { groupId: 'dir:alpha', label: 'Alpha' },
-            { groupId: 'dir:beta', label: 'Beta' }
-          ]
-        }
-      ],
-      activeSetId: null,
-      modsOff: null,
-      pending: null
-    }
-    await writeFile(playSetsFilePath(paths.stateDir), serializePlaySetsFile(seeded), 'utf8')
+    await seedLightSet(paths.stateDir, simsDir)
     setScan('scan-partial', groups)
 
     const outcome = await handlers['playsets:switch']({ scanId: 'scan-partial', setId: 'set-off' })

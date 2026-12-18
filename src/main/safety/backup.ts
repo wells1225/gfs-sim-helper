@@ -2,13 +2,14 @@ import { lstat, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { BackupRecord, BackupResult, BackupStatus, GameRunState, Progress, Sha256 } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
-import type { GateResult, OnProgress, SafetyDeps, WriteOp } from '../ports.ts'
+import type { AppPaths, GateResult, OnProgress, SafetyDeps, WriteOp } from '../ports.ts'
 import { freeBytes } from './disk.ts'
 import { listFolderFiles } from './files.ts'
 import type { ListedFile, SkippedLink } from './files.ts'
 import { listEntries } from './journal.ts'
 import { isStrictIsoTime, manifestFile, manifestJson, newestVerified, normalizeIsoTime, storedFile } from './manifest.ts'
 import type { Manifest, ManifestFile } from './manifest.ts'
+import { RACY_WINDOW_MS, storedCopyHash, storedCopyInfo } from './stored-hashes.ts'
 import {
   fromManifestPath,
   inOneDriveReal,
@@ -23,7 +24,6 @@ import {
 const OPS_PER_REQUEST = 200
 const PROGRESS_EVERY_MS = 100
 const SPACE_FACTOR = 1.1
-const RACY_WINDOW_MS = 2000
 
 export async function askGame(deps: SafetyDeps): Promise<GameRunState> {
   try {
@@ -92,15 +92,15 @@ export async function storedCopiesInPlace(backupsDir: string, lines: ManifestFil
  * Whether every line of the list still has its stored copy with matching size AND SHA-256 content, so same-size
  * in-place corruption cannot masquerade as a verified backup.
  */
-async function storedCopiesHashOk(backupsDir: string, lines: ManifestFile[]): Promise<boolean> {
+async function storedCopiesHashOk(paths: AppPaths, lines: ManifestFile[]): Promise<boolean> {
   for (let start = 0; start < lines.length; start += STORED_HASH_AT_ONCE) {
     const ok = await Promise.all(
       lines.slice(start, start + STORED_HASH_AT_ONCE).map(async (line) => {
-        const stored = storedFile(backupsDir, line)
+        const stored = storedFile(paths.backupsDir, line)
         try {
-          const kept = await lstat(stored)
-          if (!kept.isFile() || kept.size !== line.bytes) return false
-          return (await sha256File(stored)) === line.sha256
+          const kept = await storedCopyInfo(stored)
+          if (!kept.isFile() || kept.size !== BigInt(line.bytes)) return false
+          return (await storedCopyHash(paths, stored, kept)) === line.sha256
         } catch (err) {
           const code = (err as NodeJS.ErrnoException | undefined)?.code
           if (code === 'ENOENT' || code === 'ENOTDIR') return false
@@ -125,7 +125,7 @@ export async function backupStatus(deps: SafetyDeps, folderPath: string): Promis
     }
     const at = normalizeIsoTime(rawAt)
     // A backup that lost or corrupted any of its stored bytes covers nothing. `stale` makes the next backup copy them again.
-    if (!(await storedCopiesHashOk(deps.paths.backupsDir, manifest.files))) return { state: 'stale', backupId, at }
+    if (!(await storedCopiesHashOk(deps.paths, manifest.files))) return { state: 'stale', backupId, at }
     const lines = new Map(manifest.files.map((line) => [manifestKey(line.path), line]))
     const journalMoves = new Map<string, { bytes: number; sha256: Sha256 }[]>()
     const journalEdits = new Map<string, Sha256[]>()
