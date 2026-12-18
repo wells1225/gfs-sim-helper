@@ -171,7 +171,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   /** The folder save still running: resolves to the saved folder, or null when it failed. */
   const folderSaveRef = useRef<Promise<string | null> | null>(null)
   /** Bumped by every step move and by leaving setup, so a move that waited on a folder save never lands late. */
-  const navTokenRef = useRef(0)
+  const navSeqRef = useRef(0)
   const planBusyActionRef = useRef<PlanAction | null>(null)
   const planSeqRef = useRef(0)
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
@@ -239,7 +239,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const moveToStep = useCallback((next: WizardStepId) => {
     // Leaving setup has already recorded where she left it; a late step move must not mark it in progress again.
     if (exitBusyRef.current) return
-    navTokenRef.current += 1
+    navSeqRef.current += 1
     hasNavigatedStepRef.current = true
     setResumedBanner(false)
     saveWizardProgress(next)
@@ -257,7 +257,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     async (outcome: 'done' | 'skipped', locateNow: boolean) => {
       if (exitBusyRef.current) return
       exitBusyRef.current = true
-      navTokenRef.current += 1
+      navSeqRef.current += 1
       setExiting(true)
       try {
         if (outcome === 'done') {
@@ -309,7 +309,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const finishToStudio3d = useCallback(async () => {
     if (exitBusyRef.current || !studio3dEnabled) return
     exitBusyRef.current = true
-    navTokenRef.current += 1
+    navSeqRef.current += 1
     setExiting(true)
     try {
       markWizardDone()
@@ -420,7 +420,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   const navigateStep = useCallback(
     async (target: WizardStepId, options?: { skipFolderSave?: boolean }) => {
       if (exitBusyRef.current) return
-      const token = ++navTokenRef.current
+      const navSeq = ++navSeqRef.current
       const movingForwardFromPc = step === 'pc' && stepIndexOf(target) > stepIndexOf('pc')
       const singleFolder =
         detection.kind === 'done' && detection.settingsKnown && detection.located?.folders.length === 1
@@ -431,11 +431,11 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
       if (movingForwardFromPc && pendingSave !== null) {
         // A folder save is still running: wait for it, and stay on Step 2 (which shows the error) if it failed.
         const saved = await pendingSave
-        if (!mountedRef.current || navTokenRef.current !== token) return
+        if (!mountedRef.current || navSeqRef.current !== navSeq) return
         if (saved === null && !options?.skipFolderSave) return
       } else if (movingForwardFromPc && !options?.skipFolderSave && singleFolder !== null && selectedFolder === null) {
         const saved = await pickSimsFolder(singleFolder.path)
-        if (!saved || !mountedRef.current || navTokenRef.current !== token) return
+        if (!saved || !mountedRef.current || navSeqRef.current !== navSeq) return
       }
       moveToStep(target)
     },
