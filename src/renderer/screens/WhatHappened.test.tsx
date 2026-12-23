@@ -25,6 +25,27 @@ function Harness() {
 }
 
 describe('WhatHappened', () => {
+  it('lets a player skip the inspiration cards and choose a problem without starting a scan', async () => {
+    const user = userEvent.setup()
+    render(
+      <SessionProvider initialScan={sampleScan()} initialSymptom="freezes">
+        <NavProvider initial={{ screen: 'what-happened' }}>
+          <Harness />
+        </NavProvider>
+      </SessionProvider>
+    )
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Your last check-up')
+    const problems = screen.getByRole('heading', { level: 2, name: 'What happened?' })
+    await user.click(screen.getByRole('button', { name: 'Pick a problem' }))
+    expect(problems).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: /closes by itself/i })).toHaveFocus()
+    expect(screen.getByTestId('route')).toHaveTextContent('what-happened')
+    expect(screen.getByTestId('symptom')).toHaveTextContent('freezes')
+    expect(screen.getByTestId('has-scan')).toHaveTextContent('yes')
+  })
+
   it.each([
     [/Frame a family screenshot/i, 'studio3d'],
     [/Plan a room theme pack/i, 'theme-packs'],

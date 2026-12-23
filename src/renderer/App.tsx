@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { APP_TITLE } from '../shared/app.ts'
 import type { Progress, StartupRecovery } from '../shared/model.ts'
 import { CC_INSPECTOR_READY, PLAY_SETS_READY, STUDIO3D_READY, THEMEPACK_READY } from '../shared/model.ts'
@@ -143,6 +143,12 @@ function Shell() {
   const api = useOptionalApi()
   const { route, go } = useNav()
   useMotionPreference()
+  const stageRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // A link partway down a long page should never open the next screen halfway through its steps.
+    const stage = stageRef.current
+    if (stage && stage.getBoundingClientRect().top < 0) stage.scrollIntoView({ block: 'start' })
+  }, [route.screen])
   const prevScreenRef = useRef(route.screen)
   const screenPhaseRef = useRef<0 | 1>(0)
   if (prevScreenRef.current !== route.screen) {
@@ -329,8 +335,9 @@ function Shell() {
             <RecoveryNotice recovery={recovery} />
             <ResumeBanner />
             <div
+              ref={stageRef}
               data-testid="screen-stage"
-              className={screenPhaseRef.current === 0 ? 'flex-1 motion-page-enter-a' : 'flex-1 motion-page-enter-b'}
+              className={screenPhaseRef.current === 0 ? 'flex-1 scroll-mt-4 motion-page-enter-a' : 'flex-1 scroll-mt-4 motion-page-enter-b'}
             >
               {renderScreen(route, api !== null)}
             </div>

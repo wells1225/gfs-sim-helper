@@ -20,7 +20,7 @@ export function FiftyEntry({ scan }: { scan: Scan }) {
       <div className="flex flex-col gap-1">
         <p className="text-[0.9375rem] text-muted-foreground">
           Still crashing and not sure why?{' '}
-          <Button variant="link" className="h-auto p-0" onClick={open}>
+          <Button variant="link" className="min-h-0 p-0" onClick={open}>
             Try the 50/50 test
           </Button>
         </p>

@@ -552,7 +552,9 @@ describe('FiftyEntry', () => {
   it('is a small link otherwise', async () => {
     const { user } = setup(<FiftyEntry scan={sampleScan()} />, {}, { route: { screen: 'check-up' } })
     expect(screen.queryByRole('button', { name: 'Find it with the 50/50 test' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Try the 50\/50 test/ }))
+    const inlineLink = screen.getByRole('button', { name: /Try the 50\/50 test/ })
+    expect(inlineLink).not.toHaveClass('min-h-10')
+    await user.click(inlineLink)
     expect(screen.getByTestId('route')).toHaveTextContent('fifty-fifty')
   })
 

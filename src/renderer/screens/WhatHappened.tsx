@@ -1,4 +1,5 @@
 import {
+  ArrowDown,
   ArrowUpRight,
   ChevronRight,
   CircleX,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   type LucideIcon
 } from 'lucide-react'
+import { useRef } from 'react'
 import { CC_INSPECTOR_READY, STUDIO3D_READY, THEMEPACK_READY, type Symptom } from '../../shared/model.ts'
 import { BotanicalSprig, KeepsakeSprite, ReadingNookVignette } from '../components/CottageMotifs.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -84,6 +86,7 @@ const SYMPTOM_OPTIONS: readonly SymptomOption[] = [
 
 export function WhatHappened() {
   const { go } = useNav()
+  const problems = useRef<HTMLHeadingElement>(null)
   const { scan, setSymptom, setScan } = useSession()
   const priority = scan?.findings.find(f => f.severity === 'stop') ?? scan?.findings.find(f => f.severity === 'warn')
 
@@ -101,16 +104,27 @@ export function WhatHappened() {
       >
         <div className="flex min-w-0 flex-col items-start gap-2.5">
           {scan && <Badge variant="blush">Latest check-up</Badge>}
-          <h2 className="font-display text-3xl font-bold leading-tight tracking-tight sm:text-4xl">
+          <h1 className="font-display text-3xl font-bold leading-tight tracking-tight sm:text-4xl">
             {scan ? 'Your last check-up' : 'Welcome, Lila'}
-          </h2>
+          </h1>
           <p className="text-[0.9375rem] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
             {scan ? priority?.title ?? 'No urgent findings in this check-up. Some issues can go undetected.'
               : 'Start with a check-up. After a good session, remember your working setup so you can compare it later.'}
           </p>
-          <div className="flex w-full flex-wrap gap-2 pt-0.5">
+          <div className="grid w-full grid-cols-2 gap-2 pt-0.5">
             <Button onClick={() => scan ? go({ screen: 'check-up' }) : handleChoose('not-sure')}>
               {scan ? 'Review results' : 'Check my game'}
+            </Button>
+            <Button
+              variant="ghost"
+              className="text-primary"
+              onClick={() => {
+                problems.current?.focus({ preventScroll: true })
+                problems.current?.scrollIntoView?.({ block: 'start' })
+              }}
+            >
+              Pick a problem
+              <ArrowDown aria-hidden="true" />
             </Button>
             {SAVE_COPIES_READY && (
               <Button variant="outline" onClick={() => go({ screen: 'save-copies' })}>Protect my saves</Button>
@@ -196,7 +210,9 @@ export function WhatHappened() {
         <span className="h-px flex-1 bg-border" />
       </div>
       <div className="flex flex-col gap-1">
-        <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">What happened?</h1>
+        <h2 ref={problems} tabIndex={-1} className="scroll-mt-4 font-display text-3xl font-bold tracking-tight text-foreground">
+          What happened?
+        </h2>
         <p className="text-muted-foreground">
           Pick the closest match and we&apos;ll run a calm, read-only check-up on your mods folder.
         </p>
