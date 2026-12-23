@@ -12,6 +12,7 @@ export const badgeVariants = cva(
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
         destructive: 'border-severity-stop-border bg-severity-stop-bg text-severity-stop',
         outline: 'border-border bg-transparent text-foreground',
+        blush: 'border-blush-border bg-blush-soft text-blush-foreground',
         warn: 'border-severity-warn-border bg-severity-warn-bg text-severity-warn',
         info: 'border-severity-info-border bg-severity-info-bg text-severity-info',
         ok: 'border-severity-ok-border bg-severity-ok-bg text-severity-ok'

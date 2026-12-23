@@ -210,62 +210,93 @@ function Shell() {
     }
   }, [go])
 
-  const navItems = [
-    { label: 'Check-up', screen: 'check-up' },
-    ...(FIXES_READY
-      ? [
-          { label: 'Your mods', screen: 'mods' as const },
-          { label: 'History', screen: 'history' as const }
-        ]
-      : []),
-    ...(SAVE_COPIES_READY ? [{ label: 'Save copies', screen: 'save-copies' as const }] : []),
-    ...(SHARE_READY ? [{ label: 'Share saves', screen: 'share' as const }] : []),
-    ...(MAKER_READY ? [{ label: 'Make a mod', screen: 'mod-maker' as const }] : []),
-    ...(STUDIO3D_READY ? [{ label: 'Make furniture', screen: 'studio3d' as const }] : []),
-    ...(THEMEPACK_READY ? [{ label: 'Theme Packs', screen: 'theme-packs' as const }] : []),
-    ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : []),
-    ...(PLAY_SETS_READY ? [{ label: 'Play sets', screen: 'play-sets' as const }] : []),
-    ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
-    ...(api ? [{ label: 'AI helpers', screen: 'ai-helpers' as const }] : []),
-    { label: 'About', screen: 'about' }
-  ] satisfies { label: string; screen: Route['screen'] }[]
+  const navGroups = [
+    {
+      label: 'Care',
+      items: [
+        { label: 'Check-up', screen: 'check-up' },
+        ...(FIXES_READY ? [{ label: 'Your mods', screen: 'mods' as const }] : []),
+        ...(SAVE_COPIES_READY ? [{ label: 'Save copies', screen: 'save-copies' as const }] : []),
+        ...(PLAY_SETS_READY ? [{ label: 'Play sets', screen: 'play-sets' as const }] : []),
+        ...(SHARE_READY ? [{ label: 'Share saves', screen: 'share' as const }] : []),
+        ...(FIXES_READY ? [{ label: 'History', screen: 'history' as const }] : [])
+      ]
+    },
+    {
+      label: 'Create',
+      items: [
+        ...(STUDIO3D_READY ? [{ label: 'Make furniture', screen: 'studio3d' as const }] : []),
+        ...(MAKER_READY ? [{ label: 'Make a mod', screen: 'mod-maker' as const }] : []),
+        ...(THEMEPACK_READY ? [{ label: 'Theme Packs', screen: 'theme-packs' as const }] : []),
+        ...(CC_INSPECTOR_READY ? [{ label: 'Custom content', screen: 'cc-inspector' as const }] : [])
+      ]
+    },
+    {
+      label: 'Help',
+      items: [
+        ...(REQUESTS_READY ? [{ label: 'Ask Tyler for a mod', screen: 'ask-tyler' as const }] : []),
+        ...(api ? [{ label: 'AI helpers', screen: 'ai-helpers' as const }] : []),
+        { label: 'About', screen: 'about' }
+      ]
+    }
+  ] satisfies { label: string; items: { label: string; screen: Route['screen'] }[] }[]
 
+  const homeDisabled = recoveryPending || route.screen === 'start' || route.screen === 'welcome'
   const progressCopy = recoveryProgressCopy(recoveryProgress)
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
-      <header className="border-b border-border bg-card/80 backdrop-blur-xs">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-5 py-3">
+    <div className="flex min-h-screen flex-col text-foreground">
+      <header className="border-b border-border bg-card/90 shadow-xs">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-1.5 px-5 py-2">
           <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <Emblem className="size-8" />
-              <span className="text-base font-semibold tracking-tight">{APP_TITLE}</span>
-            </div>
+            <button
+              type="button"
+              disabled={homeDisabled}
+              aria-current={route.screen === 'what-happened' ? 'page' : undefined}
+              onClick={() => go({ screen: 'what-happened' })}
+              className="group -mx-1.5 flex cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-0.5 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:hover:bg-transparent"
+            >
+              <Emblem className="size-9" />
+              <span>
+                <span className="block font-display text-xl font-bold leading-tight tracking-tight">{APP_TITLE}</span>
+                <span className="sr-only"> home</span>
+                <span aria-hidden="true" className="hidden text-[0.6875rem] text-muted-foreground sm:block">
+                  Game &amp; mod studio
+                </span>
+              </span>
+            </button>
             {!recoveryPending && <PlayButton />}
           </div>
 
-          <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
-            {navItems.map((item) => {
-              const active = route.screen === item.screen
-              return (
-                <Button
-                  key={item.screen}
-                  variant={active ? 'secondary' : 'ghost'}
-                  size="sm"
-                  className="motion-nav-item"
-                  disabled={recoveryPending}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => go({ screen: item.screen })}
-                >
-                  {item.label}
-                </Button>
-              )
-            })}
+          <nav aria-label="Primary" className="grid gap-0.5 border-t pt-1.5">
+            {navGroups.map(({ label, items }) => items.length > 0 && (
+              <div key={label} className="grid grid-cols-[3.75rem_1fr] items-baseline gap-1 sm:grid-cols-[4.5rem_1fr]">
+                <span className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">{label}</span>
+                <div className="flex min-w-0 flex-wrap gap-0.5 border-l pl-1 sm:pl-2">
+                  {items.map((item) => {
+                    const active = route.screen === item.screen
+                    return (
+                      <Button
+                        key={item.screen}
+                        variant={active ? 'secondary' : 'ghost'}
+                        size="sm"
+                        className="motion-nav-item min-h-7 px-2 py-1 text-[0.8125rem] aria-current:bg-accent aria-current:text-accent-foreground sm:px-2.5"
+                        disabled={recoveryPending}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => go({ screen: item.screen })}
+                      >
+                        {item.label}
+                      </Button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-5 py-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-5 py-4">
         {recoveryPending ? (
           <div
             role="status"
@@ -307,8 +338,8 @@ function Shell() {
         )}
       </div>
 
-      <footer className="border-t border-border bg-card/60">
-        <div className="mx-auto w-full max-w-3xl px-5 py-3 text-center text-sm text-muted-foreground">
+      <footer className="border-t border-border bg-secondary/70">
+        <div className="mx-auto w-full max-w-4xl px-5 py-3 text-center text-sm text-muted-foreground">
           {/* PR 14 changes this line again when Share saves lands (briefs/pr-14.md, contract request 9). */}
           Your existing saves and households are never overwritten · A backup is made before any change
         </div>

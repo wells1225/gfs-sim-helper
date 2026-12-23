@@ -36,7 +36,7 @@ import { useApi } from '../api.tsx'
 import { ExpandablePanel } from '../assist/ExpandablePanel.tsx'
 import signInWithChatGpt from '../assist/sign-in-with-chatgpt-black.svg'
 import '../assist/assist.css'
-import { Emblem } from '../components/Emblem.tsx'
+import { ReadingNookVignette } from '../components/CottageMotifs.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge, type BadgeProps } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -499,7 +499,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     : `${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['procedural-only'])} – ${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['high-local'])}`
 
   return (
-    <main className="assist-scope mx-auto flex w-full max-w-2xl flex-col gap-4 py-1" data-testid="setup-wizard">
+    <main className="assist-scope mx-auto flex w-full max-w-4xl flex-col gap-4 py-1" data-testid="setup-wizard">
       <nav aria-label="Setup steps" className="w-full">
         <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           {WIZARD_STEPS.map((id, idx) => {
@@ -513,9 +513,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                   aria-current={active ? 'step' : undefined}
                   onClick={() => void navigateStep(id)}
                   className={cn(
-                    'flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                    'flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     active
-                      ? 'border-primary/40 bg-accent text-accent-foreground shadow-2xs'
+                      ? 'border-blush-border bg-blush-soft text-blush-foreground shadow-xs'
                       : past
                         ? 'border-severity-ok-border/70 bg-severity-ok-bg/60 text-foreground hover:bg-severity-ok-bg'
                         : 'border-border bg-card/70 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
@@ -534,7 +534,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                   >
                     {past ? <Check className="size-3" strokeWidth={2.5} /> : meta.number}
                   </span>
-                  <span className="truncate">{meta.shortLabel}</span>
+                  <span className="min-w-0 break-words">{meta.shortLabel}</span>
                 </button>
               </li>
             )
@@ -556,14 +556,17 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
       )}
 
       {step === 'welcome' && (
-        <Card className="gap-4 p-6" data-testid="wizard-step-welcome">
-          <CardHeader className="items-center gap-3 text-center">
-            <Emblem className="size-14" />
-            <div className="flex flex-col gap-1.5">
+        <Card className="gap-3.5 p-5" data-testid="wizard-step-welcome">
+          <CardHeader className="grid items-center gap-3 md:grid-cols-[1.15fr_0.95fr]">
+            <div className="flex flex-col items-start gap-2.5">
+              <Badge variant="blush">
+                <Heart className="text-blush" aria-hidden="true" />
+                A little help for Lila
+              </Badge>
               <h1
                 ref={stepHeadingRef}
                 tabIndex={-1}
-                className="text-2xl font-bold tracking-tight text-foreground focus:outline-none"
+                className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none sm:text-[2.25rem]"
               >
                 Welcome to Sims Helper
               </h1>
@@ -571,33 +574,34 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 Hi Lila! Tyler made this so your game can stop crashing. Let&apos;s take a look at your mods.
               </p>
             </div>
+            <ReadingNookVignette />
           </CardHeader>
 
-          <CardContent className="gap-2.5">
-            <div className="flex items-start gap-3 rounded-lg bg-muted/60 px-4 py-2.5">
+          <CardContent className="grid gap-3 rounded-xl border bg-muted/70 p-3.5 md:grid-cols-3">
+            <div className="flex items-start gap-2 text-sm">
               <Search className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-medium text-foreground">Looks without changing anything</p>
+                <p className="font-semibold text-foreground">Looks without changing anything</p>
                 <p className="text-sm text-muted-foreground">
                   Checks your mods folder, script mods, and recent crash logs safely.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-start gap-3 rounded-lg bg-muted/60 px-4 py-2.5">
+            <div className="flex items-start gap-2 text-sm">
               <ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-medium text-foreground">Your saves always come first</p>
+                <p className="font-semibold text-foreground">Your saves always come first</p>
                 <p className="text-sm text-muted-foreground">
                   Never changes your saves or households. Nothing downloads or signs in until you click.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-start gap-3 rounded-lg bg-muted/60 px-4 py-2.5">
+            <div className="flex items-start gap-2 text-sm">
               <Sparkles className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-medium text-foreground">Plain answers, step by step</p>
+                <p className="font-semibold text-foreground">Plain answers, step by step</p>
                 <p className="text-sm text-muted-foreground">
                   Optional 2-minute setup for your PC, AI helpers, and making your first object — skip anytime.
                 </p>
@@ -637,7 +641,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <Separator />
 
             <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-              <Heart className="size-3.5 text-primary" strokeWidth={1.75} aria-hidden="true" />
+              <Heart className="size-3.5 fill-blush text-blush" strokeWidth={1.75} aria-hidden="true" />
               {DEDICATION}
             </p>
           </CardFooter>
@@ -648,13 +652,13 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
         <Card className="gap-4 p-6" data-testid="wizard-step-pc">
           <CardHeader className="gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge variant="info">Step 2 of 4 · Optional check</Badge>
+              <Badge variant="blush">Step 2 of 4 · Optional check</Badge>
               <span className="text-xs text-muted-foreground">Zero downloads · Never changes your game</span>
             </div>
             <h1
               ref={stepHeadingRef}
               tabIndex={-1}
-              className="text-xl font-bold tracking-tight text-foreground focus:outline-none"
+              className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none"
             >
               Check your Sims 4 folder &amp; PC
             </h1>
@@ -1039,7 +1043,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
         <Card className="gap-4 p-6" data-testid="wizard-step-ai">
           <CardHeader className="gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge variant="info">Step 3 of 4 · Completely optional</Badge>
+              <Badge variant="blush">Step 3 of 4 · Completely optional</Badge>
               {assistStatus && (
                 <Badge key={effectivePlan} variant={badgeMeta.variant} className="assist-status-swap">
                   <PlanStatusIcon icon={badgeMeta.icon} />
@@ -1050,7 +1054,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <h1
               ref={stepHeadingRef}
               tabIndex={-1}
-              className="text-xl font-bold tracking-tight text-foreground focus:outline-none"
+              className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none"
             >
               Optional AI helpers
             </h1>
@@ -1282,7 +1286,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <h1
               ref={stepHeadingRef}
               tabIndex={-1}
-              className="text-xl font-bold tracking-tight text-foreground focus:outline-none"
+              className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none"
             >
               Create your first Sims 4 object
             </h1>

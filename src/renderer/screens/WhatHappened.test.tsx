@@ -17,6 +17,7 @@ function Harness() {
     <div>
       <WhatHappened />
       <output data-testid="route">{route.screen}</output>
+      {route.screen === 'studio3d' && <output data-testid="prompt">{route.initialPrompt}</output>}
       <output data-testid="symptom">{symptom}</output>
       <output data-testid="has-scan">{scan ? 'yes' : 'no'}</output>
     </div>
@@ -24,6 +25,31 @@ function Harness() {
 }
 
 describe('WhatHappened', () => {
+  it.each([
+    [/Frame a family screenshot/i, 'studio3d'],
+    [/Plan a room theme pack/i, 'theme-packs'],
+    [/Browse custom content/i, 'cc-inspector'],
+    [/Protect my saves/i, 'save-copies'],
+    [/Manage my mods/i, 'mods']
+  ] as const)('opens %s without clearing the last check-up', async (name, destination) => {
+    const user = userEvent.setup()
+    render(
+      <SessionProvider initialScan={sampleScan()} initialSymptom="freezes">
+        <NavProvider initial={{ screen: 'what-happened' }}>
+          <Harness />
+        </NavProvider>
+      </SessionProvider>
+    )
+
+    await user.click(screen.getByRole('button', { name }))
+    expect(screen.getByTestId('route')).toHaveTextContent(destination)
+    expect(screen.getByTestId('has-scan')).toHaveTextContent('yes')
+    expect(screen.getByTestId('symptom')).toHaveTextContent('freezes')
+    if (destination === 'studio3d') {
+      expect(screen.getByTestId('prompt')).toBeEmptyDOMElement()
+    }
+  })
+
   it('shows all five symptom choices as big buttons and starts a fresh check-up on click', async () => {
     const user = userEvent.setup()
 

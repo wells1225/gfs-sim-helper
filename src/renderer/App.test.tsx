@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_TITLE } from '../shared/app.ts'
 import type { StartupRecovery } from '../shared/model.ts'
-import { sampleJournalEntry } from '../shared/testing/sample.ts'
+import { sampleJournalEntry, sampleScan } from '../shared/testing/sample.ts'
 import { ApiProvider } from './api.tsx'
 import { App } from './App.tsx'
 import { FIXES_READY } from './fixes/feature.ts'
@@ -247,5 +247,39 @@ describe('App shell', () => {
     expect(await screen.findByText('We could not check for a cut-off change')).toBeInTheDocument()
     expect(api.calls.filter((c) => c.channel === 'journal:recovery')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'About' })).not.toBeDisabled()
+  })
+
+  it('uses the header brand as a Home action that preserves scan state and respects first-run lockout', async () => {
+    const api = fakeApi({
+      'settings:get': { welcome: 'seen', folderPath: SIMS_FOLDER },
+      'scan:run': { status: 'done', scan: sampleScan() }
+    })
+
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'check-up' }} />
+      </ApiProvider>
+    )
+
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument()
+
+    const about = screen.getByRole('button', { name: 'About' })
+    fireEvent.click(about)
+    expect(await screen.findByText('Built by Tyler, for Lila.')).toBeInTheDocument()
+
+    const homeButton = screen.getByRole('button', { name: /Sims Helper home/i })
+    expect(homeButton).not.toBeDisabled()
+    fireEvent.click(homeButton)
+
+    expect(await screen.findByRole('heading', { name: 'What happened?' })).toBeInTheDocument()
+    expect(screen.getByText('Your last check-up')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Review results' })).toBeInTheDocument()
+    expect(homeButton).toHaveAttribute('aria-current', 'page')
+
+    cleanup()
+
+    renderApp({ screen: 'welcome' })
+    expect(await screen.findByTestId('wizard-step-welcome')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Sims Helper home/i })).toBeDisabled()
   })
 })

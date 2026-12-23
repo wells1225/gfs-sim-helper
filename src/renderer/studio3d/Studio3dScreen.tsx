@@ -65,7 +65,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   return (
     <section aria-labelledby="studio3d-title" className="space-y-6">
       <header className="space-y-1">
-        <h1 id="studio3d-title" className="text-2xl font-semibold">
+        <h1 id="studio3d-title" className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight">
           Make furniture
         </h1>
         <p className="text-muted-foreground">Make your own decor for The Sims 4. You choose when anything goes into your game.</p>
