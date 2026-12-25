@@ -22,7 +22,15 @@ if (versions.status !== 0) {
 }
 console.log(`Running the safety tests on ${versions.stdout.trim()}`)
 
-const args = [vitest, 'run', 'src/main/safety', 'scripts/electron-node', '--maxWorkers=2', '--reporter=verbose']
+const args = [
+  vitest,
+  'run',
+  '--project=node',
+  'src/main/safety',
+  'scripts/electron-node',
+  '--maxWorkers=2',
+  '--reporter=verbose'
+]
 const run = spawnSync(electron, args, { env, stdio: 'inherit' })
 if (run.error) console.error(run.error)
 process.exit(run.status ?? 1)
