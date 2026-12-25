@@ -10,7 +10,13 @@ import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixtur
 import type { Inventory, Progress } from '../../shared/model.ts'
 import { createFixtureHost } from '../locate/fixture-host.ts'
 import { locate } from '../locate/index.ts'
-import { buildInventory, readCurseForge, readResourceCfg } from './index.ts'
+import {
+  buildInventory,
+  createSemaphore,
+  LARGE_HASH_BYTES,
+  readCurseForge,
+  readResourceCfg
+} from './index.ts'
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = join(THIS_DIR, '../../..')
@@ -583,6 +589,178 @@ describe('buildInventory safety and edge cases', () => {
           await chmod(lockedDir, 0o755)
         }
       }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('batched stat walk preserves deterministic sorted discovered and skipped entries across >32 files, nested folders, symlinks, and unreadable entries', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'sims-inv-batch-stat-')))
+    const canTestChmod = process.platform !== 'win32' && process.getuid?.() !== 0
+    const lockedDir = join(dir, 'Mods', 'LockedDir')
+    const unreadableFile = join(dir, 'Mods', 'unreadable.package')
+    try {
+      const modsDir = join(dir, 'Mods')
+      const nestedDir = join(modsDir, 'Nested', 'Deep')
+      const outsideDir = join(dir, 'Outside')
+      await mkdir(nestedDir, { recursive: true })
+      await mkdir(lockedDir, { recursive: true })
+      await mkdir(outsideDir, { recursive: true })
+
+      const pkgBytes = writeDbpf({ keys: [{ type: 1, group: 0, instance: 1n }] })
+      const expectedFiles: string[] = []
+
+      // Create 70 files in Mods/ (> 2 batches of STAT_CONCURRENCY = 32) plus nested files.
+      await Promise.all(
+        Array.from({ length: 70 }, (_, idx) => {
+          const name = `item_${String(idx).padStart(3, '0')}.package`
+          expectedFiles.push(name)
+          return writeFile(join(modsDir, name), pkgBytes)
+        })
+      )
+      await writeFile(join(nestedDir, 'deep_mod.package'), pkgBytes)
+      expectedFiles.push('Nested/Deep/deep_mod.package')
+      await writeFile(join(outsideDir, 'outside.package'), pkgBytes)
+      await writeFile(join(lockedDir, 'hidden.package'), pkgBytes)
+      await writeFile(unreadableFile, pkgBytes)
+      expectedFiles.push('unreadable.package')
+
+      const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir'
+      await symlink(nestedDir, join(modsDir, 'alias_deep'), dirLinkType)
+      await symlink(modsDir, join(nestedDir, 'loop_root'), dirLinkType)
+      await symlink(outsideDir, join(modsDir, 'escape_dir'), dirLinkType)
+      if (process.platform !== 'win32') {
+        await symlink(join(modsDir, 'missing_target.package'), join(modsDir, 'broken_link.package'))
+      }
+
+      if (canTestChmod) {
+        await chmod(lockedDir, 0o000)
+        await chmod(unreadableFile, 0o000)
+      }
+
+      const inv = await buildInventory({ modsDir, curseForgeInstanceFile: null })
+      assertGroupingInvariants(inv)
+
+      expectedFiles.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      expect(inv.files.map((f) => f.relPath)).toEqual(expectedFiles)
+
+      const skippedPaths = inv.skipped.map((s) => s.relPath)
+      const sortedSkippedPaths = [...skippedPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      expect(skippedPaths).toEqual(sortedSkippedPaths)
+      expect(skippedPaths).toContain('escape_dir')
+      if (process.platform !== 'win32') {
+        expect(skippedPaths).toContain('broken_link.package')
+      }
+      if (canTestChmod) {
+        expect(skippedPaths).toContain('LockedDir')
+        const unreadableEntry = inv.files.find((f) => f.relPath === 'unreadable.package')
+        expect(unreadableEntry?.kind).toBe('package')
+        if (unreadableEntry?.kind === 'package') {
+          expect(unreadableEntry.dbpf.status).toBe('unreadable')
+        }
+        expect(unreadableEntry?.hash.status).toBe('unreadable')
+      }
+    } finally {
+      if (canTestChmod) {
+        await chmod(lockedDir, 0o755).catch(() => undefined)
+        await chmod(unreadableFile, 0o644).catch(() => undefined)
+      }
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('caps large-file duplicate hashing concurrency to <= 2 while keeping small files at normal concurrency', async () => {
+    expect(LARGE_HASH_BYTES).toBe(64 * 1024 * 1024)
+
+    // Verify semaphore enforces <= 2 concurrency and releases slots on rejection.
+    const sem = createSemaphore(2)
+    let semActive = 0
+    let semPeak = 0
+    const semResults = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, idx) =>
+        sem.run(async () => {
+          semActive += 1
+          semPeak = Math.max(semPeak, semActive)
+          await new Promise((r) => setTimeout(r, 5))
+          semActive -= 1
+          if (idx === 1) throw new Error('boom')
+          return idx
+        })
+      )
+    )
+    expect(semPeak).toBe(2)
+    expect(semActive).toBe(0)
+    expect(semResults.filter((r) => r.status === 'fulfilled')).toHaveLength(5)
+    expect(semResults.filter((r) => r.status === 'rejected')).toHaveLength(1)
+
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'sims-inv-hash-cap-')))
+    try {
+      const threshold = 1024
+
+      // 1) Large files (>= threshold): peak concurrent hashes must stay <= 2.
+      const largeMods = join(dir, 'ModsLarge')
+      await mkdir(largeMods, { recursive: true })
+      const largeBuf = Buffer.alloc(threshold, 0x41)
+      await Promise.all(
+        Array.from({ length: 6 }, (_, idx) => writeFile(join(largeMods, `big_${idx}.txt`), largeBuf))
+      )
+
+      let largeActive = 0
+      let largePeak = 0
+      let largeCalls = 0
+      const largeInv = await buildInventory({
+        modsDir: largeMods,
+        curseForgeInstanceFile: null,
+        largeHashBytes: threshold,
+        hashFile: async (filePath) => {
+          largeCalls += 1
+          largeActive += 1
+          largePeak = Math.max(largePeak, largeActive)
+          await new Promise((r) => setTimeout(r, 10))
+          largeActive -= 1
+          if (filePath.endsWith('big_1.txt')) {
+            throw new Error('simulated read error')
+          }
+          return 'a'.repeat(64)
+        }
+      })
+      expect(largeCalls).toBe(6)
+      expect(largePeak).toBe(2)
+      expect(largeActive).toBe(0)
+      expect(largeInv.files.filter((f) => f.hash.status === 'hashed')).toHaveLength(5)
+      expect(largeInv.files.filter((f) => f.hash.status === 'unreadable')).toHaveLength(1)
+
+      // 2) Normal smaller files (< threshold): not capped by the 2-slot large-file semaphore.
+      const smallMods = join(dir, 'ModsSmall')
+      await mkdir(smallMods, { recursive: true })
+      const smallBuf = Buffer.alloc(threshold - 1, 0x42)
+      await Promise.all(
+        Array.from({ length: 6 }, (_, idx) => writeFile(join(smallMods, `small_${idx}.txt`), smallBuf))
+      )
+
+      let smallActive = 0
+      let smallPeak = 0
+      let releaseSmall: (() => void) | null = null
+      const smallBarrier = new Promise<void>((resolve) => {
+        releaseSmall = resolve
+        setTimeout(resolve, 50)
+      })
+      const smallInv = await buildInventory({
+        modsDir: smallMods,
+        curseForgeInstanceFile: null,
+        largeHashBytes: threshold,
+        hashFile: async () => {
+          smallActive += 1
+          smallPeak = Math.max(smallPeak, smallActive)
+          if (smallActive >= 6) releaseSmall?.()
+          await smallBarrier
+          smallActive -= 1
+          return 'b'.repeat(64)
+        }
+      })
+      expect(smallPeak).toBeGreaterThan(2)
+      expect(smallActive).toBe(0)
+      expect(smallInv.files.filter((f) => f.hash.status === 'hashed')).toHaveLength(6)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
