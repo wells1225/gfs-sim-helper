@@ -302,8 +302,6 @@ export async function buildEaKeyIndex(
       discovered.files,
       async (filePath) => {
         if (ac.signal.aborted) return
-        let localKept = 0
-        let localHitKeyCap = false
         const res = await withPackageFile(filePath, (fh) =>
           scanPackageIndexFromHandle(
             fh,
@@ -331,12 +329,13 @@ export async function buildEaKeyIndex(
                 default:
                   return
               }
-              if (localHitKeyCap) return
-              if (totalKept + localKept >= maxEaKeys) {
-                localHitKeyCap = true
+              if (hitKeyCap || ac.signal.aborted) return
+              if (totalKept >= maxEaKeys) {
+                hitKeyCap = true
+                ac.abort()
                 return
               }
-              localKept += 1
+              totalKept += 1
               bucket.pushPair(instHigh, instLow)
             },
             maxEntries
@@ -357,11 +356,6 @@ export async function buildEaKeyIndex(
           readFailed = true
           ac.abort()
           return
-        }
-        totalKept += localKept
-        if (localHitKeyCap || totalKept > maxEaKeys) {
-          hitKeyCap = true
-          ac.abort()
         }
       },
       { signal: ac.signal }
