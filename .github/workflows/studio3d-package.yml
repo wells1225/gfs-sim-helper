@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: studio3d-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   READER_REPO: infinition/sims-package2glb
   READER_COMMIT: 907c3d4c2cabac133e00520eb9a78a2516beca23

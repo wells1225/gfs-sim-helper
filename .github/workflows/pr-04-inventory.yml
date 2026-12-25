@@ -7,6 +7,9 @@ on:
     paths: ['src/main/inventory/**', '.github/workflows/pr-04-inventory.yml']
 permissions:
   contents: read
+concurrency:
+  group: pr-04-inventory-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   probe:
     runs-on: windows-latest
