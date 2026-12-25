@@ -622,6 +622,9 @@ describe('buildInventory safety and edge cases', () => {
       expectedFiles.push('Nested/Deep/deep_mod.package')
       await writeFile(join(outsideDir, 'outside.package'), pkgBytes)
       await writeFile(join(lockedDir, 'hidden.package'), pkgBytes)
+      if (!canTestChmod) {
+        expectedFiles.push('LockedDir/hidden.package')
+      }
       await writeFile(unreadableFile, pkgBytes)
       expectedFiles.push('unreadable.package')
 
