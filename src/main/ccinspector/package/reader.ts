@@ -28,6 +28,24 @@ export type DbpfIndexReadResult =
   | { status: 'broken'; problem: 'too-short' | 'bad-magic' | 'bad-index'; detail: string }
   | { status: 'unreadable'; detail: string }
 
+export type DbpfIndexScanResult =
+  | { status: 'ok'; entryCount: number }
+  | { status: 'too-big'; entryCount: number }
+  | { status: 'wrong-game'; major: number; minor: number }
+  | { status: 'broken'; problem: 'too-short' | 'bad-magic' | 'bad-index'; detail: string }
+  | { status: 'unreadable'; detail: string }
+
+export type DbpfIndexEntryVisitor = (
+  type: number,
+  group: number,
+  instHigh: number,
+  instLow: number,
+  offset: number,
+  storedSize: number,
+  memSize: number,
+  compression: number
+) => void
+
 export type ReadResourceResult =
   | { ok: true; bytes: Uint8Array; compression: number }
   | {
@@ -75,13 +93,15 @@ function validateIndexFlagsAndSize(
 }
 
 /**
- * Reads and validates the DBPF 2.1 header and index from an already-open ReadOnlyFile.
- * Never loads resource payloads. Deleted entries (0xFFE0) are omitted from `entries`.
+ * Scans and validates the DBPF 2.1 header and index from an already-open ReadOnlyFile, invoking `onEntry`
+ * with raw numeric fields for each non-deleted entry without per-entry object, BigInt, or string allocations.
+ * Never loads resource payloads. Deleted entries (0xFFE0) are skipped.
  */
-export async function readPackageIndexFromHandle(
+export async function scanPackageIndexFromHandle(
   fh: ReadOnlyFile,
+  onEntry: DbpfIndexEntryVisitor,
   maxEntries: number = CC_CAPS.maxIndexEntriesPerPackage
-): Promise<DbpfIndexReadResult> {
+): Promise<DbpfIndexScanResult> {
   if (fh.size < DBPF_HEADER_SIZE) {
     return {
       status: 'broken',
@@ -122,7 +142,7 @@ export async function readPackageIndexFromHandle(
 
   const entryCount = view.getUint32(36, true)
   if (entryCount === 0) {
-    return { status: 'ok', entries: [], entryCount: 0 }
+    return { status: 'ok', entryCount: 0 }
   }
 
   const shortOffset = view.getUint32(40, true)
@@ -181,32 +201,51 @@ export async function readPackageIndexFromHandle(
     return { status: 'broken', problem: 'bad-index', detail: validated.detail }
   }
 
+  const { hasConstType, hasConstGroup, hasConstInstHigh } = validated
   let cursor = 4
-  const readConst = (present: boolean): number => {
-    if (!present) return 0
-    const value = idxView.getUint32(cursor, true)
+  let constType = 0
+  let constGroup = 0
+  let constInstHigh = 0
+  if (hasConstType) {
+    constType = idxView.getUint32(cursor, true)
     cursor += 4
-    return value
   }
-  const constType = readConst(validated.hasConstType)
-  const constGroup = readConst(validated.hasConstGroup)
-  const constInstHigh = readConst(validated.hasConstInstHigh)
-  const readPerEntry = (present: boolean, fallback: number): number => {
-    if (present) return fallback
-    const value = idxView.getUint32(cursor, true)
+  if (hasConstGroup) {
+    constGroup = idxView.getUint32(cursor, true)
     cursor += 4
-    return value
+  }
+  if (hasConstInstHigh) {
+    constInstHigh = idxView.getUint32(cursor, true)
+    cursor += 4
   }
 
-  const entries: DbpfRangeEntry[] = []
+  const fhSize = fh.size
   for (let i = 0; i < entryCount; i += 1) {
-    const type = readPerEntry(validated.hasConstType, constType) >>> 0
-    const group = readPerEntry(validated.hasConstGroup, constGroup) >>> 0
-    const instHigh = readPerEntry(validated.hasConstInstHigh, constInstHigh) >>> 0
-    const instLow = idxView.getUint32(cursor, true) >>> 0
-    const offset = idxView.getUint32(cursor + 4, true) >>> 0
+    let type: number
+    if (hasConstType) {
+      type = constType
+    } else {
+      type = idxView.getUint32(cursor, true)
+      cursor += 4
+    }
+    let group: number
+    if (hasConstGroup) {
+      group = constGroup
+    } else {
+      group = idxView.getUint32(cursor, true)
+      cursor += 4
+    }
+    let instHigh: number
+    if (hasConstInstHigh) {
+      instHigh = constInstHigh
+    } else {
+      instHigh = idxView.getUint32(cursor, true)
+      cursor += 4
+    }
+    const instLow = idxView.getUint32(cursor, true)
+    const offset = idxView.getUint32(cursor + 4, true)
     const storedSize = (idxView.getUint32(cursor + 8, true) & ~EXTENDED_SIZE_BIT) >>> 0
-    const memSize = idxView.getUint32(cursor + 12, true) >>> 0
+    const memSize = idxView.getUint32(cursor + 12, true)
     const compression = idxView.getUint16(cursor + 16, true)
     cursor += 20
 
@@ -215,29 +254,49 @@ export async function readPackageIndexFromHandle(
     }
 
     if (storedSize > 0) {
-      if (offset < DBPF_HEADER_SIZE || offset + storedSize > fh.size) {
+      if (offset < DBPF_HEADER_SIZE || offset + storedSize > fhSize) {
         return {
           status: 'broken',
           problem: 'bad-index',
-          detail: `Resource ${i} range [${offset}, ${offset + storedSize}) falls outside ${fh.size}-byte file`
+          detail: `Resource ${i} range [${offset}, ${offset + storedSize}) falls outside ${fhSize}-byte file`
         }
       }
     }
 
-    const instance = (BigInt(instHigh) << 32n) | BigInt(instLow)
-    entries.push({
-      type,
-      group,
-      instance,
-      instanceHex: formatInstanceHex(instance),
-      offset,
-      storedSize,
-      memSize,
-      compression
-    })
+    onEntry(type, group, instHigh, instLow, offset, storedSize, memSize, compression)
   }
 
-  return { status: 'ok', entries, entryCount }
+  return { status: 'ok', entryCount }
+}
+
+/**
+ * Reads and validates the DBPF 2.1 header and index from an already-open ReadOnlyFile.
+ * Never loads resource payloads. Deleted entries (0xFFE0) are omitted from `entries`.
+ */
+export async function readPackageIndexFromHandle(
+  fh: ReadOnlyFile,
+  maxEntries: number = CC_CAPS.maxIndexEntriesPerPackage
+): Promise<DbpfIndexReadResult> {
+  const entries: DbpfRangeEntry[] = []
+  const scanned = await scanPackageIndexFromHandle(
+    fh,
+    (type, group, instHigh, instLow, offset, storedSize, memSize, compression) => {
+      const instance = (BigInt(instHigh) << 32n) | BigInt(instLow)
+      entries.push({
+        type,
+        group,
+        instance,
+        instanceHex: formatInstanceHex(instance),
+        offset,
+        storedSize,
+        memSize,
+        compression
+      })
+    },
+    maxEntries
+  )
+  if (scanned.status !== 'ok') return scanned
+  return { status: 'ok', entries, entryCount: scanned.entryCount }
 }
 
 /**

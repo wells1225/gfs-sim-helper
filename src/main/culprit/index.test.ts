@@ -200,9 +200,9 @@ describe('never a false alarm (§5.1.3)', () => {
       { relPath: 'huge.package', keys: [1, 2, 3].map((i) => ({ type: 1, instance: 0x1234567890n + BigInt(i) })) }
     ])
     const hugeSize = inventory.files.find((f) => f.relPath === 'huge.package')!.bytes
-    const real = reader.readPackageIndexFromHandle
-    vi.spyOn(reader, 'readPackageIndexFromHandle').mockImplementation(async (fh, max) =>
-      fh.size === hugeSize ? { status: 'too-big', entryCount: CORE_CAPS.maxIndexEntries + 1 } : real(fh, max)
+    const real = reader.scanPackageIndexFromHandle
+    vi.spyOn(reader, 'scanPackageIndexFromHandle').mockImplementation(async (fh, onEntry, max) =>
+      fh.size === hugeSize ? { status: 'too-big', entryCount: CORE_CAPS.maxIndexEntries + 1 } : real(fh, onEntry, max)
     )
     const report = done(await run(inventory, [logReport('a.txt')], { 'a.txt': KEY_TEXT }))
     expect(report.hits).toEqual([])
