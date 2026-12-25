@@ -322,6 +322,53 @@ describe('createBackup', () => {
     })
     expect(calls).toBe(1)
   })
+
+  it('keeps deterministic manifest order, monotonic checking progress, and earliest-file fail-closed abort across parallel batches', async () => {
+    const ws = await makeWorkspace(TOOLS)
+    const dir = join(ws.mods, 'Batch')
+    await mkdir(dir, { recursive: true })
+    for (let i = 0; i < 20; i += 1) {
+      const name = `item_${String(i).padStart(2, '0')}.package`
+      await writeFile(join(dir, name), `payload-${i}-${'x'.repeat((20 - i) * 64)}`)
+    }
+
+    const checkingDone: number[] = []
+    const ok = await createBackup(ws.deps, ws.simsFolder, (p) => {
+      if (p.stage === 'checking') checkingDone.push(p.done)
+    })
+    expect(ok.status).toBe('verified')
+    if (ok.status !== 'verified') return
+    const manifest = await readManifest(ws.paths.backupsDir, ok.record.id)
+    const paths = manifest.files.map((f) => f.path)
+    expect(paths).toEqual([...paths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+    for (let i = 1; i < checkingDone.length; i += 1) {
+      expect(checkingDone[i]!).toBeGreaterThanOrEqual(checkingDone[i - 1]!)
+    }
+
+    // Corrupt two files that verify in the same batch: must abort fail-closed reporting the earliest path.
+    const ws2 = await makeWorkspace(TOOLS)
+    const dir2 = join(ws2.mods, 'Batch')
+    await mkdir(dir2, { recursive: true })
+    for (let i = 0; i < 20; i += 1) {
+      const name = `item_${String(i).padStart(2, '0')}.package`
+      await writeFile(join(dir2, name), `payload-${i}-${'x'.repeat((20 - i) * 64)}`)
+    }
+    ws2.gate.hooks.afterOp = async (op) => {
+      if (op.op === 'copy' && (op.from.endsWith('item_02.package') || op.from.endsWith('item_05.package'))) {
+        const bytes = await readFile(op.to)
+        bytes[0] = bytes[0]! ^ 0xff
+        await writeFile(op.to, bytes)
+      }
+    }
+    const failed = await createBackup(ws2.deps, ws2.simsFolder)
+    expect(failed.status).toBe('failed')
+    if (failed.status === 'failed') expect(failed.detail).toContain('Mods/Batch/item_02.package')
+    const ids = await (await import('node:fs/promises')).readdir(ws2.paths.backupsDir)
+    expect(ids).toHaveLength(1)
+    const failedManifest = await readManifest(ws2.paths.backupsDir, ids[0]!)
+    expect(failedManifest.record.state).toBe('failed')
+    expect(failedManifest.files.every((f) => f.path < 'Mods/Batch/item_02.package')).toBe(true)
+  })
 })
 
 describe('backupStatus', () => {

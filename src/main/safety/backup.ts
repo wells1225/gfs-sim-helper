@@ -315,28 +315,44 @@ export async function makeBackup(deps: SafetyDeps, folderPath: string, onProgres
       progress({ task: 'backup', stage: 'copying', done: copied, total: toCopy.length })
     }
 
-    const lines: ManifestFile[] = []
-    let checked = 0
-    for (const file of files) {
+    const lines: (ManifestFile | undefined)[] = new Array(files.length)
+    const toVerify: { index: number; file: ListedFile }[] = []
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i]!
       const line = kept.get(file.path)
-      if (line) {
-        lines.push(line)
-        continue
-      }
-      const target = fromManifestPath(filesDir, file.path)
-      const [srcInfo, copy] = await Promise.all([lstat(file.abs).catch(() => null), lstat(target).catch(() => null)])
-      const unchanged =
-        srcInfo !== null && srcInfo.isFile() && srcInfo.size === file.bytes && sameDate(srcInfo.mtimeMs, file.mtimeMs)
-      const copyOk = copy !== null && copy.isFile() && copy.size === file.bytes
-      const [source, copyHash] = unchanged && copyOk ? await Promise.all([sha256File(file.abs), sha256File(target)]) : ['', '']
-      if (!unchanged || !copyOk || source !== copyHash) {
-        return await finish('failed', lines, `The copy of ${file.path} does not match the original.`)
-      }
-      lines.push({ path: file.path, bytes: file.bytes, mtimeMs: file.mtimeMs, sha256: copyHash, storedIn: id })
-      checked += 1
-      progress({ task: 'backup', stage: 'checking', done: checked, total: toCopy.length })
+      if (line) lines[i] = line
+      else toVerify.push({ index: i, file })
     }
-    return await finish('verified', lines, '')
+
+    let checked = 0
+    for (let start = 0; start < toVerify.length; start += STORED_HASH_AT_ONCE) {
+      const batch = toVerify.slice(start, start + STORED_HASH_AT_ONCE)
+      const results = await Promise.allSettled(
+        batch.map(async ({ file }) => {
+          const target = fromManifestPath(filesDir, file.path)
+          const [srcInfo, copy] = await Promise.all([lstat(file.abs).catch(() => null), lstat(target).catch(() => null)])
+          const unchanged =
+            srcInfo !== null && srcInfo.isFile() && srcInfo.size === file.bytes && sameDate(srcInfo.mtimeMs, file.mtimeMs)
+          const copyOk = copy !== null && copy.isFile() && copy.size === file.bytes
+          const [source, copyHash] = unchanged && copyOk ? await Promise.all([sha256File(file.abs), sha256File(target)]) : ['', '']
+          if (!unchanged || !copyOk || source !== copyHash) return null
+          return { path: file.path, bytes: file.bytes, mtimeMs: file.mtimeMs, sha256: copyHash, storedIn: id } satisfies ManifestFile
+        })
+      )
+      for (let i = 0; i < batch.length; i += 1) {
+        const outcome = results[i]!
+        const { index, file } = batch[i]!
+        if (outcome.status === 'rejected') throw outcome.reason
+        if (outcome.value === null) {
+          const verified = lines.slice(0, index).filter((l): l is ManifestFile => l !== undefined)
+          return await finish('failed', verified, `The copy of ${file.path} does not match the original.`)
+        }
+        lines[index] = outcome.value
+        checked += 1
+        progress({ task: 'backup', stage: 'checking', done: checked, total: toCopy.length })
+      }
+    }
+    return await finish('verified', lines as ManifestFile[], '')
   } catch (err) {
     const detail = `The backup stopped: ${(err as Error).message}`
     return await finish('failed', [], detail).catch((): BackupResult => ({ status: 'failed', detail }))
