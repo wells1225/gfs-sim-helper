@@ -64,6 +64,8 @@ function gateDetail(result: GateResult): string {
 
 const STORED_AT_ONCE = 32
 const STORED_HASH_AT_ONCE = 8
+const VERIFY_HASH_AT_ONCE = 4
+const LARGE_VERIFY_BYTES = 64 * 1024 * 1024
 
 /**
  * Whether every line of the list still has its stored copy, with its size. A list can point into an older backup
@@ -325,8 +327,20 @@ export async function makeBackup(deps: SafetyDeps, folderPath: string, onProgres
     }
 
     let checked = 0
-    for (let start = 0; start < toVerify.length; start += STORED_HASH_AT_ONCE) {
-      const batch = toVerify.slice(start, start + STORED_HASH_AT_ONCE)
+    for (let start = 0; start < toVerify.length; ) {
+      const first = toVerify[start]!
+      let end = start + 1
+      if (first.file.bytes < LARGE_VERIFY_BYTES) {
+        while (
+          end < toVerify.length &&
+          end - start < VERIFY_HASH_AT_ONCE &&
+          toVerify[end]!.file.bytes < LARGE_VERIFY_BYTES
+        ) {
+          end += 1
+        }
+      }
+      const batch = toVerify.slice(start, end)
+      start = end
       const results = await Promise.allSettled(
         batch.map(async ({ file }) => {
           const target = fromManifestPath(filesDir, file.path)
