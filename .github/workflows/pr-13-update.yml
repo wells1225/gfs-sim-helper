@@ -50,8 +50,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Throwaway proof installers use store compression; release.yml keeps default compression.
       - name: Build installer A
-        run: npm run dist:win
+        shell: bash
+        run: npm run dist:win -- -c.compression=store
 
       - name: Build installer B (the same app, patch version + 1)
         shell: bash
@@ -59,7 +61,7 @@ jobs:
           set -euo pipefail
           A=$(node -p "require('./package.json').version")
           B=$(node -p "const [x, y, z] = require('./package.json').version.split('.').map(Number); [x, y, z + 1].join('.')")
-          npx electron-builder --win nsis --x64 --publish never "-c.extraMetadata.version=$B" "-c.directories.output=dist-next"
+          npx electron-builder --win nsis --x64 --publish never "-c.extraMetadata.version=$B" "-c.directories.output=dist-next" "-c.compression=store"
           echo "VERSION_A=$A" >> "$GITHUB_ENV"
           echo "VERSION_B=$B" >> "$GITHUB_ENV"
           echo "A=$A B=$B"; echo "dist-next/latest.yml:"; cat dist-next/latest.yml
