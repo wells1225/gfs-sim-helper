@@ -71,10 +71,19 @@ jobs:
           $head = git rev-parse HEAD
           if ($head -ne $env:READER_COMMIT) { throw "reader is at $head, expected $env:READER_COMMIT" }
 
+      - name: Cache pinned reader binary
+        id: reader-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/studio3d-reader-cache
+          key: studio3d-reader-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.READER_COMMIT }}-${{ hashFiles('.github/workflows/studio3d-package.yml') }}
+
       - name: Setup Rust
+        if: steps.reader-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache the reader build
+        if: steps.reader-cache.outputs.cache-hit != 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: reader/src-tauri
@@ -83,6 +92,7 @@ jobs:
       # tauri-build looks for the reader's web page at build time, so it is built first. A debug build keeps the
       # console, which the reader's headless mode prints to.
       - name: Build the reader
+        if: steps.reader-cache.outputs.cache-hit != 'true'
         shell: pwsh
         working-directory: reader
         run: |
@@ -91,16 +101,54 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw "reader page build failed: $LASTEXITCODE" }
+          $builtExe = Join-Path $env:GITHUB_WORKSPACE 'reader\src-tauri\target\debug\sims-package2glb.exe'
+          if (Test-Path -LiteralPath $builtExe) { Remove-Item -LiteralPath $builtExe -Force }
           cargo build --manifest-path src-tauri/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
+          $item = Get-Item -LiteralPath $builtExe -Force
+          if ($item.PSIsContainer -or $item.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
+            throw "built reader binary is invalid: $builtExe"
+          }
+          $stageDir = Join-Path $env:RUNNER_TEMP 'studio3d-reader-cache'
+          if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stageDir 'sims-package2glb.bin') -Force
 
       # Given package paths, the reader writes <name>/<name>.glb beside each package and opens no window.
       - name: Convert the packages to GLB
         shell: pwsh
+        env:
+          READER_CACHE_HIT: ${{ steps.reader-cache.outputs.cache-hit }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $stageDir = Join-Path $env:RUNNER_TEMP 'studio3d-reader-cache'
+          $entries = @(Get-ChildItem -LiteralPath $stageDir -Force)
+          if ($entries.Count -ne 1 -or $entries[0].Name -ne 'sims-package2glb.bin') {
+            throw "reader cache staging directory must contain only sims-package2glb.bin"
+          }
+          $staged = $entries[0]
+          if ($staged.PSIsContainer -or $staged.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) -or $staged.Length -le 0) {
+            throw "staged reader binary is invalid: $($staged.FullName)"
+          }
+          $fs = [System.IO.File]::OpenRead($staged.FullName)
+          try {
+            $magic = New-Object byte[] 2
+            $read = $fs.Read($magic, 0, 2)
+          } finally {
+            $fs.Dispose()
+          }
+          if ($read -ne 2 -or $magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
+            throw "staged reader binary is not a Windows PE executable: $($staged.FullName)"
+          }
+          $runDir = Join-Path $env:RUNNER_TEMP 'studio3d-reader-bin'
+          if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+          $exe = Join-Path $runDir 'sims-package2glb.exe'
+          Copy-Item -LiteralPath $staged.FullName -Destination $exe -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          $source = if ($env:READER_CACHE_HIT -eq 'true') { 'cache hit' } else { 'fresh build' }
+          Write-Host "reader binary ($source): $($staged.Length) bytes, sha256=$hash"
           $dir = Join-Path $env:RUNNER_TEMP 'studio3d-check'
-          $exe = Join-Path $env:GITHUB_WORKSPACE 'reader/src-tauri/target/debug/sims-package2glb.exe'
           $packages = Get-ChildItem $dir -Filter '*.package' | ForEach-Object { $_.FullName }
           & $exe @packages
           if ($LASTEXITCODE -ne 0) { throw "sims-package2glb failed: $LASTEXITCODE" }
