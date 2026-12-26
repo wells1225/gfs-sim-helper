@@ -23,6 +23,7 @@ import {
   readPackageIndexFromHandle,
   readResourceRange,
   sanitizeCcName,
+  scanPackageIndexFromHandle,
   ThumbLruCache,
   validateThumbImage,
   withPackageFile
@@ -416,6 +417,144 @@ describe('DBPF selective range reader (§4.1)', () => {
     const inspectedLong = await inspectPackageFile(longPath)
     expect(inspectedLong.read).toBe('ok')
     expect(inspectedLong.items).toHaveLength(1)
+  })
+
+  it('scanPackageIndexFromHandle matches readPackageIndexFromHandle across indexFlags 0..7, deleted entries, errors, and maxEntries caps', async () => {
+    const dir = await makeTempDir('cc-scan-parity-')
+    const payloadA = Buffer.from('payload-alpha')
+    const payloadB = Buffer.from('payload-beta-123')
+    const payloadDel = Buffer.from('deleted-payload')
+
+    // 1. Constant-flags 0..7 + high-bit-set uint32/uint64 fields + deleted entry omission
+    for (let flags = 0; flags <= 7; flags += 1) {
+      const entries: SyntheticEntry[] = [
+        {
+          type: CC_TYPES.OBJD, // 0xC0DB5AE7 (high bit set)
+          group: 0x80000001,
+          instance: 0xfedcba9887654321n, // both halves have high bit set
+          rawBytes: payloadA
+        },
+        {
+          type: CC_TYPES.OBJD,
+          group: 0x80000001,
+          instance: 0xfedcba9800000002n,
+          rawBytes: payloadDel,
+          compression: CC_COMPRESSION.DELETED
+        },
+        {
+          type: CC_TYPES.OBJD,
+          group: 0x80000001,
+          instance: 0xfedcba98ffffffffn,
+          rawBytes: payloadB,
+          memSize: 64,
+          compression: CC_COMPRESSION.ZLIB
+        }
+      ]
+      const file = join(dir, `parity-flags-${flags}.package`)
+      await writeFile(file, buildDbpf(entries, flags))
+
+      await withPackageFile(file, async (fh) => {
+        const readRes = await readPackageIndexFromHandle(fh)
+        const scannedEntries: Array<{
+          type: number
+          group: number
+          instance: bigint
+          offset: number
+          storedSize: number
+          memSize: number
+          compression: number
+        }> = []
+        const scanRes = await scanPackageIndexFromHandle(
+          fh,
+          (type, group, instHigh, instLow, offset, storedSize, memSize, compression) => {
+            scannedEntries.push({
+              type,
+              group,
+              instance: (BigInt(instHigh) << 32n) | BigInt(instLow),
+              offset,
+              storedSize,
+              memSize,
+              compression
+            })
+          }
+        )
+        expect(readRes.status).toBe('ok')
+        expect(scanRes).toEqual({ status: 'ok', entryCount: 3 })
+        if (readRes.status === 'ok') {
+          expect(scannedEntries).toEqual(
+            readRes.entries.map(({ instanceHex: _hex, ...rest }) => rest)
+          )
+        }
+        // maxEntries cap parity: exact count (3) passes, one under (2) returns too-big
+        expect(await scanPackageIndexFromHandle(fh, () => {}, 3)).toEqual({ status: 'ok', entryCount: 3 })
+        expect(await scanPackageIndexFromHandle(fh, () => {}, 2)).toEqual({ status: 'too-big', entryCount: 3 })
+      })
+    }
+
+    // 2. Empty package (entryCount === 0)
+    const emptyFile = join(dir, 'empty.package')
+    await writeFile(emptyFile, buildDbpf([]))
+    await withPackageFile(emptyFile, async (fh) => {
+      let count = 0
+      const scanRes = await scanPackageIndexFromHandle(fh, () => {
+        count += 1
+      })
+      const readRes = await readPackageIndexFromHandle(fh)
+      expect(scanRes).toEqual({ status: 'ok', entryCount: 0 })
+      expect(readRes).toEqual({ status: 'ok', entries: [], entryCount: 0 })
+      expect(count).toBe(0)
+    })
+
+    // 3. Error parity: too-short, bad-magic, wrong-game, bad-flags, truncated index, out-of-bounds resource
+    const badCases: Array<{ name: string; bytes: Uint8Array }> = [
+      { name: 'too-short.package', bytes: new Uint8Array(40) },
+      { name: 'bad-magic.package', bytes: new Uint8Array(96).fill(0x58) },
+      {
+        name: 'wrong-game.package',
+        bytes: (() => {
+          const b = new Uint8Array(96)
+          b.set([0x44, 0x42, 0x50, 0x46], 0)
+          const v = new DataView(b.buffer)
+          v.setUint32(4, 2, true)
+          v.setUint32(8, 0, true)
+          return b
+        })()
+      },
+      {
+        name: 'bad-flags.package',
+        bytes: (() => {
+          const b = buildDbpf([{ type: CC_TYPES.STBL, group: 0, instance: 1n, rawBytes: payloadA }])
+          const v = new DataView(b.buffer)
+          const idxOff = v.getUint32(40, true)
+          v.setUint32(idxOff, 0x08, true) // invalid flag bit
+          return b
+        })()
+      },
+      {
+        name: 'truncated-index.package',
+        bytes: buildDbpf([{ type: CC_TYPES.STBL, group: 0, instance: 1n, rawBytes: payloadA }]).slice(0, -8)
+      },
+      {
+        name: 'oob-resource.package',
+        bytes: (() => {
+          const b = buildDbpf([{ type: CC_TYPES.STBL, group: 0, instance: 1n, rawBytes: payloadA }])
+          const v = new DataView(b.buffer)
+          const idxOff = v.getUint32(40, true)
+          v.setUint32(idxOff + 4 + 16, b.byteLength + 100, true) // resource offset past EOF
+          return b
+        })()
+      }
+    ]
+
+    for (const tc of badCases) {
+      const p = join(dir, tc.name)
+      await writeFile(p, tc.bytes)
+      await withPackageFile(p, async (fh) => {
+        const readRes = await readPackageIndexFromHandle(fh)
+        const scanRes = await scanPackageIndexFromHandle(fh, () => {})
+        expect(scanRes, tc.name).toEqual(readRes)
+      })
+    }
   })
 })
 

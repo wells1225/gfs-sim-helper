@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { CORE_CAPS } from '../../shared/corebundle.ts'
 import type { IsoTime, RelPath, Sha256 } from '../../shared/model.ts'
-import { mapWithReaderLimit, readPackageIndexFromHandle, withPackageFile } from '../ccinspector/package/reader.ts'
+import { mapWithReaderLimit, scanPackageIndexFromHandle, withPackageFile } from '../ccinspector/package/reader.ts'
 
 /** One thing to look for: an instance, optionally only under one resource type. `id` names the clue it came from. */
 export interface Probe {
@@ -84,24 +84,37 @@ function remember(key: string, outcome: PackageOutcome): void {
   sessionCache.set(key, outcome)
 }
 
+const MAX_UINT64 = 0xffffffffffffffffn
+
+interface IndexedProbe {
+  id: string
+  instHigh: number
+  type: number | null
+}
+
 async function readOne(
   fullPath: string,
-  byInstance: ReadonlyMap<bigint, readonly Probe[]>
+  byInstLow: ReadonlyMap<number, readonly IndexedProbe[]>
 ): Promise<PackageOutcome> {
   const opened = await withPackageFile(fullPath, async (fh) => {
-    const index = await readPackageIndexFromHandle(fh, CORE_CAPS.maxIndexEntries)
+    const matched = new Set<string>()
+    const index = await scanPackageIndexFromHandle(
+      fh,
+      (type, _group, instHigh, instLow) => {
+        const candidates = byInstLow.get(instLow)
+        if (!candidates) return
+        for (const probe of candidates) {
+          if (probe.instHigh === instHigh && (probe.type === null || probe.type === type)) {
+            matched.add(probe.id)
+          }
+        }
+      },
+      CORE_CAPS.maxIndexEntries
+    )
     if (index.status !== 'ok') {
       // A broken or wrong-game package does not load in the game, so it holds nothing. One with too many entries
       // or that could not be read may still load: its contents are unknown.
       return { kind: 'skipped', uncertain: index.status === 'too-big' || index.status === 'unreadable' } as const
-    }
-    const matched = new Set<string>()
-    for (const entry of index.entries) {
-      const probes = byInstance.get(entry.instance)
-      if (!probes) continue
-      for (const probe of probes) {
-        if (probe.type === null || probe.type === entry.type) matched.add(probe.id)
-      }
     }
     return { kind: 'read', matched } as const
   })
@@ -114,11 +127,15 @@ export async function lookUpProbes(input: LookupInput, options: LookupOptions = 
   const startedAt = options.startedAt ?? now()
   const outOfTime = (): boolean => now() - startedAt > CORE_CAPS.maxLookupMs
 
-  const byInstance = new Map<bigint, Probe[]>()
+  const byInstLow = new Map<number, IndexedProbe[]>()
   for (const probe of input.probes) {
-    const list = byInstance.get(probe.instance)
-    if (list) list.push(probe)
-    else byInstance.set(probe.instance, [probe])
+    if (probe.instance < 0n || probe.instance > MAX_UINT64) continue
+    const instLow = Number(probe.instance & 0xffffffffn)
+    const instHigh = Number((probe.instance >> 32n) & 0xffffffffn)
+    const entry: IndexedProbe = { id: probe.id, instHigh, type: probe.type }
+    const list = byInstLow.get(instLow)
+    if (list) list.push(entry)
+    else byInstLow.set(instLow, [entry])
   }
   const signature = probeSignature(input.probes)
   const modsDirKey = normalizeRootKey(input.modsDir)
@@ -136,7 +153,7 @@ export async function lookUpProbes(input: LookupInput, options: LookupOptions = 
       const key = cacheKey(signature, modsDirKey, pkg)
       const cached = sessionCache.get(key)
       if (cached) return cached
-      const outcome = await readOne(join(input.modsDir, ...pkg.relPath.split('/')), byInstance)
+      const outcome = await readOne(join(input.modsDir, ...pkg.relPath.split('/')), byInstLow)
       if (outOfTime()) {
         timedOut = true
         stop.abort()

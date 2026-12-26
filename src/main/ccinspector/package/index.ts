@@ -19,8 +19,11 @@ export {
   mapWithReaderLimit,
   readPackageIndexFromHandle,
   readResourceRange,
+  scanPackageIndexFromHandle,
   withPackageFile,
+  type DbpfIndexEntryVisitor,
   type DbpfIndexReadResult,
+  type DbpfIndexScanResult,
   type DbpfRangeEntry,
   type ReadResourceResult
 } from './reader.ts'
