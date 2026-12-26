@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: studio3d-sandbox-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   # docs/research/studio3d-pins.md, section 1
   BLENDER_URL: https://download.blender.org/release/Blender5.2/blender-5.2.5-windows-x64.zip

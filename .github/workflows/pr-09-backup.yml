@@ -7,6 +7,9 @@ on:
     paths: ['src/main/safety/**', '.github/workflows/pr-09-backup.yml']
 permissions:
   contents: read
+concurrency:
+  group: pr-09-backup-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   probe:
     runs-on: windows-latest
