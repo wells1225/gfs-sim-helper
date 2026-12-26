@@ -206,12 +206,8 @@ jobs:
           }
 
   unit:
-    name: Unit tests (${{ matrix.shard }}/2)
+    name: Unit tests
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     env:
       VITEST_MAX_WORKERS: '2'
     steps:
@@ -233,10 +229,7 @@ jobs:
         run: npm run fixtures
 
       - name: Unit tests
-        shell: pwsh
-        env:
-          VITEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: npx vitest run --shard $env:VITEST_SHARD --maxWorkers=2
+        run: npm test -- --maxWorkers=2
 
   smoke-and-screens:
     name: Installed app Playwright (smoke and screens)
