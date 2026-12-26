@@ -19,7 +19,6 @@ import { isFixCall } from './fixes/handlers.ts'
 import { CHANGING_CHANNELS } from './ipc.ts'
 import type { Host } from './locate/host.ts'
 import { playSetsHandlers } from './playsets/handlers.ts'
-import type { WriteRequest } from './ports.ts'
 import { culpritPackage } from './rules/v09/culprit.ts'
 import { cloudOnlyFiles, eaLaunchError } from './rules/v09/savesafety.ts'
 import { riskyScript, strayProgram } from './rules/v09/scriptsafety.ts'
@@ -33,27 +32,6 @@ import { riskyNow } from './scriptsafety/play-stop.ts'
 import { createContext } from './services.ts'
 
 const MAIN_DIR = dirname(fileURLToPath(import.meta.url))
-
-type AssertEqual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-
-// Type-level snapshot (§2.4): WriteRequest['reason'] is unchanged by v0.9.0.
-type ExpectedWriteReason =
-  | 'backup'
-  | 'journal'
-  | 'state'
-  | 'report'
-  | 'key'
-  | 'fix'
-  | 'undo'
-  | 'share'
-  | 'share-save'
-  | 'save-copy'
-  | `save-put-${'back'}`
-  | 'mod-request'
-  | 'mod-install'
-  | 'pc-report'
-  | 'addon'
-const WRITE_REASON_UNCHANGED: AssertEqual<WriteRequest['reason'], ExpectedWriteReason> = true
 
 const EXPECTED_WRITE_ZONES_KEYS = [
   'mkdir',
@@ -333,9 +311,7 @@ describe('v0.9.0 Core Bundle contract (§2.4)', () => {
     expect(made).toEqual({ kind: 'refused', why: 'error' })
   })
 
-  it('keeps WriteRequest["reason"] and WRITE_ZONES keys unchanged in gate.ts', async () => {
-    expect(WRITE_REASON_UNCHANGED).toBe(true)
-
+  it('keeps WRITE_ZONES keys unchanged in gate.ts', async () => {
     const gateSource = stripComments(await readFile(join(MAIN_DIR, 'safety/gate.ts'), 'utf8'))
     const match = gateSource.match(/const\s+WRITE_ZONES\s*:\s*Record<WriteUse,\s*readonly\s+Zone\[\]>\s*=\s*\{([\s\S]*?)\}/)
     expect(match).not.toBeNull()

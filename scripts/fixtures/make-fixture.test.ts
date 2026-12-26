@@ -613,24 +613,7 @@ describe('fixture generator', () => {
     expect(staleVersion.toString('latin1').match(/\d+\.\d+\.\d+\.\d+/)?.[0]).toBe('1.125.12.1030')
   })
 
-  it('names no real mod creator or developer in generated paths and logs', async () => {
-    const bigSpec = await loadSpec(join(SPECS_DIR, 'big.json'))
-    const bigDir = join(workDir, 'verify-big-names')
-    await generateFixture(bigSpec, bigDir)
-    const bigMods = join(bigDir, bigSpec.userFolders[0]!.relPath, 'Mods')
-    const scriptFolders = new Set(
-      (await listFilesRecursive(bigMods))
-        .filter((p) => p.endsWith('.ts4script'))
-        .map((p) => relative(bigMods, p).split(/[/\\]/))
-        .filter((parts) => parts.length > 1)
-        .map((parts) => parts[0] as string)
-    )
-    // Scripts 0 and 5 of every 10 sit at the Mods root, so 8 of the 10 folder names are used.
-    expect(scriptFolders.size).toBe(8)
-    for (const folder of scriptFolders) {
-      expect(folder).toMatch(/^Creator\d{2}$/)
-    }
-
+  it('uses a fictional developer name in the generated exception log', async () => {
     const exSpec = await loadSpec(join(SPECS_DIR, 'exceptions.json'))
     const exDir = join(workDir, 'verify-exceptions-names')
     await generateFixture(exSpec, exDir)
@@ -662,6 +645,18 @@ describe('fixture generator', () => {
     expect(pkgDepths.has(5)).toBe(true)
     const scriptDepths = new Set(scripts.map((p) => relative(modsDir, p).split(/[/\\]/).length - 1))
     expect(scriptDepths).toEqual(new Set([0, 1]))
+
+    const scriptFolders = new Set(
+      scripts
+        .map((p) => relative(modsDir, p).split(/[/\\]/))
+        .filter((parts) => parts.length > 1)
+        .map((parts) => parts[0] as string)
+    )
+    // Scripts 0 and 5 of every 10 sit at the Mods root, so 8 of the 10 folder names are used.
+    expect(scriptFolders.size).toBe(8)
+    for (const folder of scriptFolders) {
+      expect(folder).toMatch(/^Creator\d{2}$/)
+    }
 
     // Sanity-check every generated package in big
     for (const pkgPath of packages) {

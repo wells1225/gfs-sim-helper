@@ -437,6 +437,24 @@ describe('log parsers and readLogs', () => {
       expect(parseMccc(mccc, 'Mods/mc_lastexception.html', mtime)[0]!.message).toBe('KeyError: &lt;b&gt; in <module>')
     })
 
+    it.each([
+      ['lastException.txt', 'exception'],
+      ['lastUIException.txt', 'uiException'],
+      ['lastCrash.txt', 'crash']
+    ])('counts adjacent empty reports without swallowing the next report in %s', (file, kind) => {
+      expect(parseGameLog('<report>'.repeat(3) + '</report>', file, mtime)).toMatchObject([
+        { file, kind, count: 3, completeness: 'cut-off' }
+      ])
+
+      const first = '<report><desyncdata>first</desyncdata></report>'
+      const last = '<report><categoryid>other</categoryid></report>'
+      const reports = parseGameLog(first + '<report>'.repeat(3) + last, file, mtime)
+      expect(reports).toMatchObject([
+        { file, kind, categoryId: null, count: 4, completeness: 'cut-off', message: kind === 'crash' ? null : 'first' },
+        { file, kind, categoryId: 'other', count: 1, completeness: 'complete' }
+      ])
+    })
+
     it('stays linear on 8 MB inputs built to make searches rescan', () => {
       const reports = '<report>'.repeat(HOSTILE_BYTES / 8)
       const shapes: Array<[string, () => unknown]> = [
