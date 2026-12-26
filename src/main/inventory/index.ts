@@ -1,6 +1,6 @@
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
-import type { FileHash, Inventory, IsoTime, ModFile, Progress, RelPath } from '../../shared/model.ts'
+import type { FileHash, Inventory, IsoTime, ModFile, Progress, RelPath, Sha256 } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
 import type { OnProgress } from '../ports.ts'
 import { readCurseForge } from './curseforge.ts'
@@ -15,11 +15,48 @@ export { readDbpfIndex } from './dbpf.ts'
 export { readResourceCfg } from './resource-cfg.ts'
 export { listScriptEntries } from './scripts.ts'
 
+const STAT_CONCURRENCY = 32
 const MAX_CONCURRENCY = 8
 const MAX_SCRIPT_CONCURRENCY = 2
+export const LARGE_HASH_BYTES = 64 * 1024 * 1024
+const MAX_LARGE_HASH_CONCURRENCY = 2
 const MAX_SCAN_SCRIPT_CHECK_BYTES = 256 * 1024 * 1024
 const PROGRESS_INTERVAL_MS = 100
 const ARCHIVE_EXTENSIONS = new Set(['.zip', '.rar', '.7z'])
+
+export interface Semaphore {
+  run<T>(task: () => Promise<T>): Promise<T>
+}
+
+export function createSemaphore(maxConcurrent: number): Semaphore {
+  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
+    throw new RangeError(`maxConcurrent must be a positive integer, got ${maxConcurrent}`)
+  }
+  let active = 0
+  const waiters: (() => void)[] = []
+
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      if (active >= maxConcurrent) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve)
+        })
+      } else {
+        active += 1
+      }
+      try {
+        return await task()
+      } finally {
+        const next = waiters.shift()
+        if (next) {
+          next()
+        } else {
+          active -= 1
+        }
+      }
+    }
+  }
+}
 
 interface DiscoveredFile {
   fullPath: string
@@ -69,8 +106,12 @@ export async function buildInventory(input: {
   modsDir: string
   curseForgeInstanceFile: string | null
   onProgress?: OnProgress
+  largeHashBytes?: number
+  hashFile?: (filePath: string) => Promise<Sha256>
 }): Promise<Inventory> {
   const { modsDir, curseForgeInstanceFile, onProgress } = input
+  const largeHashBytes = input.largeHashBytes ?? LARGE_HASH_BYTES
+  const hashFileImpl = input.hashFile ?? sha256File
 
   let modsStat
   try {
@@ -183,6 +224,9 @@ export async function buildInventory(input: {
       return
     }
 
+    const fileEntries: { fullPath: string; relPath: RelPath; name: string }[] = []
+    const nonFileEntries: { fullPath: string; relPath: RelPath; isSymbolicLink: boolean }[] = []
+
     for (const entry of entries) {
       if (depth === 0 && entry.name.toLowerCase() === 'resource.cfg') {
         continue
@@ -192,54 +236,65 @@ export async function buildInventory(input: {
       const fullPath = join(dirPath, entry.name)
 
       if (entry.isSymbolicLink()) {
-        // Links wait until the whole real tree is walked, so a file is listed under its real path.
-        pendingLinks.push({ fullPath, relPath, depth })
-        continue
+        nonFileEntries.push({ fullPath, relPath, isSymbolicLink: true })
+      } else if (entry.isDirectory()) {
+        nonFileEntries.push({ fullPath, relPath, isSymbolicLink: false })
+      } else if (entry.isFile()) {
+        fileEntries.push({ fullPath, relPath, name: entry.name })
       }
+    }
 
-      if (entry.isDirectory()) {
-        let targetReal: string
-        try {
-          targetReal = await realpath(fullPath)
-        } catch (err) {
-          skipped.push({ relPath, detail: formatError(err) })
+    for (let i = 0; i < fileEntries.length; i += STAT_CONCURRENCY) {
+      const batch = fileEntries.slice(i, i + STAT_CONCURRENCY)
+      const results = await Promise.allSettled(batch.map((file) => stat(file.fullPath)))
+      for (let j = 0; j < batch.length; j += 1) {
+        const file = batch[j]!
+        const result = results[j]!
+        if (result.status === 'rejected') {
+          skipped.push({ relPath: file.relPath, detail: formatError(result.reason) })
           continue
         }
-
-        if (!isInsideRoot(targetReal, modsRealRoot)) {
-          skipped.push({ relPath, detail: 'Folder resolves outside Mods folder' })
-          continue
-        }
-
-        const dirKey = normalizePathKey(targetReal)
-        if (visitedDirs.has(dirKey)) continue
-        visitedDirs.add(dirKey)
-        await walk(fullPath, relPath, depth + 1)
-        continue
-      }
-
-      if (entry.isFile()) {
-        let info
-        try {
-          info = await stat(fullPath)
-        } catch (err) {
-          skipped.push({ relPath, detail: formatError(err) })
-          continue
-        }
+        const info = result.value
         if (!info.isFile()) {
           continue
         }
 
         discovered.push({
-          fullPath,
-          relPath,
+          fullPath: file.fullPath,
+          relPath: file.relPath,
           depth,
           bytes: info.size,
           modifiedAt: info.mtime.toISOString(),
-          kind: classifyKind(entry.name)
+          kind: classifyKind(file.name)
         })
         emitProgress({ task: 'scan', stage: 'counting', done: discovered.length, total: null })
       }
+    }
+
+    for (const entry of nonFileEntries) {
+      if (entry.isSymbolicLink) {
+        // Links wait until the whole real tree is walked, so a file is listed under its real path.
+        pendingLinks.push({ fullPath: entry.fullPath, relPath: entry.relPath, depth })
+        continue
+      }
+
+      let targetReal: string
+      try {
+        targetReal = await realpath(entry.fullPath)
+      } catch (err) {
+        skipped.push({ relPath: entry.relPath, detail: formatError(err) })
+        continue
+      }
+
+      if (!isInsideRoot(targetReal, modsRealRoot)) {
+        skipped.push({ relPath: entry.relPath, detail: 'Folder resolves outside Mods folder' })
+        continue
+      }
+
+      const dirKey = normalizePathKey(targetReal)
+      if (visitedDirs.has(dirKey)) continue
+      visitedDirs.add(dirKey)
+      await walk(entry.fullPath, entry.relPath, depth + 1)
     }
   }
 
@@ -276,22 +331,8 @@ export async function buildInventory(input: {
     remainingOutputBytes: MAX_SCAN_SCRIPT_CHECK_BYTES,
     remainingInputBytes: MAX_SCAN_SCRIPT_CHECK_BYTES
   }
-  let activeScripts = 0
-  const scriptWaiters: (() => void)[] = []
-  async function withScriptSlot<T>(task: () => Promise<T>): Promise<T> {
-    if (activeScripts >= MAX_SCRIPT_CONCURRENCY) {
-      await new Promise<void>((resolve) => {
-        scriptWaiters.push(resolve)
-      })
-    }
-    activeScripts += 1
-    try {
-      return await task()
-    } finally {
-      activeScripts -= 1
-      scriptWaiters.shift()?.()
-    }
-  }
+  const scriptSemaphore = createSemaphore(MAX_SCRIPT_CONCURRENCY)
+  const largeHashSemaphore = createSemaphore(MAX_LARGE_HASH_CONCURRENCY)
 
   const workerCount = Math.min(MAX_CONCURRENCY, total)
   async function worker(): Promise<void> {
@@ -302,11 +343,13 @@ export async function buildInventory(input: {
 
       const item = discovered[idx]!
       const needsHash = (sizeCounts.get(item.bytes) ?? 0) > 1
+      const hashItem = () =>
+        maybeHash(item.fullPath, item.bytes, needsHash, largeHashBytes, largeHashSemaphore, hashFileImpl)
 
       let base: UngroupedModFile
       if (item.kind === 'package') {
         const dbpf = await readDbpfSummary(item.fullPath)
-        const hash = await maybeHash(item.fullPath, needsHash)
+        const hash = await hashItem()
         base = {
           relPath: item.relPath,
           bytes: item.bytes,
@@ -317,8 +360,10 @@ export async function buildInventory(input: {
           dbpf
         }
       } else if (item.kind === 'script') {
-        const script = await withScriptSlot(() => listScriptEntries(item.fullPath, { crcBudget: scriptCrcBudget }))
-        const hash = await maybeHash(item.fullPath, needsHash)
+        const script = await scriptSemaphore.run(() =>
+          listScriptEntries(item.fullPath, { crcBudget: scriptCrcBudget })
+        )
+        const hash = await hashItem()
         base = {
           relPath: item.relPath,
           bytes: item.bytes,
@@ -329,7 +374,7 @@ export async function buildInventory(input: {
           script
         }
       } else if (item.kind === 'archive') {
-        const hash = await maybeHash(item.fullPath, needsHash)
+        const hash = await hashItem()
         base = {
           relPath: item.relPath,
           bytes: item.bytes,
@@ -339,7 +384,7 @@ export async function buildInventory(input: {
           kind: 'archive'
         }
       } else {
-        const hash = await maybeHash(item.fullPath, needsHash)
+        const hash = await hashItem()
         base = {
           relPath: item.relPath,
           bytes: item.bytes,
@@ -377,12 +422,22 @@ export async function buildInventory(input: {
   }
 }
 
-async function maybeHash(filePath: string, needed: boolean): Promise<FileHash> {
+async function maybeHash(
+  filePath: string,
+  bytes: number,
+  needed: boolean,
+  largeHashBytes: number,
+  largeHashSemaphore: Semaphore,
+  hashFileImpl: (filePath: string) => Promise<Sha256>
+): Promise<FileHash> {
   if (!needed) {
     return { status: 'not-needed' }
   }
   try {
-    const sha256 = await sha256File(filePath)
+    const sha256 =
+      bytes >= largeHashBytes
+        ? await largeHashSemaphore.run(() => hashFileImpl(filePath))
+        : await hashFileImpl(filePath)
     return { status: 'hashed', sha256 }
   } catch (err) {
     return { status: 'unreadable', detail: formatError(err) }
