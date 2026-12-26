@@ -99,6 +99,35 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # Keep this 4-package closure synced if test/e2e or scripts/fixtures add new external runtime imports.
+      - name: Verify Playwright runtime packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($entry in @(
+            'node_modules/@playwright/test/cli.js',
+            'node_modules/playwright/package.json',
+            'node_modules/playwright-core/package.json',
+            'node_modules/fflate/package.json'
+          )) {
+            if (-not (Test-Path $entry)) {
+              throw "Missing Playwright runtime entry: $entry"
+            }
+          }
+
+      - name: Upload Playwright runtime for installed-app jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-playwright-runtime
+          path: |
+            node_modules/@playwright/test
+            node_modules/playwright
+            node_modules/playwright-core
+            node_modules/fflate
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
   checks:
     name: Checks (typecheck, Electron safety, Windows locate)
     runs-on: windows-latest
@@ -245,10 +274,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+      - name: Download Playwright runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-playwright-runtime
+          path: node_modules
 
       - name: Download staged installer
         uses: actions/download-artifact@v4
@@ -262,7 +293,7 @@ jobs:
           app-version: ${{ needs.package.outputs.app-version }}
 
       - name: Verify installed app with Playwright (smoke and screens)
-        run: npx playwright test --project=smoke --project=screens --workers=2
+        run: node node_modules/@playwright/test/cli.js test --project=smoke --project=screens --workers=2
 
       - name: Upload screen screenshots
         uses: actions/upload-artifact@v4
@@ -290,10 +321,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+      - name: Download Playwright runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-playwright-runtime
+          path: node_modules
 
       - name: Download staged installer
         uses: actions/download-artifact@v4
@@ -310,7 +343,7 @@ jobs:
         shell: pwsh
         env:
           PLAYWRIGHT_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: npx playwright test --project=live --shard $env:PLAYWRIGHT_SHARD --workers=1
+        run: node node_modules/@playwright/test/cli.js test --project=live --shard $env:PLAYWRIGHT_SHARD --workers=1
 
   windows:
     needs: [checks, unit, package, smoke-and-screens, live]
