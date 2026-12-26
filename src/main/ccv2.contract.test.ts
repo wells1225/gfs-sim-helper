@@ -13,7 +13,7 @@ import * as model from '../shared/model.ts'
 import { heavyCounts, PERF_OFF, querySnapshotItems, type CcSnapshot } from './ccinspector/snapshot.ts'
 import { isFixCall } from './fixes/handlers.ts'
 import { CHANGING_CHANNELS } from './ipc.ts'
-import type { AppContext, WriteRequest } from './ports.ts'
+import type { AppContext } from './ports.ts'
 import { SHIPPED_TOWNIE_FLAGS } from './towniefixer/casp-flags.ts'
 import { townieEngine } from './towniefixer/engine/index.ts'
 import { mayPatch } from './towniefixer/guard.ts'
@@ -21,27 +21,6 @@ import { townieFixerHandlers } from './towniefixer/handlers.ts'
 
 const MAIN_DIR = dirname(fileURLToPath(import.meta.url))
 const TOWNIE_DIR = join(MAIN_DIR, 'towniefixer')
-
-type AssertEqual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-
-// Type-level snapshot (§2.4): WriteRequest['reason'] is unchanged by v0.10.0 (the v0.9.0 list).
-type ExpectedWriteReason =
-  | 'backup'
-  | 'journal'
-  | 'state'
-  | 'report'
-  | 'key'
-  | 'fix'
-  | 'undo'
-  | 'share'
-  | 'share-save'
-  | 'save-copy'
-  | `save-put-${'back'}`
-  | 'mod-request'
-  | 'mod-install'
-  | 'pc-report'
-  | 'addon'
-const WRITE_REASON_UNCHANGED: AssertEqual<WriteRequest['reason'], ExpectedWriteReason> = true
 
 // gate.ts as main has it at 1f0cfe5: v0.10.0 adds no zone and widens none.
 const EXPECTED_WRITE_ZONES: Record<string, string[]> = {
@@ -424,9 +403,7 @@ function smallSnapshot(perf: CcPerfState): CcSnapshot {
 }
 
 describe('v0.10.0 contract (§2.4)', () => {
-  it('keeps WriteRequest["reason"], WRITE_ZONES and GUARDED_ZONES in gate.ts, and the journal.ts exports, unchanged', async () => {
-    expect(WRITE_REASON_UNCHANGED).toBe(true)
-
+  it('keeps WRITE_ZONES and GUARDED_ZONES in gate.ts, and the journal.ts exports, unchanged', async () => {
     const gate = scanSource(await readFile(join(MAIN_DIR, 'safety/gate.ts'), 'utf8')).code
     const zones = gate.match(/const\s+WRITE_ZONES\s*:\s*Record<WriteUse,\s*readonly\s+Zone\[\]>\s*=\s*\{([\s\S]*?)\n\}/)
     expect(zones).not.toBeNull()

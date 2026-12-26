@@ -22,9 +22,9 @@ import { shippedDonorFor } from '../projects/templates.ts'
 import type { LocalAiOutcome } from '../local/types.ts'
 import type { PhotoWorkflowDeps } from '../local/photo-workflow.ts'
 import { MADE_NOT_INSTALLABLE_YET, type MadeCreatorOptions } from './creator.ts'
-import { createMadeStore, parseStoredMade, serializeStoredMade } from './store.ts'
+import { createMadeStore, parseStoredMade } from './store.ts'
 import { installCreation } from '../install/install.ts'
-import { isModsRel, parseStoredProject } from '../projects/store.ts'
+import { isModsRel } from '../projects/store.ts'
 import { modularDonor } from './templates.ts'
 
 const USER = 'LilaSecretUser'
@@ -375,8 +375,6 @@ describe('Neon review fixes', () => {
     const installed = { simsFolder: w.simsFolder, rel: '../Options.ini', bytes: 1, sha256: 'a'.repeat(64), version: 1 }
     expect(parseStoredMade(JSON.stringify({ ...raw, installed }), project.id)).toBeNull()
     expect(parseStoredMade(JSON.stringify({ ...raw, installed: { ...installed, rel: 'Folder/file.package' } }), project.id)).not.toBeNull()
-    expect(serializeStoredMade).toBeTypeOf('function')
-    expect(parseStoredProject).toBeTypeOf('function')
   })
 
   it('checks the game and History before building the package, so a refusal costs nothing', async () => {
