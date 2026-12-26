@@ -621,6 +621,8 @@ describe('scan snapshot persistence and diff', () => {
     expect(sanitizeSnapshotLabel("Lila's Backup", redact)).toBe("<user>'s Backup")
     expect(sanitizeSnapshotLabel('Lila_CC_Pack', redact)).toBe('<user>_CC_Pack')
     expect(sanitizeSnapshotLabel('foo.Lila', redact)).toBe('foo.<user>')
+    expect(sanitizeSnapshotLabel('Lila @ home', redact)).toBe('<user> @ home')
+    expect(sanitizeSnapshotLabel('a@'.repeat(25_000) + 'mod.example')).toBe('a@'.repeat(24_999) + '<email>')
     expect(sanitizeSnapshotLabel('Custom by Lila (lila.sims@example.com)', redact)).toBe('Custom by <user> (<email>)')
     expect(sanitizeSnapshotLabel('user@sub.example.co.uk', redact)).toBe('<email>')
     expect(sanitizeSnapshotLabel('user@example.com...more', redact)).toBe('<email>...more')
