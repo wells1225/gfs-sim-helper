@@ -117,6 +117,7 @@ export interface SaveSeriesPoint {
   bytes: number
   savedAt: IsoTime
   verIndex: VerIndex | null
+  /** A matching saved copy, including when a live or .ver file represents this point. */
   copyId: string | null
   gameVersion: string | null
 }

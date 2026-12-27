@@ -33,7 +33,7 @@ export interface SaveFactsProps {
  */
 export const SAVE_FACTS_COPY = {
   heading: 'Your saves over time',
-  subline: 'Sizes and dates only. The app does not open your save files.',
+  subline: 'This check reads file sizes and dates only. It does not open your save files.',
   gameRunningNote: 'The game is open, so these sizes may still be changing.',
   emptyNote: 'No save files in this folder yet.',
   tableCaption: 'Save file sizes and dates',
@@ -59,12 +59,7 @@ export function formatSlotLabel(slot: string): string {
 export function formatSaveDate(iso: IsoTime): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return SAVE_FACTS_COPY.unknownDate
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC'
-  }).format(date)
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date)
 }
 
 function formatVersionCount(count: number): string {

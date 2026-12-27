@@ -100,7 +100,7 @@ export function toSaveFactSlots(report: SaveHealthReport): SaveFactSlot[] {
       ver !== null ? { bytes: ver.bytes, modifiedAt: ver.modifiedAt } : null
     )
     const copies: SaveFactPoint[] = slot.series
-      .filter((point) => point.source === 'copy')
+      .filter((point) => point.copyId !== null)
       .map((point) => ({ bytes: point.bytes, modifiedAt: point.savedAt }))
 
     return copies.length > 0

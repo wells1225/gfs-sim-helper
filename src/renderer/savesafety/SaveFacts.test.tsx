@@ -1,5 +1,5 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiProvider } from '../api.tsx'
 import { fakeApi } from '../testing/fake-api.ts'
 import {
@@ -11,6 +11,7 @@ import {
 } from './SaveFacts.tsx'
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   cleanup()
 })
 
@@ -69,10 +70,10 @@ function assertPlainFactsOnly(text: string, label: string): void {
 const SAMPLE_SLOTS: SaveFactSlot[] = [
   {
     slot: '00000002',
-    now: { bytes: 18_500_000, modifiedAt: '2026-12-06T12:00:00.000Z' },
+    now: { bytes: 18_500_000, modifiedAt: new Date(2026, 11, 6, 12).toISOString() },
     earlier: [
-      { bytes: 16_000_000, modifiedAt: '2026-12-05T12:00:00.000Z' },
-      { bytes: 14_200_000, modifiedAt: '2026-12-04T12:00:00.000Z' },
+      { bytes: 16_000_000, modifiedAt: new Date(2026, 11, 5, 12).toISOString() },
+      { bytes: 14_200_000, modifiedAt: new Date(2026, 11, 4, 12).toISOString() },
       null,
       null,
       null
@@ -91,7 +92,9 @@ describe('SaveFacts (v100-opus-15 §3.7)', () => {
     render(<SaveFacts slots={SAMPLE_SLOTS} showTotals />)
 
     expect(screen.getByText(SAVE_FACTS_COPY.heading)).toBeTruthy()
-    expect(screen.getByText(SAVE_FACTS_COPY.subline)).toBeTruthy()
+    expect(
+      screen.getByText('This check reads file sizes and dates only. It does not open your save files.')
+    ).toBeTruthy()
 
     const table = screen.getByTestId('save-facts-table')
     expect(table.querySelector('caption')?.textContent).toBe(SAVE_FACTS_COPY.tableCaption)
@@ -166,8 +169,13 @@ describe('SaveFacts (v100-opus-15 §3.7)', () => {
   it('formats slot labels and dates cleanly', () => {
     expect(formatSlotLabel('00000002')).toBe('Save 2')
     expect(formatSlotLabel('0000000a')).toBe('Save 10')
-    expect(formatSaveDate('2026-12-06T12:00:00.000Z')).toBe('Dec 6, 2026')
+    expect(formatSaveDate(new Date(2026, 11, 6, 12).toISOString())).toBe('Dec 6, 2026')
     expect(formatSaveDate('not-a-date')).toBe(SAVE_FACTS_COPY.unknownDate)
+  })
+
+  it('shows the local calendar day for an evening save after midnight UTC', () => {
+    vi.stubEnv('TZ', 'America/Denver')
+    expect(formatSaveDate('2026-12-07T02:00:00.000Z')).toBe('Dec 6, 2026')
   })
 
   it('contains zero verdict or blame words across all static copy and rendered states', () => {

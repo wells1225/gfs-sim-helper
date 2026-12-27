@@ -254,6 +254,31 @@ describe('Tier 1a Save Health read-only guarantees (§2, §5.4)', () => {
 })
 
 describe('Tier 1a Save Health series, size notes, .ver health, odd names, and cloud state (§3.2)', () => {
+  it.each(['Slot_00000002.save', 'Slot_00000002.save.ver0'])(
+    'keeps a fresh saved copy visible when its size and date match %s',
+    async (fileName) => {
+      const bytes = 20_000_000
+      const savedAt = '2026-12-06T12:00:00.000Z'
+      const { port } = makeStrictPort({ [fileName]: fakeStat(bytes, savedAt) })
+      const copy = makeCopy({
+        id: 'copy-fresh',
+        at: '2026-12-06T12:01:00.000Z',
+        saves: [{ name: 'Slot_00000002.save', bytes, savedAt, sha256: 'a'.repeat(64) }]
+      })
+      const report = await readSaveHealth({
+        folderPath: '/sims',
+        inOneDrive: false,
+        gameRunning: 'not-running',
+        copies: [copy],
+        fs: port
+      })
+
+      expect(toSaveFactSlots(report)[0]?.copies).toEqual([{ bytes, modifiedAt: savedAt }])
+      if (report.status !== 'done') return
+      expect(report.slots[0]!.series).toHaveLength(1)
+    }
+  )
+
   it('combines live + .ver0..4 + save-copy rows newest first, de-duplicating by (savedAt, bytes)', async () => {
     const { port } = makeStrictPort({
       'Slot_00000002.save': fakeStat(20_000_000, '2026-12-06T12:00:00.000Z'),
@@ -322,7 +347,7 @@ describe('Tier 1a Save Health series, size notes, .ver health, odd names, and cl
         bytes: 20_000_000,
         savedAt: '2026-12-06T12:00:00.000Z',
         verIndex: null,
-        copyId: null,
+        copyId: 'copy-new',
         gameVersion: '1.130.60.1030'
       },
       {
@@ -358,7 +383,10 @@ describe('Tier 1a Save Health series, size notes, .ver health, odd names, and cl
     expect(factSlots[0]!.earlier).toHaveLength(5)
     expect(factSlots[0]!.earlier[0]).toEqual({ bytes: 18_000_000, modifiedAt: '2026-12-05T12:00:00.000Z' })
     expect(factSlots[0]!.earlier[2]).toBeNull()
-    expect(factSlots[0]!.copies).toEqual([{ bytes: 12_000_000, modifiedAt: '2026-11-10T09:00:00.000Z' }])
+    expect(factSlots[0]!.copies).toEqual([
+      { bytes: 20_000_000, modifiedAt: '2026-12-06T12:00:00.000Z' },
+      { bytes: 12_000_000, modifiedAt: '2026-11-10T09:00:00.000Z' }
+    ])
   })
 
   it('computes empty, drop, jump, and slow-growth notes when game is closed, and suppresses live notes when game is open', async () => {

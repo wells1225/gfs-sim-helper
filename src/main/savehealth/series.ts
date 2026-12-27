@@ -108,10 +108,9 @@ export function buildSlotSeries(listed: ListedSlotFiles, copies: readonly SaveCo
     const key = `${point.savedAt}|${point.bytes}`
     const existing = seen.get(key)
     if (existing !== undefined) {
-      // Carry gameVersion from a matching copy onto an existing point when absent.
-      if (existing.gameVersion === null && point.gameVersion !== null) {
-        existing.gameVersion = point.gameVersion
-      }
+      // A live or .ver point can also represent a saved copy without duplicating the size history.
+      existing.copyId ??= point.copyId
+      existing.gameVersion ??= point.gameVersion
       continue
     }
     const copyPoint: SaveSeriesPoint = { ...point }
