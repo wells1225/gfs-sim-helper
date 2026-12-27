@@ -1,0 +1,149 @@
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useEffect, useRef, useState } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderHubShell } from './test-utils.tsx'
+import { findScreenHeading, LATE_HEADING_MS } from './useRouteFocus.ts'
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+})
+
+describe('findScreenHeading and useRouteFocus', () => {
+  it('picks h1 > h2 > card-title > root and skips hidden, aria-hidden, and dialog elements', () => {
+    const root = document.createElement('div')
+    root.innerHTML = `
+      <h1 hidden>Hidden H1</h1>
+      <div aria-hidden="true"><h1>Aria hidden H1</h1></div>
+      <div role="dialog"><h1>Dialog H1</h1></div>
+      <h2 id="real-h2">Real H2</h2>
+      <h3 data-slot="card-title">Card Title</h3>
+    `
+    expect(findScreenHeading(root).id).toBe('real-h2')
+
+    root.innerHTML = `<h3 id="ct" data-slot="card-title">About Sims Helper</h3>`
+    expect(findScreenHeading(root).id).toBe('ct')
+
+    root.innerHTML = `<p>Loading...</p>`
+    expect(findScreenHeading(root)).toBe(root)
+  })
+
+  it('does not move focus on cold launch or start redirect, then focuses h1 or card-title on navigation', async () => {
+    const user = userEvent.setup()
+    document.title = 'Sims Helper'
+
+    const { getNav } = renderHubShell(render, {
+      initialRoute: { screen: 'start' },
+      renderScreen: (route) => {
+        if (route.screen === 'about') {
+          return (
+            <main>
+              <h3 data-slot="card-title">About Sims Helper</h3>
+            </main>
+          )
+        }
+        return (
+          <main>
+            <h1>Heading for {route.screen}</h1>
+          </main>
+        )
+      }
+    })
+
+    // Cold launch moves no focus.
+    expect(document.activeElement).toBe(document.body)
+
+    // Boot redirect out of 'start' moves no focus.
+    act(() => {
+      getNav().go({ screen: 'what-happened' })
+    })
+    expect(document.activeElement).toBe(document.body)
+
+    // Hub click moves focus to the new screen's h1 and announces the screen title without role="status".
+    await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Patch Day' }))
+    const patchHeading = screen.getByRole('heading', { name: 'Heading for patch-day' })
+    expect(document.activeElement).toBe(patchHeading)
+    expect(patchHeading).toHaveAttribute('tabindex', '-1')
+    expect(document.title).toBe('Sims Helper')
+
+    // RouteAnnouncer uses aria-live="polite" with no role="status".
+    const live = document.querySelector('[aria-live="polite"]')
+    expect(live).not.toBeNull()
+    expect(live).not.toHaveAttribute('role')
+    expect(live?.textContent).toBe('Showing: Patch Day')
+
+    // About has a card-title instead of h1: focus lands on card-title.
+    await user.click(within(screen.getByRole('banner')).getByRole('button', { name: 'About' }))
+    expect(document.activeElement).toBe(screen.getByText('About Sims Helper'))
+    expect(live?.textContent).toBe('Showing: About')
+  })
+
+  it('focuses #screen first and upgrades to a late heading arriving within 1500 ms', async () => {
+    vi.useFakeTimers()
+
+    function AsyncScreen() {
+      const [loaded, setLoaded] = useState(false)
+      useEffect(() => {
+        const id = setTimeout(() => setLoaded(true), 200)
+        return () => clearTimeout(id)
+      }, [])
+      return <main>{loaded ? <h1>Loaded late heading</h1> : <p>Loading...</p>}</main>
+    }
+
+    const { getNav } = renderHubShell(render, {
+      initialRoute: { screen: 'what-happened' },
+      renderScreen: (route) => (route.screen === 'mods' ? <AsyncScreen /> : <main><h1>Start</h1></main>)
+    })
+
+    act(() => {
+      getNav().go({ screen: 'mods' })
+    })
+
+    const screenDiv = document.getElementById('screen')!
+    expect(document.activeElement).toBe(screenDiv)
+
+    await act(async () => {
+      vi.advanceTimersByTime(250)
+      await Promise.resolve()
+    })
+
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Loaded late heading' }))
+    expect(LATE_HEADING_MS).toBe(1500)
+  })
+
+  it('does not steal focus if a screen focused an element inside #screen on mount', () => {
+    function AutoFocusScreen() {
+      const inputRef = useRef<HTMLInputElement>(null)
+      useEffect(() => {
+        inputRef.current?.focus()
+      }, [])
+      return (
+        <main>
+          <h1>Search screen</h1>
+          <input ref={inputRef} aria-label="Search box" />
+        </main>
+      )
+    }
+
+    const { getNav } = renderHubShell(render, {
+      initialRoute: { screen: 'what-happened' },
+      renderScreen: (route) => (route.screen === 'mods' ? <AutoFocusScreen /> : <main><h1>Home</h1></main>)
+    })
+
+    act(() => {
+      getNav().go({ screen: 'mods' })
+    })
+
+    expect(document.activeElement).toBe(screen.getByLabelText('Search box'))
+  })
+
+  it('SkipToScreen focuses the current screen heading', async () => {
+    const user = userEvent.setup()
+    renderHubShell(render, { initialRoute: { screen: 'what-happened' } })
+
+    const skip = screen.getByRole('button', { name: 'Skip to screen' })
+    await user.click(skip)
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'What happened?' }))
+  })
+})
