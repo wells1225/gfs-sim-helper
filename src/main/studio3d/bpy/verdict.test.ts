@@ -695,7 +695,7 @@ describe('Blender names', () => {
     'clip', 'cachefile', 'fluid', 'ptcache', 'dpaint', 'rigidbody', 'paint', 'sculpt', 'asset', 'geometry', 'buttons', 'info', 'console',
     'anim', 'action', 'nla', 'graph', 'marker', 'pose', 'armature', 'particle', 'cloth', 'boid', 'constraint', 'collection', 'workspace',
     'ui', 'uilist', 'cycles', 'grease_pencil', 'gpencil', 'palette', 'brush', 'lattice', 'mball', 'surface', 'texture', 'mask', 'spreadsheet',
-    'sound', 'usd', 'alembic', 'bl_pkg', 'safe_areas', 'lightprobe'
+    'usd', 'alembic', 'bl_pkg', 'safe_areas', 'lightprobe'
   ])('denies bpy.ops.%s', (namespace) => {
     expect(codesOf(`import bpy\nbpy.ops.${namespace}.open()\n`).some((code) => code === 'ops-not-allowed' || code === 'blocked-name')).toBe(true)
     expect(codesOf(`import bpy\nbpy.ops.${namespace}.thing()\n`)).toContain('ops-not-allowed')

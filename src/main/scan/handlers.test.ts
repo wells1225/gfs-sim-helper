@@ -27,7 +27,7 @@ const tempDirs: string[] = []
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
 })
 

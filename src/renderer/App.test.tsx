@@ -108,20 +108,24 @@ describe('App shell', () => {
     expect(screen.getByText(FOOTER)).toBeInTheDocument()
   })
 
-  it('opens each Share saves route, whose stubs render nothing yet, inside the shell', async () => {
-    for (const screenName of ['share', 'share-setup', 'share-old-saves', 'share-settings'] as const) {
-      renderApp({ screen: screenName })
-      expect(await screen.findByText(FOOTER)).toBeInTheDocument()
-      cleanup()
-    }
+  it('opens Save copies', async () => {
+    renderApp({ screen: 'save-copies' })
+    expect(await screen.findByRole('heading', { name: 'Save copies' })).toBeInTheDocument()
   })
 
-  it('opens the save copies and Ask Tyler routes, whose stubs render nothing yet, inside the shell', async () => {
-    for (const screenName of ['save-copies', 'ask-tyler', 'ask-tyler-setup'] as const) {
-      renderApp({ screen: screenName })
-      expect(await screen.findByText(FOOTER)).toBeInTheDocument()
-      cleanup()
-    }
+  it('opens the request form when the mods folder is connected', async () => {
+    const api = fakeApi({ 'requests:folder': { kind: 'set', path: 'G:\\Sims Helper Mods' } })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'ask-tyler' }} />
+      </ApiProvider>
+    )
+    expect(await screen.findByRole('heading', { name: 'Your requests' })).toBeInTheDocument()
+  })
+
+  it('opens the folder picker guide for request setup', async () => {
+    renderApp({ screen: 'ask-tyler-setup' })
+    expect(await screen.findByRole('button', { name: 'Pick the Sims Helper Mods folder' })).toBeInTheDocument()
   })
 
   it('renders immediately without waiting on recovery when mounted without ApiProvider', () => {

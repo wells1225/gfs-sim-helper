@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -141,17 +141,27 @@ describe('runAction', () => {
     }
   })
 
-  it.each(['in-place edit', 'replacement', 'deletion'])('blocks a %s of a backup file before the gate', async (change) => {
+  it.each(['in-place edit', 'recent in-place edit', 'replacement', 'deletion'])('blocks a %s of a backup file before the gate', async (change) => {
     const ws = await backedUp()
     const status = await backupStatus(ws.deps, ws.simsFolder)
     if (status.state !== 'verified') throw new Error(status.state)
     const stored = join(ws.paths.backupsDir, status.backupId, 'files', 'Mods', 'BuildBuy', 'lamp_a.package')
     const stamp = new Date('2025-01-02T00:00:00Z')
     await utimes(stored, stamp, stamp)
-    const damaged = await readFile(stored)
+    const before = await lstat(stored, { bigint: true })
+    const original = await readFile(stored)
+    const damaged = Buffer.from(original)
     damaged[0] = damaged[0]! ^ 0xff
     ws.gate.hooks.beforeRequest = async (request) => {
       if (request.reason !== 'fix') return undefined
+      if (change === 'in-place edit') {
+        // Mocking Date.now ages the cache entry but does not advance the filesystem clock.
+        const probe = join(ws.root, 'clock-probe')
+        await vi.waitFor(async () => {
+          await writeFile(probe, '')
+          expect((await lstat(probe, { bigint: true })).ctimeNs).toBeGreaterThan(before.ctimeNs)
+        }, { interval: 10, timeout: 1000 })
+      }
       if (change === 'replacement') await rename(stored, stored + '.old')
       if (change === 'deletion') {
         await rm(stored)
@@ -161,15 +171,22 @@ describe('runAction', () => {
       }
       return undefined
     }
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+    const now = change === 'recent in-place edit' ? undefined : vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
     try {
       expect(await runAction(ws.deps, disablePlan(ws))).toMatchObject({
         status: 'refused',
         refusal: { why: 'gate', refusal: { reason: 'no-verified-backup', backup: 'stale' } }
       })
-      expect(await pathExists(join(ws.mods, 'BuildBuy', 'lamp_a.package'))).toBe(true)
+      expect(await readFile(join(ws.mods, 'BuildBuy', 'lamp_a.package'))).toEqual(original)
+      if (change === 'in-place edit' || change === 'recent in-place edit') {
+        const after = await lstat(stored, { bigint: true })
+        expect(after.ino).toBe(before.ino)
+        expect(after.size).toBe(before.size)
+        expect(after.mtimeNs).toBe(before.mtimeNs)
+        if (change === 'in-place edit') expect(after.ctimeNs).toBeGreaterThan(before.ctimeNs)
+      }
     } finally {
-      now.mockRestore()
+      now?.mockRestore()
     }
   })
 

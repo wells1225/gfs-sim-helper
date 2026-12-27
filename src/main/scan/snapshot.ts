@@ -168,7 +168,7 @@ function isValidEmailDomain(domain: string): boolean {
 }
 
 function maskEmails(text: string, transform?: (chunk: string) => string): string {
-  if (!text.includes('@')) {
+  if (!text.includes('@') || !text.includes('.')) {
     return transform ? transform(text) : text
   }
 

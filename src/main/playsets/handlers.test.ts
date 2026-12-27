@@ -230,6 +230,41 @@ describe('playSetsHandlers', () => {
     }
   })
 
+  it('keeps both saved sets when the new ID collides with the first one', async () => {
+    const { handlers, ctx } = await makeRealEnv()
+    const save = (name: string) => handlers['playsets:save']({ scanId: 'scan-1', name })
+    vi.spyOn(ctx, 'newId').mockReturnValueOnce('set-1').mockReturnValueOnce('set-1').mockReturnValueOnce('set-2')
+
+    expect((await save('First')).ok).toBe(true)
+    expect((await save('Second')).ok).toBe(true)
+    expect((await handlers['playsets:state'](undefined)).sets).toMatchObject([
+      { id: 'set-1', name: 'First' },
+      { id: 'set-2', name: 'Second' }
+    ])
+  })
+
+  it('refuses repeated ID collisions before writing and still allows replacing the same set', async () => {
+    const { handlers, paths, ctx } = await makeRealEnv()
+    const nextId = vi.spyOn(ctx, 'newId').mockReturnValue('set-1')
+    expect((await handlers['playsets:save']({ scanId: 'scan-1', name: 'First' })).ok).toBe(true)
+    const target = playSetsFilePath(paths.stateDir)
+    const before = await readFile(target)
+    const gate = vi.spyOn(ctx.gate, 'run')
+    nextId.mockClear()
+    expect(await handlers['playsets:save']({ scanId: 'scan-1', name: 'Second' })).toEqual({
+      ok: false,
+      refusal: { why: 'fix', refusal: { why: 'not-started' } }
+    })
+    expect(nextId).toHaveBeenCalledTimes(3)
+    expect(gate).not.toHaveBeenCalled()
+    expect(await readFile(target)).toEqual(before)
+
+    nextId.mockClear()
+    const replaced = await handlers['playsets:save']({ scanId: 'scan-1', name: 'Revised', replaceId: 'set-1' })
+    expect(replaced).toMatchObject({ ok: true, value: { sets: [{ id: 'set-1', name: 'Revised' }] } })
+    expect(nextId).not.toHaveBeenCalled()
+  })
+
   it('backs up unreadable playsets.json aside on next write without losing it', async () => {
     const { handlers, paths } = await makeRealEnv()
     const target = playSetsFilePath(paths.stateDir)

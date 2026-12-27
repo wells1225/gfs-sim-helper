@@ -62,6 +62,7 @@ export function parseGameLog(text: string, file: string, fileModifiedAt: IsoTime
 
     let chunk: string
     let cutOff: boolean
+    let count = 1
     if (closeIdx !== -1 && (nextOpenIdx === -1 || closeIdx < nextOpenIdx)) {
       chunk = text.slice(contentStart, closeIdx)
       cutOff = false
@@ -70,6 +71,13 @@ export function parseGameLog(text: string, file: string, fileModifiedAt: IsoTime
       chunk = text.slice(contentStart, nextOpenIdx)
       cutOff = true
       pos = nextOpenIdx
+      // Adjacent open tags contribute identical cut-off reports. The last tag may have content.
+      if (chunk === '') {
+        while (text.startsWith(REPORT_OPEN, pos + REPORT_OPEN.length)) {
+          pos += REPORT_OPEN.length
+          count++
+        }
+      }
     } else {
       chunk = text.slice(contentStart)
       cutOff = true
@@ -91,7 +99,7 @@ export function parseGameLog(text: string, file: string, fileModifiedAt: IsoTime
     const groupKey = `${kind}\0${categoryId === null ? 'null' : `id:${categoryId}`}`
     const existing = grouped.get(groupKey)
     if (existing) {
-      existing.count += 1
+      existing.count += count
       if (cutOff) {
         existing.completeness = 'cut-off'
       }
@@ -123,7 +131,7 @@ export function parseGameLog(text: string, file: string, fileModifiedAt: IsoTime
       gameVersion,
       categoryId,
       message,
-      count: 1,
+      count,
       frames,
       modHints,
       completeness: cutOff ? 'cut-off' : 'complete'

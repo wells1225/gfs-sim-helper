@@ -327,9 +327,16 @@ export function playSetsHandlers(ctx: AppContext, options: PlaySetsHandlerOption
           if (!replacing && file.sets.length >= CORE_CAPS.maxPlaySets) return 'too-many-sets'
           const members = snapshotMembers(scan.inventory.groups, await journalHeld(scan.folder.path))
           if (members.on.length + members.off.length > CORE_CAPS.maxSetMembers) return 'too-many-sets'
+          // A duplicate ID makes the entire saved file unreadable. Bound attempts if the generator repeats.
+          let id = replacing?.id
+          for (let attempt = 0; id === undefined && attempt < 3; attempt++) {
+            const candidate = ctx.newId()
+            if (!file.sets.some((set) => set.id === candidate)) id = candidate
+          }
+          if (id === undefined) throw new Error('Could not allocate a unique play set ID')
           const now = ctx.clock.now()
           const set: PlaySet = {
-            id: replacing?.id ?? ctx.newId(),
+            id,
             name: trimmed,
             createdAt: replacing?.createdAt ?? now,
             updatedAt: now,

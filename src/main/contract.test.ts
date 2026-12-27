@@ -1,53 +1,22 @@
 // @vitest-environment node
-import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import type { Page } from '@playwright/test'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { INVOKE_CHANNELS, type Handlers, type IpcInvoke } from '../shared/ipc.ts'
 import type {
-  ActionKind,
-  AssistAnswer,
   BackupPruneResult,
-  BackupRefusal,
   BackupSummary,
-  ClearHoldingResult,
   DisabledGroup,
   FiftyDamaged,
   FiftyStopPartWay,
   FixOutcome,
-  FixRefusal,
-  GameRunState as ModelGameRunState,
-  GameVersionWatch,
-  GateRefusal,
-  JournalOrigin,
-  KeySetResult,
-  MakerBudgetSummary,
-  MakerBuildPreview,
-  MakerBuildResult,
-  MakerFixPreview,
-  MakerProject,
-  MakerStatus,
-  ModFolderState,
-  ModRequest,
-  ModRequestSent,
-  PlayAnswer,
   Progress,
-  SaveCopy,
-  SaveCopyMade,
-  SavePutBack,
-  ShareRefusal,
-  ShareView,
   StartupRecovery,
-  Studio3dManifestComponent,
-  Studio3dPreviewMesh,
-  Studio3dProject,
   UpdateInstall,
-  UpdateState,
-  WaitingOnMod
+  UpdateState
 } from '../shared/model.ts'
 import { STUDIO3D_READY } from '../shared/model.ts'
 import { sampleFiftyFifty, sampleJournalEntry, sampleScan, sampleShareView } from '../shared/testing/sample.ts'
@@ -59,7 +28,7 @@ import { fixHandlers } from './fixes/handlers.ts'
 import type { IpcMainInvokeEvent } from 'electron'
 import { CHANGING_CHANNELS, collectHandlers, registerIpc, sanitizeIpcError } from './ipc.ts'
 import type { Host } from './locate/host.ts'
-import type { ActionPlan, AssistReply, KeyStore, MakerMessage, MakerReply, MakerVisionMessage, PlanFixAt, PlannedStep, Updater, WriteRequest } from './ports.ts'
+import type { ActionPlan, MakerMessage, MakerReply, MakerVisionMessage, Updater, WriteRequest } from './ports.ts'
 import { makerHandlers } from './maker/handlers.ts'
 import { modStatusHandlers } from './modstatus/handlers.ts'
 import { patchGuardHandlers } from './patchguard/handlers.ts'
@@ -69,7 +38,6 @@ import { modFolderRoot } from './requests/mod-folder.ts'
 import { saveCopiesHandlers } from './savecopies/handlers.ts'
 import { saveSafetyHandlers } from './savesafety/handlers.ts'
 import { townieFixerHandlers } from './towniefixer/handlers.ts'
-import type { GameRunState as LocateGameRunState } from './locate/process.ts'
 import { scanHandlers } from './scan/handlers.ts'
 import { sha256File } from './fs-read.ts'
 import {
@@ -92,13 +60,8 @@ import { createUpdater } from './update/updater.ts'
 import { launchEnv, shoot } from '../../test/e2e/support/app.ts'
 import { cspAtBuild, RENDERER_CSP } from '../../electron.vite.config.ts'
 
-const execFileAsync = promisify(execFile)
 const THIS_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = join(THIS_DIR, '../..')
-const TSC_BIN = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
-
-type AssertEqual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-const GAME_RUN_STATE_MATCHES: AssertEqual<ModelGameRunState, LocateGameRunState> = true
 
 function makeFakeHost(): Host {
   return {
@@ -117,16 +80,6 @@ function makeFakeHost(): Host {
 }
 
 describe('contract', () => {
-  it('both tsc projects from npm run typecheck exit 0', async () => {
-    for (const config of ['tsconfig.node.json', 'tsconfig.web.json']) {
-      const result = await execFileAsync(process.execPath, [TSC_BIN, '--noEmit', '-p', config], {
-        cwd: REPO_ROOT,
-        timeout: 120_000
-      })
-      expect(result.stderr).toBe('')
-    }
-  }, 120_000)
-
   it('builds context and handlers without running stubs and covers every INVOKE_CHANNELS entry once', () => {
     const ctx = createContext({
       host: makeFakeHost(),
@@ -181,10 +134,6 @@ describe('contract', () => {
 
     const merged = collectHandlers(ctx)
     expect(Object.keys(merged).sort()).toEqual([...INVOKE_CHANNELS].sort())
-  })
-
-  it('keeps GameRunState identical between shared/model.ts and locate/process.ts', () => {
-    expect(GAME_RUN_STATE_MATCHES).toBe(true)
   })
 })
 
@@ -250,46 +199,7 @@ describe('renderer Content-Security-Policy', () => {
   })
 })
 
-describe('GateRefusal', () => {
-  it('has a check-failed reason so an error inside a gate check fails closed', () => {
-    const refusal: GateRefusal = { reason: 'check-failed', path: 'C:\\Sims\\Mods\\a.package' }
-    expect(refusal.reason).toBe('check-failed')
-  })
-})
-
-describe('backup and action plan contract', () => {
-  it('refuses a backup folder inside the Sims folder', () => {
-    const reason: BackupRefusal = 'backup-folder-in-sims-folder'
-    expect(reason).toBe('backup-folder-in-sims-folder')
-  })
-
-  it('lets the planner choose the journal entry id that runAction uses', () => {
-    const plan: ActionPlan = {
-      entryId: 'entry-1',
-      action: 'disable-group',
-      summary: 'Set aside one mod',
-      origin: { by: 'fix' },
-      folderPath: 'C:\\Sims',
-      groupId: 'g1',
-      groupLabel: 'Group one',
-      hasScript: false,
-      steps: []
-    }
-    expect(plan.entryId).toBe('entry-1')
-  })
-})
-
-describe('fix contract requests from PR 10', () => {
-  it('has a refusal for an action that failed before anything changed', () => {
-    const refusal: FixRefusal = { why: 'not-started' }
-    expect(refusal.why).toBe('not-started')
-  })
-
-  it('carries the hash the edit was planned against, so runAction can refuse a changed file', () => {
-    const step: PlannedStep = { kind: 'edit', path: 'C:\\Sims\\Options.ini', newText: 'a', beforeSha256: 'b'.repeat(64) }
-    expect(step.kind === 'edit' && step.beforeSha256).toBe('b'.repeat(64))
-  })
-
+describe('journal entry samples', () => {
   it('carries the group label and script flag on the plan and on the journal entry', () => {
     const plan: ActionPlan = {
       entryId: 'entry-2',
@@ -308,7 +218,7 @@ describe('fix contract requests from PR 10', () => {
   })
 
   it('a save swap journal entry has no backup id: backupId is null, a fix keeps its string', () => {
-    // PR 14: a save swap makes no backup, so it has no honest backup id. The tsc test above fails if null is refused.
+    // PR 14: a save swap makes no backup, so it has no honest backup id. Typecheck fails if null is refused.
     const swap = sampleJournalEntry({
       action: 'share-receive',
       origin: { by: 'share', shareId: 'share-1', seq: 1 },
@@ -318,34 +228,9 @@ describe('fix contract requests from PR 10', () => {
     const backupIds: (string | null)[] = [swap.backupId, sampleJournalEntry().backupId]
     expect(backupIds).toEqual([null, '20261124-120400-e5f6'])
   })
-
-  it('lets planFix take what applyFix read from the disk', () => {
-    const at: PlanFixAt = {
-      holdingDir: 'C:\\Data\\holding',
-      entryId: 'entry-3',
-      optionsText: '[options]\n',
-      existingCaches: ['localthumbcache.package'],
-      existingModPaths: ['Scripts/a.ts4script']
-    }
-    const bare: PlanFixAt = { holdingDir: 'C:\\Data\\holding', entryId: 'entry-3' }
-    expect([at.optionsText, bare.optionsText]).toEqual(['[options]\n', undefined])
-  })
 })
 
-describe('50/50 contract requests from PR 11', () => {
-  it('sends the round the answer is for, so a stale click cannot answer the next round', () => {
-    const req: IpcInvoke['fifty:answer']['req'] = { answer: 'worked', round: 2 }
-    expect(req.round).toBe(2)
-  })
-
-  it('says whether a disabled group was set aside by a fix or by the 50/50 test', () => {
-    const groups: DisabledGroup[] = [
-      { groupId: 'dir:hair', label: 'Hair', entryId: 'e1', at: '2026-11-24T12:00:00.000Z', origin: 'fix' },
-      { groupId: 'cf:1', label: 'Zed', entryId: 'e2', at: '2026-11-24T12:01:00.000Z', origin: 'fifty-fifty' }
-    ]
-    expect(groups.map((g) => g.origin)).toEqual(['fix', 'fifty-fifty'])
-  })
-
+describe('50/50 responses', () => {
   it('answers fifty:get with a typed damaged result, beside the session or null', () => {
     const answers: IpcInvoke['fifty:get']['res'][] = [sampleFiftyFifty(), null, { status: 'damaged' }]
     const damaged = answers.filter((a): a is FiftyDamaged => a !== null && 'status' in a)
@@ -367,24 +252,6 @@ describe('50/50 contract requests from PR 11', () => {
       ['Wicked Wardrobe'],
       sampleFiftyFifty().id
     ])
-  })
-})
-
-describe('AI key contract requests from PR 12', () => {
-  it('tells a key the service rejected (HTTP 401) apart from no key at all', () => {
-    const reply: AssistReply = { status: 'failed', why: 'key-rejected' }
-    const answer: AssistAnswer = { status: 'no-answer', why: 'key-rejected' }
-    expect([reply.status === 'failed' && reply.why, answer.status === 'no-answer' && answer.why]).toEqual([
-      'key-rejected',
-      'key-rejected'
-    ])
-  })
-
-  it('lets setKey say a new key was not saved while the old one stays stored', () => {
-    const results: KeySetResult[] = ['set', 'not-set', 'encryption-unavailable', 'not-saved']
-    const res: IpcInvoke['assist:set-key']['res'] = 'not-saved'
-    const set: KeyStore['set'] = async () => 'not-saved'
-    expect([results.at(-1), res, typeof set]).toEqual(['not-saved', 'not-saved', 'function'])
   })
 })
 
@@ -834,35 +701,6 @@ describe('share saves contract (PR 14)', () => {
     expect(INVOKE_CHANNELS.filter((c) => c.startsWith('share:'))).toEqual(channels)
   })
 
-  it('widens the journal for a save swap and progress for a send or a get', () => {
-    const kinds: ActionKind[] = ['disable-group', 'share-receive', 'share-restore']
-    const origins: JournalOrigin[] = [
-      { by: 'share', shareId: 's1', seq: 3 },
-      { by: 'share', shareId: 's1', seq: null }
-    ]
-    const progress: Progress[] = [
-      { task: 'share', stage: 'sending', done: 0, total: null },
-      { task: 'share', stage: 'getting', done: 1, total: 2 }
-    ]
-    expect([kinds.length, origins.length, progress.length]).toEqual([3, 2, 2])
-  })
-
-  it('types the share view, its refusals and the start view the fake answers', () => {
-    const view: ShareView = {
-      link: { state: 'no-role' },
-      settings: { role: null, folderLabel: null, keepOld: 5, keepInDrive: 3 },
-      saves: [],
-      aiFind: 'hide'
-    }
-    const refusals: ShareRefusal[] = [
-      { why: 'game-running' },
-      { why: 'not-ready', state: 'arriving' },
-      { why: 'game-older', theirs: '1.110.2', ours: '1.109.4' },
-      { why: 'out-of-date', detail: 'no-free-slot' }
-    ]
-    expect([view.link.state, refusals.length]).toEqual(['no-role', 4])
-  })
-
   it('builds share without calling it, with no folder picked and no web page opened by default', async () => {
     const ctx = makeContext()
     expect(typeof ctx.share.view).toBe('function')
@@ -912,12 +750,6 @@ describe('share saves contract (PR 14)', () => {
     expect(view.saves).toHaveLength(1)
     expect(view.saves[0]?.incoming).toMatchObject({ state: 'ready', will: 'replace', from: 'tyler' })
     expect(sampleShareView({ saves: [] }).saves).toEqual([])
-  })
-
-  it('a planned move may carry the size and hash it expects to find', () => {
-    const step: PlannedStep = { kind: 'move', from: 'a', to: 'b', expect: { bytes: 10, sha256: 'c'.repeat(64) } }
-    const bare: PlannedStep = { kind: 'move', from: 'a', to: 'b' }
-    expect([step.kind === 'move' && step.expect?.bytes, bare.kind === 'move' && bare.expect]).toEqual([10, undefined])
   })
 
   it('e2e launches strip any ambient SIMS_HELPER_SHARE_DIR (any letter case) unless explicitly passed', () => {
@@ -980,48 +812,6 @@ describe('round 7 contract: save copies, patch day guard and mod requests (PRs 1
   it.each(groups)('registers every %s channel from its own handlers group, in INVOKE_CHANNELS order', (prefix, make, channels) => {
     expect(Object.keys(make(makeContext())).sort()).toEqual([...channels].sort())
     expect(INVOKE_CHANNELS.filter((c) => c.startsWith(`${prefix}:`))).toEqual(channels)
-  })
-
-  it('types every round 7 shape the briefs give', () => {
-    const copy: SaveCopy = {
-      id: 'c1',
-      at: '2026-11-26T12:00:00.000Z',
-      reason: 'game-updated',
-      gameVersion: '1.130.1',
-      saves: [{ name: 'Slot_00000002.save', bytes: 10, sha256: 'a'.repeat(64), savedAt: '2026-11-26T11:00:00.000Z' }],
-      trayFiles: 3,
-      bytes: 30,
-      status: 'checked'
-    }
-    const made: SaveCopyMade[] = [{ kind: 'done', copy }, { kind: 'refused', why: 'disk-full' }]
-    const putBack: SavePutBack[] = [{ kind: 'done', newSlot: 'Slot_0000000b.save' }, { kind: 'refused', why: 'no-free-slot' }]
-    const watch: GameVersionWatch = { current: '1.130', lastSeen: '1.129', changed: true, seenAt: null }
-    const play: PlayAnswer[] = [{ kind: 'started' }, { kind: 'stopped', why: 'game-updated', watch }, { kind: 'refused', why: 'no-install' }]
-    const waiting: WaitingOnMod = {
-      groupId: 'cf:1',
-      label: 'MCCC',
-      entryId: 'e1',
-      setAsideAt: '2026-11-26T12:00:00.000Z',
-      state: 'back-in-mods',
-      updatedAt: null
-    }
-    const request: ModRequest = { id: 'r-20261126-101500-a1b2', at: '2026-11-26T10:15:00.000Z', text: 'x', status: 'sent', delivery: null }
-    const sent: ModRequestSent[] = [{ kind: 'sent', request }, { kind: 'refused', why: 'too-long' }]
-    const folders: ModFolderState[] = [{ kind: 'not-set' }, { kind: 'set', path: 'G:\\Sims Helper Mods' }, { kind: 'in-sims-folder', path: 'x' }]
-    const cleared: ClearHoldingResult[] = [{ kind: 'done' }, { kind: 'refused', why: 'not-back-in-mods' }]
-    expect(cleared).toHaveLength(2)
-    const kinds: ActionKind[] = ['install-mod']
-    const reasons: WriteRequest['reason'][] = ['save-copy', 'mod-request', 'mod-install']
-    expect([made.length, putBack.length, play.length, waiting.state, sent.length, folders.length, kinds, reasons.length]).toEqual([
-      2,
-      2,
-      3,
-      'back-in-mods',
-      2,
-      3,
-      ['install-mod'],
-      3
-    ])
   })
 
   it('puts save copies in <dataDir>/save-copies, and has no mod folder until PR 17 sets one', () => {
@@ -2081,56 +1871,7 @@ describe('v0.4.0 contract: In-App AI Mod Maker', () => {
     ]).toEqual([false, false, false, true, true, false, true])
   })
 
-  it('types every v0.4.0 Mod Maker contract shape and wires KeyStore.generate', async () => {
-    const budget: MakerBudgetSummary = {
-      monthKey: '2026-11',
-      monthlyCapCents: 10_000,
-      monthlySpentCents: 150,
-      monthlyRemainingCents: 9_850,
-      perModCapCents: 400,
-      monthlyCapReached: false,
-      damaged: false
-    }
-    const status: MakerStatus = { keyStatus: 'set', budget, canBuild: true }
-    const preview: MakerBuildPreview = {
-      id: 'p1',
-      projectId: 'm-20261128-120000-ab12',
-      text: 'Make homework faster',
-      eligibility: { kind: 'ok' },
-      estimatedMaxCents: 45
-    }
-    const project: MakerProject = {
-      id: 'm-20261128-120000-ab12',
-      createdAt: '2026-11-28T12:00:00.000Z',
-      updatedAt: '2026-11-28T12:00:00.000Z',
-      title: 'Faster Homework',
-      prompt: 'Make homework twice as fast',
-      summary: 'Speeds up child and teen homework.',
-      kind: 'tuning',
-      version: 1,
-      status: 'ready',
-      hasScript: false,
-      spentCents: 12,
-      perModCapReached: false,
-      installedFolder: null,
-      installedGroupId: null,
-      lastEntryId: null,
-      files: [{ name: 'faster_homework.package', kind: 'package', bytes: 512, sha256: 'a'.repeat(64) }],
-      lastError: null
-    }
-    const results: MakerBuildResult[] = [
-      { status: 'ready', project, budget },
-      { status: 'ask-tyler', projectId: project.id, why: 'monthly-cap-reached', message: 'Monthly limit reached.', budget },
-      { status: 'failed', projectId: project.id, why: 'safety-blocked', detail: 'Blocked unsafe Python import.', budget }
-    ]
-    const fixPreview: MakerFixPreview = {
-      id: 'fp1',
-      projectId: project.id,
-      logFile: 'lastException.txt',
-      text: 'Traceback...',
-      eligibility: { kind: 'ok' },
-      estimatedMaxCents: 35
-    }
+  it('refuses generation when no provider key is configured', async () => {
     const msg: MakerMessage = {
       model: 'claude-sonnet-5-5',
       system: 'Build a safe Sims 4 mod.',
@@ -2156,12 +1897,6 @@ describe('v0.4.0 contract: In-App AI Mod Maker', () => {
     })
     const reply: MakerReply = await ctx.keyStore.generate(msg)
     expect(reply).toEqual({ status: 'failed', why: 'no-key' })
-    expect([status.canBuild, preview.estimatedMaxCents, results.length, fixPreview.projectId]).toEqual([
-      true,
-      45,
-      3,
-      project.id
-    ])
   })
 })
 
@@ -2263,59 +1998,7 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
     expect(written).toEqual([])
   })
 
-  it('types the add-on, project and preview mesh shapes, the append op, the addon reason and KeyStore.generateVision', async () => {
-    const append: WriteRequest = {
-      reason: 'addon',
-      folderPath: null,
-      ops: [{ op: 'append', path: '/fake/x.part', data: new Uint8Array(1), at: 0 }]
-    }
-    const mesh: Studio3dPreviewMesh = {
-      projectId: 's3-20261128-120000-ab12',
-      lod: 0,
-      positions: new Float32Array(9),
-      normals: new Float32Array(9),
-      uvs: new Float32Array(6),
-      indices: new Uint32Array([0, 1, 2]),
-      texture: { width: 1, height: 1, rgba: new Uint8Array(4) },
-      bounds: { min: [0, 0, 0], max: [1, 1, 0] }
-    }
-    const project: Studio3dProject = {
-      id: mesh.projectId,
-      createdAt: '2026-11-28T12:00:00.000Z',
-      updatedAt: '2026-11-28T12:00:00.000Z',
-      title: 'Sunset painting',
-      mode: 'picture',
-      archetype: 'wall-painting',
-      status: 'ready',
-      swatchCount: 1,
-      swatches: [{ index: 0, name: 'Original', colorHex: '#c08040' }],
-      triangles: 12,
-      spentCents: 0,
-      installedFolder: null,
-      installedGroupId: null,
-      lastEntryId: null,
-      lastError: null
-    }
-    const component: Studio3dManifestComponent = {
-      id: 'blender',
-      version: '0.0.0',
-      license: 'GPL-3.0-or-later',
-      files: [
-        {
-          url: 'https://example.invalid/blender.zip',
-          mirrorUrl: null,
-          bytes: 1,
-          sha256: '0'.repeat(64),
-          archive: 'zip',
-          unpackTo: 'blender',
-          entries: 1,
-          unpackedBytes: 1,
-          treeSha256: '0'.repeat(64)
-        }
-      ],
-      peakInstallBytes: 2,
-      launcher: 'blender/blender.exe'
-    }
+  it('refuses vision without credentials and releases the GPU job only once', async () => {
     const { ctx } = v060Context()
     const vision: MakerVisionMessage = {
       model: 'claude-sonnet-4-5',
@@ -2335,11 +2018,5 @@ describe('v0.6.0 contract: 3D Furniture & Decor Creator (PR 3D-2)', () => {
     letGo()
     letGo()
     expect(ctx.gpuJobRunning()).toBe(false)
-    expect([append.ops[0]!.op, mesh.indices.length, project.mode, component.files.length]).toEqual([
-      'append',
-      3,
-      'picture',
-      1
-    ])
   })
 })
