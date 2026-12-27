@@ -20,6 +20,36 @@ env:
   FEED_PORT: '47613'
 
 jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Generate test fixtures
+        run: npm run fixtures
+
+      - name: Unit tests
+        env:
+          VITEST_MAX_WORKERS: '2'
+        run: npm test
+
   build:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -49,15 +79,6 @@ jobs:
           echo "$V" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || { echo "version $V is not a plain x.y.z"; exit 1; }
           [ "$TAG" = "v$V" ] || { echo "tag $TAG does not match package.json version $V"; exit 1; }
           echo "VERSION=$V" >> "$GITHUB_ENV"
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Generate test fixtures
-        run: npm run fixtures
-
-      - name: Unit tests
-        run: npm test
 
       # electron-builder.yml packages this exe, and skips it without failing when it is missing.
       - name: Build sandbox-run.exe (packaged by electron-builder.yml)
@@ -145,7 +166,7 @@ jobs:
 
   publish:
     # Holds the only write token. No checkout and no npm: it downloads the build's files and leaves a draft.
-    needs: build
+    needs: [build, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
