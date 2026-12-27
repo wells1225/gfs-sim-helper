@@ -781,7 +781,14 @@
   transition: transform 80ms linear;
 }
 
-/* Sonner toast polish: preserve Sonner's own transform: var(--y) stacking/positioning; only tune easing & undo button */
+/* Let clicks through read-only stacks. If any visible toast has a button, Sonner needs
+   hover on the whole stack, including the gaps, to keep older actions reachable. */
+[data-sonner-toaster]:not(:has([data-sonner-toast][data-visible='true'][data-removed='false'] button))
+  [data-sonner-toast] {
+  pointer-events: none;
+}
+
+/* Preserve Sonner's own transform: var(--y) stacking/positioning. */
 [data-sonner-toast] {
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, height 260ms ease, box-shadow 200ms ease !important;
 }
