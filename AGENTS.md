@@ -48,7 +48,7 @@ herself, so every screen is for a non-technical player.
 - No `Co-Authored-By` lines in commits and no "Generated with" lines in PR bodies. Tyler is the only author. A
   `commit-msg` hook in this clone strips co-author lines.
 - Who does what in this project (Tyler, 2026-11-28; replaces the earlier per-PR role lines):
-  - Neon (`antigravity` / `gemini-4-neon`) and Opus (`claude-opus-5-5`) build, fix, cross-review and merge. Each
+  - Neon (`antigravity` / `gemini-4-neon`) and Opus (`claude-opus-5-6`) build, fix, cross-review and merge. Each
     reviews the other's PRs. Whoever finds an issue fixes it, with a failing test first.
   - Fable (`claude-fable-5-2`) has only three jobs: the extremely sensitive lines (allow/deny verdicts in the write
     gate and other guards, identity checks, and code that handles keys, tokens or secrets), planning, and advising.
