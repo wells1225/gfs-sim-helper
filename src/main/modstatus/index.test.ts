@@ -870,7 +870,34 @@ describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNot
     }
   }
 
-  it('reports MCCC as cleared on 1.130 using the Sonnet-backed check and sets catalogCheckedFor', () => {
+  it.each([
+    ['old local copy', '2025-01-10T00:00:00Z', null, 'update-needed'],
+    ['old CurseForge release with a fresh install time', '2026-12-02T00:00:00Z', '2025-01-10T00:00:00Z', 'update-needed'],
+    ['just before release', '2026-10-24T23:59:59.999Z', null, 'update-needed'],
+    ['no usable date', 'invalid', 'invalid', 'update-needed'],
+    ['release-day CurseForge copy with an old local date', '2025-01-10T00:00:00Z', '2026-10-25T00:00:00Z', 'cleared'],
+    ['invalid CurseForge date with a newer local copy', '2026-10-26T00:00:00Z', 'invalid', 'cleared']
+  ] as const)('checks the MCCC 2026.6.0 release date on 1.130: %s', (_, modifiedAt, fileDate, expected) => {
+    const group: ModGroup = {
+      id: fileDate ? 'cf:110101' : 'dir:m',
+      label: 'M',
+      source: fileDate ? 'curseforge' : 'folder',
+      files: ['M/mc_cmd_center.ts4script'],
+      bytes: 4096,
+      hasScript: true,
+      curseForge: fileDate ? { addonId: 110101, fileId: 6001, fileDate } : null
+    }
+    const file = makeScriptFile(group.files[0]!, group.id, modifiedAt)
+    const scan = scanForVersion('1.130.60.1030', [group], [file], '2026-12-01T18:00:00Z')
+    scan.symptom = 'not-sure'
+    const [entry] = buildLocalModStatusReport(scan, '2026-12-02T12:00:00Z').entries
+    expect(entry).toMatchObject({ knownModId: 'mccc', source: 'catalog', status: expected })
+    expect(entry?.patch?.newSinceUpdate).toBe(modifiedAt === 'invalid' ? 'unknown' : 'no')
+    expect(entry?.note).toContain('2026.6.0')
+    if (expected === 'update-needed') expect(entry?.note).not.toContain('it works as it is')
+  })
+
+  it('clears a local MCCC copy at midnight UTC on release day and sets catalogCheckedFor', () => {
     const group: ModGroup = {
       id: 'dir:mccc',
       label: 'MCCC',
@@ -998,11 +1025,11 @@ describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNot
       noteMatch: /A fixed version is out, and your copy is newer than the update/
     },
     {
-      name: 'catalog cleared + old copy -> cleared',
+      name: 'version-independent clearance + old copy -> cleared',
       verdict: 'cleared' as const,
       fileDate: '2026-11-10T00:00:00.000Z',
       expectedStatus: 'cleared' as const,
-      noteMatch: /Checked for this update \(2\.5\.0\): it works as it is/
+      noteMatch: /Checked for this update: it works as it is/
     }
   ])('merges catalog verdicts cleanly: $name', ({ verdict, fileDate, expectedStatus, noteMatch }) => {
     const customCatalog: KnownModSignature[] = KNOWN_MODS.map((m) =>
@@ -1012,7 +1039,7 @@ describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNot
             check: {
               gameVersion: '1.130',
               verdict,
-              goodVersion: '2.5.0',
+              goodVersion: verdict === 'cleared' ? undefined : '2.5.0',
               sourceUrl: 'https://twistedmexi.com/',
               checkedOn: '2026-12-02'
             },
@@ -1086,6 +1113,7 @@ describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNot
             gameVersion: '1.130',
             verdict: 'cleared',
             goodVersion: '2026.6.0',
+            goodSince: '2026-10-25',
             sourceUrl: 'https://forums.ea.com/discussions/test/1',
             checkedOn: '2026-12-02'
           }

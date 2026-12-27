@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ModFile, ModGroup, Scan } from '../../shared/model.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { KNOWN_MODS, KNOWN_PATCHES, type KnownModSignature } from './catalog.ts'
-import { patchAtOf, sinceUpdateOf } from './since-update.ts'
+import { isClearedForCopy, patchAtOf, sinceUpdateOf } from './since-update.ts'
 
 function makeScript(relPath: string, groupId: string, modifiedAt: string): ModFile {
   return {
@@ -78,7 +78,7 @@ describe('modstatus/since-update', () => {
       curseForge: { addonId: 100, fileId: 1, fileDate: '2026-12-01T00:00:00.000Z' }
     }
     const files = [makeScript('Mod/test.ts4script', 'cf:100', '2026-11-01T00:00:00.000Z')]
-    expect(sinceUpdateOf(atBoundary, files, null, patchMs, 'no-note')).toEqual({
+    expect(sinceUpdateOf(atBoundary, files, null, patchMs, false)).toEqual({
       newSinceUpdate: 'yes',
       evidence: 'curseforge-file-date',
       modDateMs: patchMs
@@ -90,7 +90,7 @@ describe('modstatus/since-update', () => {
       curseForge: { addonId: 100, fileId: 1, fileDate: new Date(patchMs - 1).toISOString() }
     }
     const freshDisk = [makeScript('Mod/test.ts4script', 'cf:100', '2026-12-05T00:00:00.000Z')]
-    expect(sinceUpdateOf(oneMsEarly, freshDisk, null, patchMs, 'no-note')).toEqual({
+    expect(sinceUpdateOf(oneMsEarly, freshDisk, null, patchMs, false)).toEqual({
       newSinceUpdate: 'no',
       evidence: 'curseforge-file-date',
       modDateMs: patchMs - 1
@@ -111,13 +111,19 @@ describe('modstatus/since-update', () => {
     }
     const files = [makeScript('MCCC/mc_cmd_center.ts4script', 'cf:200', '2026-10-25T00:00:00.000Z')]
 
-    expect(sinceUpdateOf(group, files, mccc, patchMs, 'checked')).toEqual({
+    const cleared = isClearedForCopy(group, files, mccc, 'checked')
+    expect(cleared).toBe(true)
+    const missingRelease = { ...mccc, check: { ...mccc.check!, goodSince: undefined } }
+    expect(isClearedForCopy(group, files, missingRelease, 'checked')).toBe(false)
+    expect(sinceUpdateOf(group, files, mccc, patchMs, cleared)).toEqual({
       newSinceUpdate: 'no',
       evidence: 'catalog-cleared',
       modDateMs: Date.parse('2026-10-25T00:00:00.000Z')
     })
 
-    expect(sinceUpdateOf(group, files, mccc, patchMs, 'not-checked-yet')).toEqual({
+    const reset = isClearedForCopy(group, files, mccc, 'not-checked-yet')
+    expect(reset).toBe(false)
+    expect(sinceUpdateOf(group, files, mccc, patchMs, reset)).toEqual({
       newSinceUpdate: 'no',
       evidence: 'curseforge-file-date',
       modDateMs: Date.parse('2026-10-25T00:00:00.000Z')
@@ -141,11 +147,11 @@ describe('modstatus/since-update', () => {
       makePkg('CAS/fresh_hair.package', 'dir:cas', '2026-12-04T00:00:00.000Z')
     ]
 
-    expect(sinceUpdateOf(group, files, moreCols, patchMs, 'no-note')).toMatchObject({
+    expect(sinceUpdateOf(group, files, moreCols, patchMs, false)).toMatchObject({
       newSinceUpdate: 'no',
       evidence: 'file-dates'
     })
-    expect(sinceUpdateOf(group, files, moreCols, Number.NaN, 'no-note')).toEqual({
+    expect(sinceUpdateOf(group, files, moreCols, Number.NaN, false)).toEqual({
       newSinceUpdate: 'unknown',
       evidence: null,
       modDateMs: Number.NaN

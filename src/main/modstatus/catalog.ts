@@ -32,6 +32,8 @@ export interface CatalogCheck {
   verdict: CatalogVerdict
   /** Optional version the creator says is fixed or cleared ('2026.6.0'). Shown only, never matched. */
   goodVersion?: string
+  /** Release day (YYYY-MM-DD, inclusive UTC) required for a version-specific clearance. */
+  goodSince?: string
   /** Creator page, EA forum core/broken list reply, or Scarlet's Realm. */
   sourceUrl: string
   checkedOn: CheckedOn

@@ -101,11 +101,28 @@ export function patchAtOf(
   return Number.isNaN(noticed) ? null : { ms: noticed, source: 'app-noticed' }
 }
 
+/** A cleared release can predate the game update. CurseForge's file date beats a fresh install time. */
+export function isClearedForCopy(
+  group: ModGroup,
+  files: readonly ModFile[],
+  sig: KnownModSignature | null,
+  fit: CatalogFit,
+  catalog: readonly KnownModSignature[] = KNOWN_MODS
+): boolean {
+  if (fit !== 'checked' || sig?.check?.verdict !== 'cleared') return false
+  const { goodSince, goodVersion } = sig.check
+  if (goodSince === undefined) return goodVersion === undefined
+  const releaseMs = Date.parse(`${goodSince}T00:00:00Z`)
+  const cf = timeOf(group.curseForge?.fileDate)
+  if (!Number.isNaN(cf)) return cf >= releaseMs
+  return patchAge(group, files, sig, releaseMs, catalog).newerThanPatch
+}
+
 /**
  * Computes whether a mod appears to have a new version since the game update.
  * Evidence priority:
  * 1. CurseForge local AddonGameInstance.json fileDate >= patchMs -> 'yes'
- * 2. Catalog 'cleared' for her exact version -> 'no' with 'catalog-cleared' (cleared beats no-new-version)
+ * 2. Catalog 'cleared' for her game and installed copy -> 'no' with 'catalog-cleared'
  * 3. CurseForge local fileDate < patchMs -> 'no' (files are not consulted: CF app may stamp install time on disk)
  * 4. Local watched file dates (patchAge) -> 'yes' / 'no'
  * 5. Otherwise -> 'unknown'
@@ -115,7 +132,7 @@ export function sinceUpdateOf(
   files: readonly ModFile[],
   sig: KnownModSignature | null,
   patchMs: number,
-  fit: CatalogFit,
+  clearedForCopy: boolean,
   catalog: readonly KnownModSignature[] = KNOWN_MODS
 ): SinceUpdateResult {
   if (Number.isNaN(patchMs)) return { newSinceUpdate: 'unknown', evidence: null, modDateMs: Number.NaN }
@@ -123,7 +140,7 @@ export function sinceUpdateOf(
   if (!Number.isNaN(cf) && cf >= patchMs) {
     return { newSinceUpdate: 'yes', evidence: 'curseforge-file-date', modDateMs: cf }
   }
-  if (fit === 'checked' && sig?.check?.verdict === 'cleared') {
+  if (clearedForCopy) {
     return { newSinceUpdate: 'no', evidence: 'catalog-cleared', modDateMs: cf }
   }
   if (!Number.isNaN(cf)) {

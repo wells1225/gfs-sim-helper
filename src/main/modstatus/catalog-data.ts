@@ -164,6 +164,7 @@ export const KNOWN_MODS: readonly KnownModSignature[] = [
       gameVersion: '1.130',
       verdict: 'cleared',
       goodVersion: '2026.6.0',
+      goodSince: '2026-10-25',
       sourceUrl:
         'https://forums.ea.com/discussions/the-sims-4-mods-and-custom-content-en/broken-and-updated-sims-4-mods-and-cc-patch-1-130-dec-1-2026/13826347/replies/13826364',
       checkedOn: '2026-12-02'

@@ -83,6 +83,13 @@ describe('G9 catalog integrity and data-only lane', () => {
       expect(compareVersions(parsed!, catalogVersion!), `${mod.id} check.gameVersion <= CATALOG_CHECKED_FOR`).toBeLessThanOrEqual(0)
 
       expect(isValidCalendarDate(mod.check.checkedOn), `${mod.id} checkedOn`).toBe(true)
+      if (mod.check.verdict === 'cleared' && mod.check.goodVersion !== undefined) {
+        expect(mod.check.goodSince, `${mod.id} version-specific clearance needs a release date`).toBeDefined()
+      }
+      if (mod.check.goodSince !== undefined) {
+        expect(isValidCalendarDate(mod.check.goodSince), `${mod.id} goodSince`).toBe(true)
+        expect(mod.check.goodSince <= mod.check.checkedOn, `${mod.id} released by checkedOn`).toBe(true)
+      }
       const matchingPatch = KNOWN_PATCHES.find((p) => compareToPrefix(parsed!, parseGameVersion(p.version)!) === 0)
       if (matchingPatch) {
         expect(mod.check.checkedOn >= matchingPatch.releasedOn, `${mod.id} checkedOn >= patch releasedOn`).toBe(true)
@@ -153,6 +160,7 @@ describe('G9 catalog integrity and data-only lane', () => {
       gameVersion: '1.130',
       verdict: 'cleared',
       goodVersion: '2026.6.0',
+      goodSince: '2026-10-25',
       checkedOn: '2026-12-02'
     })
     expect(KNOWN_MODS.find((m) => m.id === 'better-exceptions')?.checkUrl).toBe('https://twistedmexi.com/')
@@ -169,9 +177,10 @@ describe('G9 catalog integrity and data-only lane', () => {
       expect(match[0]).toMatch(/^import\s+type\s+\{/)
       expect(match[1]).toBe('./catalog.ts')
     }
-    // No side-effect imports or dynamic imports.
-    expect(code).not.toMatch(/\bimport\s*\(/)
-    expect(code).not.toMatch(/\bimport\s+['"]/)
+    // No side-effect imports, dynamic imports, CommonJS loads or re-exports.
+    expect(code).not.toMatch(/\b(?:import|require)\s*\(/)
+    expect(code).not.toMatch(/\bimport\s*['"]/)
+    expect(code).not.toMatch(/\bexport\s*(?:type\s*)?(?:\*|\{[^}]*\}\s*from\b)/)
 
     // Pure data only: no functions, arrows, classes, or host allow-lists.
     expect(code).not.toMatch(/\bfunction\b/)

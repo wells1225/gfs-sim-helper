@@ -23,7 +23,7 @@ import {
   type PerUpdateNote
 } from './catalog.ts'
 import { canOpenKindsFor } from './links.ts'
-import { patchAge, patchAtOf, sinceUpdateOf, timeOf } from './since-update.ts'
+import { isClearedForCopy, patchAge, patchAtOf, sinceUpdateOf, timeOf } from './since-update.ts'
 import { fitOf, matchingUpdateNote } from './version.ts'
 
 export { patchAge }
@@ -191,7 +191,8 @@ function localEntry(
 ): ModStatusEntry {
   const { sig, files } = unit
   const fit = fitOf(scan.game?.version, sig?.check)
-  const since = sinceUpdateOf(group, files, sig, patchMs, fit, catalog)
+  const clearedForCopy = isClearedForCopy(group, files, sig, fit, catalog)
+  const since = sinceUpdateOf(group, files, sig, patchMs, clearedForCopy, catalog)
   const { olderThanPatch, newerThanPatch } = patchAge(group, files, sig, gameUpdatedMs, catalog)
 
   const patch: ModStatusPatchFacts = {
@@ -241,9 +242,12 @@ function localEntry(
         status = 'update-needed'
         note = `A fixed version is out${check.goodVersion ? ` (${check.goodVersion})` : ''}. Get it from the creator's page.`
       }
-    } else {
+    } else if (clearedForCopy) {
       status = 'cleared'
       note = `Checked for this update${check.goodVersion ? ` (${check.goodVersion})` : ''}: it works as it is.`
+    } else {
+      status = 'update-needed'
+      note = `Check the creator's page for ${check.goodVersion ? `version ${check.goodVersion}` : 'the cleared version'} before using this mod.`
     }
   } else if (sig?.category === 'ui' && (scan.symptom === 'broken-ui' || hasUiLog || olderThanPatch)) {
     status = 'update-needed'
