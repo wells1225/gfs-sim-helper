@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: studio3d-sandbox-${{ github.event.pull_request.number || github.ref }}
+  group: studio3d-sandbox-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
