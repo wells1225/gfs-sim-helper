@@ -315,6 +315,18 @@ export interface CurseForgeSpec {
   installedAddons: CurseForgeAddonSpec[]
 }
 
+/**
+ * v0.11.0 (builder G1): one file in the app's own state folder, as a later launch would find it. relPath is relative
+ * to `Users/Player/AppData/Local/SimsHelper/` and must sit under `state/` (no `..`, no absolute path, no backslash).
+ * Exactly one of json (written pretty-printed) or text.
+ */
+export interface AppStateFileSpec {
+  relPath: string
+  json?: unknown
+  text?: string
+  mtime?: string // ISO; defaults to baseTime
+}
+
 export interface FixtureSpec {
   name: string
   description: string
@@ -323,4 +335,5 @@ export interface FixtureSpec {
   gameInstall: GameInstallSpec
   userFolders: UserFolderSpec[]
   curseForge?: CurseForgeSpec
+  appState?: AppStateFileSpec[]
 }

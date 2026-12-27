@@ -38,5 +38,10 @@ describe('fakeApi', () => {
     expect(await api.invoke('requests:folder')).toEqual({ kind: 'not-set' })
     expect(await api.invoke('requests:list')).toEqual([])
     await expect(api.invoke('patchguard:play', { ignoreUpdate: false })).rejects.toThrow('no answer configured')
+    // v0.11.0 Patch Day: not ready, five not-yet steps
+    const state = await api.invoke('patchday:state')
+    expect(state.ready).toBe(false)
+    expect(state.steps.map((s) => s.state)).toEqual(['not-yet', 'not-yet', 'not-yet', 'not-yet', 'not-yet'])
+    expect(await api.invoke('patchday:open-page', { which: 'update-note' })).toBe('not-ready')
   })
 })

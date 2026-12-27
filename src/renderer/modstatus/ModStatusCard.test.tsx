@@ -18,6 +18,8 @@ describe('ModStatusCard', () => {
     source: 'local-only',
     onlineStatus: 'idle',
     unknownCount: 1,
+    updateNote: null,
+    catalogCheckedFor: null,
     entries: [
       {
         groupId: 'dir:uicheats',
@@ -27,7 +29,8 @@ describe('ModStatusCard', () => {
         status: 'update-needed',
         source: 'local-rules',
         note: 'UI Cheats changes Live Mode menus and almost always needs an update after a Sims 4 patch.',
-        checkUrl: 'https://www.patreon.com/weerbesu'
+        checkUrl: 'https://www.patreon.com/weerbesu',
+        patch: null
       },
       {
         groupId: 'dir:custom',
@@ -37,7 +40,8 @@ describe('ModStatusCard', () => {
         status: 'unknown',
         source: 'local-rules',
         note: 'No patch status yet.',
-        checkUrl: 'https://scarletsrealm.com/the-mod-list/'
+        checkUrl: 'https://scarletsrealm.com/the-mod-list/',
+        patch: null
       }
     ]
   }
@@ -76,6 +80,8 @@ describe('ModStatusCard: re-check 22, the status shown is for the check-up on sc
     source: 'local-only',
     onlineStatus: 'idle',
     unknownCount: 0,
+    updateNote: null,
+    catalogCheckedFor: null,
     entries: [
       {
         groupId: 'dir:uicheats',
@@ -85,7 +91,8 @@ describe('ModStatusCard: re-check 22, the status shown is for the check-up on sc
         status: 'update-needed',
         source: 'local-rules',
         note: 'Needs an update.',
-        checkUrl: 'https://www.patreon.com/weerbesu'
+        checkUrl: 'https://www.patreon.com/weerbesu',
+        patch: null
       }
     ]
   }

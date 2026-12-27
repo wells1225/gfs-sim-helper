@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { PLAY_SETS_READY, type PlaySetPlan, type PlaySetsState } from '../../../src/shared/corebundle.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, navEntry, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'v09-play-sets'
 const READY_NOTE = 'Play sets screen stays hidden until Tyler completes the live-PC §9 checklist (PLAY_SETS_READY is false)'
@@ -47,7 +47,7 @@ const SAMPLE_PLAN: PlaySetPlan = {
 
 async function openPlaySets(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Play sets', exact: true }).click()
+  await openScreen(running.page, 'Play sets')
   await expect(running.page.getByRole('heading', { name: 'Play sets', exact: true })).toBeVisible()
 }
 
@@ -55,7 +55,7 @@ test('Play sets screen is in the nav only once PLAY_SETS_READY', async () => {
   const running = await launchApp()
   try {
     await expect(running.page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'Play sets', exact: true })).toHaveCount(
+    await expect(await navEntry(running.page, 'Play sets')).toHaveCount(
       PLAY_SETS_READY ? 1 : 0
     )
     expect(running.consoleErrors).toEqual([])

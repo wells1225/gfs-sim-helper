@@ -1091,7 +1091,7 @@ describe('maker:install after the rebase onto auto-fix', FILE_IO_TEST, () => {
     const { file, base } = await installedEntry(w)
     await writeFile(file, JSON.stringify({ ...base, action: 'repair-resource-cfg', groupId: null, groupLabel: null }))
     expect((await readJournalStrict(w.journalDir)).ok).toBe(true)
-    for (const issue of ['crashing', 'broken-ui', 'mods-not-showing', 'world-select-loop', 'other']) {
+    for (const issue of ['crashing', 'broken-ui', 'mods-not-showing', 'world-select-loop', 'other', 'after-update']) {
       await writeFile(file, JSON.stringify({ ...base, origin: { by: 'auto-fix', runId: 'run-1', issue } }))
       expect((await readJournalStrict(w.journalDir)).ok).toBe(true)
     }

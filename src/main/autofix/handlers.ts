@@ -83,6 +83,38 @@ function expiredWithNoScan(issue: AutoFixIssue): AutoFixPlanPreview {
   return { ...emptyPreview(issue), aiPreviewText: null, aiUsed: true, aiExplanation: AI_PREVIEW_EXPIRED }
 }
 
+export type AutoFixRunRefused = Extract<AutoFixRunOutcome, { status: 'refused' }>
+
+/**
+ * Runs a held plan under the one-at-a-time lock, after the start-up recovery, refusing while a 50/50 test runs.
+ * autofix:run and patchday:set-aside both come through here, so the two can never drift.
+ *
+ * The order is fixed: lock, recovery, 50/50 check, then resolve() (the caller's request check and plan look-up),
+ * then the run, then afterRun (still inside the lock, so a queued second run of the same plan sees what the first
+ * one left). resolve() and afterRun must not await.
+ */
+export function runHeldAutoFixPlan(
+  ctx: AppContext,
+  resolve: () => StoredAutoFixPlan | AutoFixRunRefused,
+  afterRun?: (plan: StoredAutoFixPlan, outcome: AutoFixRunOutcome) => void
+): Promise<AutoFixRunOutcome> {
+  return oneAtATime(ctx, async () => {
+    await ctx.startupRecovery()
+    if (await isFiftyFiftyRunning(ctx.paths.stateDir)) {
+      return { status: 'refused', refusal: { why: 'fifty-fifty-running' } }
+    }
+    const resolved = resolve()
+    if ('status' in resolved) return resolved
+    try {
+      const outcome = await executeAutoFixPlan(ctx, resolved, (progress) => ctx.emit(progress))
+      afterRun?.(resolved, outcome)
+      return outcome
+    } catch {
+      return { status: 'refused', refusal: { why: 'not-started' } }
+    }
+  })
+}
+
 export function autoFixHandlers(ctx: AppContext): Handlers<AutoFixChannel> {
   const plans = new Map<string, StoredAutoFixPlan>()
 
@@ -147,30 +179,26 @@ export function autoFixHandlers(ctx: AppContext): Handlers<AutoFixChannel> {
     },
 
     'autofix:run'(req): Promise<AutoFixRunOutcome> {
-      return oneAtATime(ctx, async () => {
-        await ctx.startupRecovery()
-        if (await isFiftyFiftyRunning(ctx.paths.stateDir)) {
-          return { status: 'refused', refusal: { why: 'fifty-fifty-running' } }
-        }
-        const planId = req && typeof req === 'object' ? (req as { planId?: unknown }).planId : undefined
-        if (typeof planId !== 'string' || planId.length === 0) {
-          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'unknown-finding' } }
-        }
-        const stored = plans.get(planId)
-        if (!stored) {
-          return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
-        }
-        try {
-          const outcome = await executeAutoFixPlan(ctx, stored, (progress) => ctx.emit(progress))
+      return runHeldAutoFixPlan(
+        ctx,
+        () => {
+          const planId = req && typeof req === 'object' ? (req as { planId?: unknown }).planId : undefined
+          if (typeof planId !== 'string' || planId.length === 0) {
+            return { status: 'refused', refusal: { why: 'out-of-date', detail: 'unknown-finding' } }
+          }
+          const stored = plans.get(planId)
+          if (!stored) {
+            return { status: 'refused', refusal: { why: 'out-of-date', detail: 'file-changed' } }
+          }
+          return stored
+        },
+        (stored, outcome) => {
           // Keep the stored plan on retryable refusals (e.g. game-running) so she can close the game and click again.
           if (outcome.status !== 'refused') {
-            plans.delete(planId)
+            plans.delete(stored.planId)
           }
-          return outcome
-        } catch {
-          return { status: 'refused', refusal: { why: 'not-started' } }
         }
-      })
+      )
     },
 
     'autofix:undo-run'(req): Promise<AutoFixUndoOutcome> {

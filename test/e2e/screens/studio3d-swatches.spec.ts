@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Studio3dAddonStatus, Studio3dPreviewMesh, Studio3dProject } from '../../../src/shared/model.ts'
-import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, type LaunchedApp, openScreen, shoot, stubIpc } from '../support/app.ts'
 
 const PR_SLUG = 'studio3d-swatches'
 
@@ -82,7 +82,7 @@ function rugMesh(): Studio3dPreviewMesh {
 
 async function openStudio(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+  await openScreen(running.page, 'Make furniture')
   await expect(running.page.getByRole('heading', { name: 'Make furniture', exact: true })).toBeVisible()
 }
 
