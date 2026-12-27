@@ -2,6 +2,12 @@ import type { PlaySet, PlaySetMember, PlaySetPlan } from '../../shared/corebundl
 import type { JournalEntry, ModGroup, RelPath } from '../../shared/model.ts'
 import { sameFolder } from '../autofix/index.ts'
 
+interface CleanupReturn {
+  setAsideAt: number
+  undoneAt: number
+  bytes: number
+}
+
 /** One group that is set aside now, from the journal: every done disable-group entry for it, newest first. */
 export interface HeldGroup {
   groupId: string
@@ -10,6 +16,8 @@ export interface HeldGroup {
   playSetEntryIds: string[]
   /** Applied move sources under Mods/ held by those play-set entries (deduped, case-insensitive). */
   playSetFiles: RelPath[]
+  /** First active play-set hold and the folder's shared index of files returned by Clean-up Undo. */
+  cleanup?: { heldSince: number; byPath: ReadonlyMap<string, CleanupReturn> }
   /** True when any other origin (fix, auto-fix, 50/50, ...) holds it too: then a play set never moves it. */
   heldByHer: boolean
 }
@@ -37,6 +45,29 @@ function relPathUnderMods(folderPath: string, filePath: string): RelPath | null 
   return rel.length > 0 ? rel : null
 }
 
+/** Clean-up entries have no group id. Replay them oldest first so a later move cancels an earlier Undo. */
+function cleanupReturns(journal: readonly JournalEntry[], folderPath: string): Map<string, CleanupReturn> {
+  const byPath = new Map<string, CleanupReturn>()
+  for (let i = journal.length - 1; i >= 0; i--) {
+    const entry = journal[i]!
+    if (entry.action !== 'set-aside-files' || !sameFolder(entry.folderPath, folderPath)) continue
+    const setAsideAt = Date.parse(entry.at)
+    const undoneAt = entry.status === 'undone' && entry.undoneAt ? Date.parse(entry.undoneAt) : null
+    for (const step of entry.steps) {
+      if (step.kind !== 'move') continue
+      const rel = relPathUnderMods(folderPath, step.from)
+      if (rel === null) continue
+      const key = relPathKey(rel)
+      if (entry.origin.by !== 'play-set' && undoneAt !== null && step.state === 'reverted') {
+        byPath.set(key, { setAsideAt, undoneAt, bytes: step.bytes })
+      } else {
+        byPath.delete(key)
+      }
+    }
+  }
+  return byPath
+}
+
 /**
  * Every group set aside in this folder now, read from the journal (the truth; the state file is only a hint).
  * `journal` is newest first, as listJournal gives it.
@@ -44,6 +75,7 @@ function relPathUnderMods(folderPath: string, filePath: string): RelPath | null 
 export function heldGroups(journal: readonly JournalEntry[], folderPath: string): HeldGroup[] {
   const byId = new Map<string, HeldGroup>()
   const seenFiles = new Map<string, Set<string>>()
+  const returned = cleanupReturns(journal, folderPath)
   for (const entry of journal) {
     if (entry.action !== 'disable-group' || entry.status !== 'done' || entry.groupId === null) continue
     if (!sameFolder(entry.folderPath, folderPath)) continue
@@ -60,6 +92,8 @@ export function heldGroups(journal: readonly JournalEntry[], folderPath: string)
     }
     if (entry.origin.by === 'play-set') {
       held.playSetEntryIds.push(entry.id)
+      // Newest first, so the last entry gives the start of this hold.
+      if (returned.size > 0) held.cleanup = { heldSince: Date.parse(entry.at), byPath: returned }
       let keys = seenFiles.get(entry.groupId)
       if (!keys) {
         keys = new Set<string>()
@@ -91,15 +125,28 @@ function member(groupId: string, label: string): PlaySetMember {
   return { groupId, label }
 }
 
+/** Only files already away at switch-off and returned since can explain a partial group (P10). */
+function onlyCleanupReturns(held: HeldGroup, current: ModGroup): boolean {
+  if (!held.cleanup || held.playSetFiles.length === 0 || current.files.length === 0) return false
+  const { heldSince, byPath } = held.cleanup
+  let bytes = 0
+  for (const path of current.files) {
+    const file = byPath.get(relPathKey(path))
+    if (!file || !(file.setAsideAt < heldSince && heldSince < file.undoneAt)) return false
+    bytes += file.bytes
+  }
+  return bytes === current.bytes
+}
+
 /**
  * The pure plan for switching to `set` (plan §5.4.3), from the scan's groups in Mods and what the journal holds.
  * - toSetAside: in Mods now, off in the set (and not held by her or reinstalled).
- * - toPutBack: held only by a play set, not off in the set, and none of its held files are back in Mods.
+ * - toPutBack: held only by a play set, not off in the set, and not reinstalled.
  * - leftAlone: held by any origin other than a play set. Never moved, either way.
  * - missing: in the set, neither in Mods nor held.
  * - newSince: in Mods, in neither list of the set. They stay on.
- * - reinstalled: held by a play set and at least one held file is back in Mods at its old path. The Mods copy wins;
- *   the held copy stays in holding.
+ * - reinstalled: any held path is back, or the group is in Mods unless Clean-up Undo explains every file.
+ *   The Mods copy wins even when an update changed filenames.
  */
 export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly HeldGroup[], set: PlaySet): PlaySetWork {
   const inMods = new Map(groupsInMods.map((g) => [g.id, g]))
@@ -131,10 +178,8 @@ export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly He
       continue
     }
     const now = inMods.get(h.groupId)
-    const heldFiles = h.playSetFiles
-    const isReinstalled =
-      heldFiles.length > 0 ? heldFiles.some((f) => modsFileKeys.has(relPathKey(f))) : now !== undefined
-    if (isReinstalled) {
+    const heldPathIsBack = h.playSetFiles.some((f) => modsFileKeys.has(relPathKey(f)))
+    if (heldPathIsBack || (now && !onlyCleanupReturns(h, now))) {
       plan.reinstalled.push(member(h.groupId, now?.label ?? h.label))
       reinstalledIds.add(h.groupId)
       continue
@@ -151,8 +196,7 @@ export function planPlaySet(groupsInMods: readonly ModGroup[], held: readonly He
     const h = heldById.get(group.id)
     if (h) {
       if (h.heldByHer || reinstalledIds.has(group.id) || putBackIds.has(group.id)) continue
-      // Held only by a play set (with no overlapping file in Mods) and OFF in the target set:
-      // set aside the remaining files now in Mods under a second play-set entry.
+      // Still OFF in the target set: set aside the files returned by Clean-up Undo.
       if (offIds.has(group.id)) {
         plan.toSetAside.push(member(group.id, group.label))
         setAside.push(group)
