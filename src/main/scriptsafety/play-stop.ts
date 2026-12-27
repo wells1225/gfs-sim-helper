@@ -37,8 +37,8 @@ async function readActiveFolderPath(stateDir: string): Promise<string | null> {
 /**
  * Pillar 2 Play stop check (§5.2.5).
  * Reads `ctx.session.scan?.scriptSafety` (falling back to the last known session risky list for the active folder if
- * a fix cleared `ctx.session.scan`), verifies the active folder matches, and `stat`s listed files in `Mods/` before
- * capping the returned list at `CORE_CAPS.maxRiskyShown`.
+ * a fix cleared `ctx.session.scan`), verifies the active folder matches, and `stat`s listed files in `Mods/`
+ * until `CORE_CAPS.maxRiskyShown` files are confirmed present or the list runs out.
  * Never rescans and always fails open (`[]`) on any error.
  */
 export async function riskyNow(ctx: AppContext, options: RiskyNowOptions = {}): Promise<RiskyScript[]> {
