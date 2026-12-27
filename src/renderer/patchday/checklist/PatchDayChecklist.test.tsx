@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PATCH_DAY_COPY } from '../../../shared/copy/patchday.ts'
 import type { AutoFixPlanPreview, FixCall, SaveCopy, Scan, WaitingOnMod } from '../../../shared/model.ts'
 import {
@@ -14,6 +14,7 @@ import {
 import { sampleJournalEntry, sampleScan } from '../../../shared/testing/sample.ts'
 import { ApiProvider } from '../../api.tsx'
 import { NavProvider, useNav } from '../../nav.tsx'
+import { getPatchGuardStore } from '../../patchguard/store.ts'
 import { SessionProvider } from '../../session.tsx'
 import { fakeApi, type FakeApi, type FakeApiAnswers } from '../../testing/fake-api.ts'
 import { PatchDayChecklist } from './index.tsx'
@@ -137,6 +138,8 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
     expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(0)
     expect(api.calls.filter((c) => c.channel === 'patchguard:seen')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Play without mods today' })).not.toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'playsets:mods-off')).toHaveLength(0)
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
   })
 
@@ -474,6 +477,7 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(skipApi.calls.filter((c) => c.channel === 'patchday:ack')).toEqual([
       { channel: 'patchday:ack', req: { ack: 'skip-caches' } }
     ])
+    expect(skipApi.calls.filter((c) => c.channel === 'patchguard:watch')).toHaveLength(1)
   })
 
   it('Step 4 prompts when caches are stale, plays without patchguard:seen, and finishes with all-done ack', async () => {
@@ -506,12 +510,26 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     })
     expect(api.calls.filter((c) => c.channel === 'patchguard:seen')).toHaveLength(0)
     expect(api.calls.filter((c) => c.channel === 'fix:apply')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'playsets:mods-off')).toHaveLength(0)
 
     // "All good, I'm done" sends patchday:ack { ack: 'all-done' }
+    const loadWatch = vi.spyOn(getPatchGuardStore(api), 'loadWatch')
     await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
     expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toEqual([
       { channel: 'patchday:ack', req: { ack: 'all-done' } }
     ])
+    expect(loadWatch).toHaveBeenCalledExactlyOnceWith(true)
+  })
+
+  it('keeps the current update watch when the all-done acknowledgement is refused', async () => {
+    const user = userEvent.setup()
+    const api = renderChecklist(sampleScan(), {
+      'patchday:ack': { ok: false, refusal: { why: 'no-episode' } }
+    })
+
+    await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+    expect(await screen.findByText(PATCH_DAY_COPY.finishRefused)).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'patchguard:watch')).toHaveLength(1)
   })
 
   it('Step 5 renders waiting rows, CurseForge lag note, and Turn all N back on for updated rows only', async () => {
@@ -605,6 +623,7 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
         { channel: 'patchguard:play', req: { ignoreUpdate: true } }
       ])
     })
+    expect(api.calls.filter((c) => c.channel === 'playsets:mods-off')).toHaveLength(0)
 
     cleanup()
 

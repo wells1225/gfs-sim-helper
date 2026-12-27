@@ -92,11 +92,6 @@ export const PATCH_DAY_COPY = {
     'Your mods changed since the caches were made. Clearing them first can stop odd pictures and slow loading.',
   clearAndPlayButton: 'Clear and play',
   playAnywayButton: 'Play anyway',
-  playWithoutModsButton: 'Play without mods today',
-  playWithoutModsConfirmTitle: 'Play without mods today?',
-  playWithoutModsConfirmBody:
-    'This moves your mods aside for today and can be undone with one click. If you load a save that uses mods and then save it, things from those mods can be lost. We keep a copy of your saves first.',
-  playWithoutModsConfirmYes: 'Turn mods off for today',
   howDidItGoHeading: 'How did it go?',
   allDoneButton: "All good, I'm done",
   somethingWrongButton: "Something's wrong",

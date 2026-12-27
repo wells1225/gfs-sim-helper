@@ -69,7 +69,6 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     cacheResult,
     openPageNotice,
     finishRefused,
-    modsOffNotice,
     waitingNotice,
     waitingBusyId,
     confirmClear,
@@ -86,7 +85,6 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     handleSkipCaches,
     handlePlay,
     handleClearAndPlay,
-    handlePlayWithoutMods,
     handleAllDone,
     handleTurnBackOn,
     handlePutBackAll,
@@ -337,7 +335,6 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
                 step={playStep}
                 isNext={nextStepId === 'played'}
                 episodeOpen={episodeOpen}
-                hasScan={scan !== null}
                 cachesNeedClear={cacheStep.state === 'not-yet'}
                 cacheFindingId={cacheFindingId}
                 disabled={isBusy || guardState.starting || savingCopy || !store}
@@ -346,10 +343,8 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
                 isBusy={isBusy}
                 loadFailed={loadFailed}
                 finishRefused={finishRefused}
-                modsOffNotice={modsOffNotice}
                 onPlay={handlePlay}
                 onClearAndPlay={handleClearAndPlay}
-                onPlayWithoutMods={handlePlayWithoutMods}
                 onAllDone={handleAllDone}
               />
 

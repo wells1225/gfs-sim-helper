@@ -13,7 +13,6 @@ import {
   type PatchDayStepId
 } from '../../../shared/patchday.ts'
 import { useOptionalApi } from '../../fixes/optional-api.ts'
-import { refusalMessage } from '../../fixes/words.ts'
 import { usePatchGuardStore } from '../../patchguard/store.ts'
 import { useSession } from '../../session.tsx'
 import { sameFolder, type WaitingNotice } from '../parts/script-items.ts'
@@ -64,7 +63,6 @@ export function usePatchDayChecklist(enabled: boolean) {
   const [cacheResult, setCacheResult] = useState<CacheStepResult | null>(null)
   const [openPageNotice, setOpenPageNotice] = useState<string | null>(null)
   const [finishRefused, setFinishRefused] = useState(false)
-  const [modsOffNotice, setModsOffNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [waitingNotice, setWaitingNotice] = useState<WaitingNotice | null>(null)
   const [confirmClear, setConfirmClear] = useState<WaitingOnMod | null>(null)
 
@@ -335,6 +333,7 @@ export function usePatchDayChecklist(enabled: boolean) {
       if (ack === 'all-done') setFinishRefused(false)
       try {
         const answer = await actions.ack(ack)
+        if (answer.ok && ack === 'all-done') void store?.loadWatch(true)
         if (!mountedRef.current) return false
         if (answer.ok) {
           setState(answer.value)
@@ -350,7 +349,7 @@ export function usePatchDayChecklist(enabled: boolean) {
         if (mountedRef.current) setAckBusy(false)
       }
     },
-    [actions]
+    [actions, store]
   )
 
   const handleClearCaches = useCallback(
@@ -410,37 +409,6 @@ export function usePatchDayChecklist(enabled: boolean) {
     },
     [handleClearCaches, handlePlay]
   )
-
-  const handlePlayWithoutMods = useCallback(async () => {
-    if (!actions || !scanId || busyRef.current) return
-    busyRef.current = true
-    setPlayBusy(true)
-    setModsOffNotice(null)
-    try {
-      const outcome = await actions.playWithoutMods(scanId)
-      if (!mountedRef.current) return
-      if (outcome.ok) {
-        setModsOffNotice({
-          tone: 'ok',
-          text: 'Your mods are set aside for today. You can turn them back on anytime from Play sets or History.'
-        })
-        await loadAll()
-      } else {
-        const detail =
-          outcome.refusal.why === 'fix'
-            ? refusalMessage(outcome.refusal.refusal).detail
-            : 'Could not turn mods off right now. Nothing was changed.'
-        setModsOffNotice({ tone: 'warn', text: detail })
-      }
-    } catch {
-      if (mountedRef.current) {
-        setModsOffNotice({ tone: 'warn', text: 'Could not turn mods off right now. Nothing was changed.' })
-      }
-    } finally {
-      busyRef.current = false
-      if (mountedRef.current) setPlayBusy(false)
-    }
-  }, [actions, scanId, loadAll])
 
   const handleTurnBackOn = useCallback(
     async (mod: WaitingOnMod) => {
@@ -573,7 +541,6 @@ export function usePatchDayChecklist(enabled: boolean) {
     cacheResult,
     openPageNotice,
     finishRefused,
-    modsOffNotice,
     waitingNotice,
     waitingBusyId,
     confirmClear,
@@ -601,7 +568,6 @@ export function usePatchDayChecklist(enabled: boolean) {
     },
     handlePlay,
     handleClearAndPlay,
-    handlePlayWithoutMods,
     handleAllDone: async () => {
       await sendAck('all-done')
     },
