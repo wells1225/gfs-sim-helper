@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { DisabledGroup, JournalEntry, StartupRecovery } from '../../../src/shared/model.ts'
 import { SAMPLE_SHA_A, SAMPLE_SHA_B, sampleJournalEntry, sampleScan } from '../../../src/shared/testing/sample.ts'
-import { launchApp, openScreen, shoot, stubIpc, type StubIpcMap } from '../support/app.ts'
+import { inOrder, launchApp, openScreen, shoot, stubIpc, type StubIpcMap } from '../support/app.ts'
 
 const PR_SLUG = 'pr-10-fixes'
 
@@ -224,6 +224,67 @@ test('branch shot: history-undone', async () => {
 
     expect(running.consoleErrors).toEqual([])
     await shoot(running.page, PR_SLUG, 'history-undone')
+  } finally {
+    await running.close()
+  }
+})
+
+test('History can undo another change through the Undone toast', async () => {
+  const running = await launchApp()
+  try {
+    const { page } = running
+    const entries = buildHistoryEntries().slice(0, 2)
+    await stubIpc(running.app, {
+      'journal:recovery': NOTHING_RECOVERED,
+      'journal:list': entries,
+      'journal:undo': inOrder(
+        entries.map((entry) => ({ status: 'done', entry: { ...entry, status: 'undone' } }) as const)
+      ),
+      'backup:summary': NO_BACKUPS_SUMMARY
+    })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 960, height: 700 })
+    await openScreen(page, 'History')
+    const history = page.locator('main')
+    const undo = history.getByRole('button', { name: 'Undo', exact: true })
+    await undo.first().click()
+    await expect(undo).toHaveCount(1)
+    const toast = page.locator('[data-sonner-toast]').filter({ hasText: entries[0]!.summary })
+    await expect(toast).toHaveCSS('opacity', '1')
+
+    // Reproduce a short window with the next Undo button directly under the notification.
+    const button = (await undo.boundingBox())!
+    const x = button.x + button.width / 2
+    const y = button.y + button.height / 2
+    await page.setViewportSize({ width: 960, height: Math.round(y + 64) })
+    const box = (await toast.boundingBox())!
+    expect(x).toBeGreaterThan(box.x)
+    expect(x).toBeLessThan(box.x + box.width)
+    expect(y).toBeGreaterThan(box.y)
+    expect(y).toBeLessThan(box.y + box.height)
+
+    // A single physical click can't retry after the toast times out.
+    await page.mouse.click(x, y)
+    await expect(history.getByText('Undone', { exact: true })).toHaveCount(2)
+    await expect(toast).toBeVisible()
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})
+
+test('the Undo button on a fix toast still works', async () => {
+  const entry = buildHistoryEntries()[1]!
+  const { running } = await openCheckUp({
+    'fix:apply': { status: 'done', entry },
+    'journal:undo': { status: 'done', entry: { ...entry, status: 'undone' } }
+  })
+  try {
+    const { page } = running
+    await page.getByRole('button', { name: 'Turn mods back on' }).click()
+    await page.locator('[data-sonner-toast]').getByRole('button', { name: 'Undo' }).click()
+    await expect(page.locator('main').getByText('Undone. Put back the way it was.')).toBeVisible()
+    expect(running.consoleErrors).toEqual([])
   } finally {
     await running.close()
   }

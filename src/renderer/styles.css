@@ -781,7 +781,17 @@
   transition: transform 80ms linear;
 }
 
-/* Sonner toast polish: preserve Sonner's own transform: var(--y) stacking/positioning; only tune easing & undo button */
+/* Hovering Sonner pauses dismissal. Let clicks reach the screen beneath the stack. */
+[data-sonner-toaster] {
+  pointer-events: none;
+}
+
+/* Only live buttons receive clicks. Sonner hides the contents of collapsed cards with opacity. */
+[data-sonner-toast][data-visible='true'][data-removed='false']:is([data-front='true'], [data-expanded='true']) button {
+  pointer-events: auto;
+}
+
+/* Preserve Sonner's own transform: var(--y) stacking/positioning. */
 [data-sonner-toast] {
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, height 260ms ease, box-shadow 200ms ease !important;
 }
