@@ -708,7 +708,7 @@ export function buildDeterministicAutoFixPlan(
   const prioritizedFiftyGroupIds = prioritizeSmartFiftyGroups(scan)
   const hasUndoableSteps = steps.some((s) => s.preview.undoable)
   const hasCacheClear = steps.some((s) => !s.preview.undoable)
-  const canOfferAi = steps.length === 0 && canOfferAiKey
+  const canOfferAi = steps.length === 0 && canOfferAiKey && issue !== 'after-update'
   // Built once: the text she is shown and the text her consent covers are the same string.
   const opaquePrompt = canOfferAi ? buildOpaqueAiPrompt(scan, issue, redact) : null
   const aiPreviewText = opaquePrompt?.text ?? null

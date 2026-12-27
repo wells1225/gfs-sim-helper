@@ -1,7 +1,6 @@
 // @vitest-environment node
-// v0.11.0 "Patch Day" contract tests (docs/plan/v0.11.0-patch-day.md §Contract tests). C3b (the AI deny line for
-// 'after-update' in buildDeterministicAutoFixPlan) is added with Fable's follow-up commit, not here. C14-C16's renderer
-// half lives in src/renderer/shell/hubs.test.ts (a main test may not import renderer code).
+// v0.11.0 "Patch Day" contract tests (docs/plan/v0.11.0-patch-day.md §Contract tests).
+// C14 lives in src/renderer/shell/hubs.test.ts (a main test may not import renderer code).
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -563,6 +562,14 @@ describe('v0.11.0 contract (docs/plan/v0.11.0-patch-day.md)', () => {
     const table = install.match(/const\s+AUTO_FIX_ISSUES\s*:[^=]*=\s*\{([\s\S]*?)\}/)
     expect(table).not.toBeNull()
     expect(table![1]).toMatch(/'after-update'\s*:\s*true/)
+  })
+
+  it("C3b: 'after-update' never offers AI or prepares consent even with an AI key and no steps", () => {
+    const plan = buildDeterministicAutoFixPlan(sampleScan(), 'after-update', 'p-1', true)
+    expect(plan.steps).toEqual([])
+    expect(plan.preview.canOfferAi).toBe(false)
+    expect(plan.preview.aiPreviewText).toBeNull()
+    expect(plan.aiConsent).toBeNull()
   })
 
   it("C4: autofix/handlers.ts VALID_ISSUES does not hold 'after-update'", async () => {
