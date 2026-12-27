@@ -10,6 +10,7 @@ import { createElectronCredentialEncryption } from './assist/credential-encrypti
 import { collectHandlers, registerIpc } from './ipc.ts'
 import { createContext, createRecoveryQuitGuard, updaterKeepOutOf, type RecoveryQuitGuard } from './services.ts'
 import { createUpdater } from './update/updater.ts'
+import { clampWindowBounds } from './window-bounds.ts'
 
 const LIGHT_BG = '#FAF9F6'
 const DARK_BG = '#171B1A'
@@ -61,15 +62,13 @@ function isAppWindowEvent(event: IpcMainInvokeEvent): boolean {
 }
 
 function createWindow(): BrowserWindow {
-  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize
-  const width = Math.max(500, Math.min(960, workWidth))
-  const height = Math.max(520, Math.min(700, workHeight))
+  const { width, height, minWidth, minHeight } = clampWindowBounds(screen.getPrimaryDisplay().workAreaSize)
 
   const win = new BrowserWindow({
     width,
     height,
-    minWidth: 500,
-    minHeight: 520,
+    minWidth,
+    minHeight,
     show: false,
     backgroundColor: themeBackgroundColor(),
     icon: appIconPath(__dirname),
