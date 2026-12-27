@@ -45,7 +45,7 @@ export function PlayButton({
 
   return (
     <>
-      <Button size="sm" disabled={state.starting} onClick={() => void store.play(false).then(afterPlay)}>
+      <Button className="rounded-full px-6 font-semibold" disabled={state.starting} onClick={() => void store.play(false).then(afterPlay)}>
         {state.starting ? (
           <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
         ) : (

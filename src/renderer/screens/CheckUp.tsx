@@ -395,7 +395,7 @@ export function CheckUp() {
         </Alert>
       )}
 
-      <Alert variant={verdict.variant} className="p-5">
+      <Alert variant={verdict.variant} className="rounded-2xl p-5 shadow-paper">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-1 items-start gap-3">
             {verdict.variant === 'ok' ? (
@@ -404,7 +404,7 @@ export function CheckUp() {
               <VerdictIcon className="mt-0.5 size-6 shrink-0" strokeWidth={1.75} />
             )}
             <div className="flex flex-col gap-1">
-              <h1 className="text-lg font-bold leading-snug">{verdict.headline}</h1>
+              <h1 className="font-display text-2xl font-bold leading-snug">{verdict.headline}</h1>
               <p className="text-sm opacity-95">{verdict.subtext}</p>
             </div>
           </div>
@@ -467,7 +467,7 @@ export function CheckUp() {
           <section key={group.severity} className="flex flex-col gap-3">
             <div className="flex items-center gap-2">
               <GroupIcon className={`size-5 ${group.iconColor}`} strokeWidth={1.75} />
-              <h2 className="text-base font-bold tracking-tight text-foreground">{group.heading}</h2>
+              <h2 className="font-display text-xl font-bold tracking-tight text-foreground">{group.heading}</h2>
               <CountPop value={group.items.length}>
                 <Badge variant="secondary" className="tabular-nums">
                   {group.items.length}

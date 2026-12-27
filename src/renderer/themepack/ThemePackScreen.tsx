@@ -258,7 +258,7 @@ export function ThemePackScreen() {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Theme Packs</h1>
+          <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Theme Packs</h1>
           <p className="text-[0.9375rem] text-muted-foreground">
             Make your own little pack: a few pieces of furniture or decor, and the gameplay that goes with them. Sims Helper
             checks every pack for safety and makes a backup before adding it to your game.

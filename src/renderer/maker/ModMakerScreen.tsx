@@ -650,7 +650,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
     return (
       <main className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Make a mod</h1>
+          <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Make a mod</h1>
           <p className="flex items-center gap-2 text-[0.9375rem] text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
             Loading Mod Maker…

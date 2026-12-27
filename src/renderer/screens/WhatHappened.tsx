@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUpRight,
   ChevronRight,
   CircleX,
   FolderOpen,
@@ -12,7 +14,13 @@ import {
   RefreshCw,
   type LucideIcon
 } from 'lucide-react'
-import type { Symptom } from '../../shared/model.ts'
+import { useRef } from 'react'
+import { CC_INSPECTOR_READY, STUDIO3D_READY, THEMEPACK_READY, type Symptom } from '../../shared/model.ts'
+import { BotanicalSprig, KeepsakeSprite, ReadingNookVignette } from '../components/CottageMotifs.tsx'
+import { Badge } from '../components/ui/badge.tsx'
+import { FIXES_READY } from '../fixes/feature.ts'
+import { MAKER_READY } from '../maker/feature.ts'
+import { SAVE_COPIES_READY } from '../savecopies/feature.ts'
 import { Button } from '../components/ui/button.tsx'
 import { useNav } from '../nav.tsx'
 import { PlaySetsHomeCard } from '../playsets/index.tsx'
@@ -78,6 +86,7 @@ const SYMPTOM_OPTIONS: readonly SymptomOption[] = [
 
 export function WhatHappened() {
   const { go } = useNav()
+  const problems = useRef<HTMLHeadingElement>(null)
   const { scan, setSymptom, setScan } = useSession()
   const priority = scan?.findings.find(f => f.severity === 'stop') ?? scan?.findings.find(f => f.severity === 'warn')
 
@@ -88,29 +97,128 @@ export function WhatHappened() {
   }
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-4">
-      <section className="grid gap-2 rounded-xl border bg-card p-4" aria-label="Your next step">
-        <p className="font-semibold">{scan ? 'Your last check-up' : 'Welcome, Lila'}</p>
-        <p className="text-sm text-muted-foreground">
-          {scan ? priority?.title ?? 'No urgent findings in this check-up. Some issues can go undetected.'
-            : 'Start with a check-up. After a good session, remember your working setup so you can compare it later.'}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => scan ? go({screen: 'check-up'}) : handleChoose('not-sure')}>
-            {scan ? 'Review results' : 'Check my game'}
-          </Button>
-          <Button variant="outline" onClick={() => go({screen:'save-copies'})}>Protect my saves</Button>
-          <Button variant="outline" onClick={() => go({screen:'mods'})}>Manage my mods</Button>
+    <main className="flex min-w-0 flex-col gap-5">
+      <section
+        aria-label="Your next step"
+        className="grid items-center gap-3 rounded-2xl border bg-card p-4 shadow-paper md:grid-cols-[1.25fr_0.95fr] md:p-5 md:pl-7"
+      >
+        <div className="flex min-w-0 flex-col items-start gap-2.5">
+          {scan && <Badge variant="blush">Latest check-up</Badge>}
+          <h1 className="font-display text-3xl font-bold leading-tight tracking-tight sm:text-4xl">
+            {scan ? 'Your last check-up' : 'Welcome, Lila'}
+          </h1>
+          <p className="text-[0.9375rem] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {scan ? priority?.title ?? 'No urgent findings in this check-up. Some issues can go undetected.'
+              : 'Start with a check-up. After a good session, remember your working setup so you can compare it later.'}
+          </p>
+          <div className="grid w-full grid-cols-2 gap-2 pt-0.5">
+            <Button onClick={() => scan ? go({ screen: 'check-up' }) : handleChoose('not-sure')}>
+              {scan ? 'Review results' : 'Check my game'}
+            </Button>
+            <Button
+              variant="ghost"
+              className="text-primary"
+              onClick={() => {
+                problems.current?.focus({ preventScroll: true })
+                problems.current?.scrollIntoView?.({ block: 'start' })
+              }}
+            >
+              Pick a problem
+              <ArrowDown aria-hidden="true" />
+            </Button>
+            {SAVE_COPIES_READY && (
+              <Button variant="outline" onClick={() => go({ screen: 'save-copies' })}>Protect my saves</Button>
+            )}
+            {FIXES_READY && (
+              <Button variant="outline" onClick={() => go({ screen: 'mods' })}>Manage my mods</Button>
+            )}
+          </div>
         </div>
+        <ReadingNookVignette />
       </section>
+
+      {(STUDIO3D_READY || THEMEPACK_READY || CC_INSPECTOR_READY || MAKER_READY) && (
+        <section aria-label="Cozy ideas for today" className="grid gap-2.5">
+          <h2 className="font-display text-2xl font-semibold">Cozy ideas for today</h2>
+          <div className="grid gap-2.5 md:grid-cols-3">
+            {STUDIO3D_READY && (
+              <button
+                type="button"
+                className="story-bookmark border-blush-border bg-blush-soft text-blush-foreground"
+                onClick={() => go({ screen: 'studio3d' })}
+              >
+                <KeepsakeSprite kind="portrait" />
+                <span className="story-bookmark-body">
+                  <strong>Frame a family screenshot</strong>
+                  <span className="story-bookmark-desc">
+                    Turn your own photo into framed wall art or a rug.
+                  </span>
+                  <span className="story-bookmark-cta">
+                    Make furniture
+                    <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  </span>
+                </span>
+              </button>
+            )}
+            {THEMEPACK_READY && (
+              <button
+                type="button"
+                className="story-bookmark border-primary/25 bg-accent text-accent-foreground"
+                onClick={() => go({ screen: 'theme-packs' })}
+              >
+                <KeepsakeSprite kind="chair" />
+                <span className="story-bookmark-body">
+                  <strong>Plan a room theme pack</strong>
+                  <span className="story-bookmark-desc">
+                    Build a small set of matching decor and gameplay.
+                  </span>
+                  <span className="story-bookmark-cta">
+                    Theme Packs
+                    <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  </span>
+                </span>
+              </button>
+            )}
+            {(CC_INSPECTOR_READY || MAKER_READY) && (
+              <button
+                type="button"
+                className="story-bookmark border-honey-border bg-honey-soft text-foreground"
+                onClick={() => go(CC_INSPECTOR_READY ? { screen: 'cc-inspector' } : { screen: 'mod-maker' })}
+              >
+                <KeepsakeSprite kind="dress" />
+                <span className="story-bookmark-body">
+                  <strong>{CC_INSPECTOR_READY ? 'Browse custom content' : 'Make a family mod'}</strong>
+                  <span className="story-bookmark-desc">
+                    {CC_INSPECTOR_READY
+                      ? 'Sort outfits, decor, and library items in one view.'
+                      : 'Describe a custom gameplay mod in plain words.'}
+                  </span>
+                  <span className="story-bookmark-cta">
+                    {CC_INSPECTOR_READY ? 'Custom content' : 'Make a mod'}
+                    <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  </span>
+                </span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      <div className="flex items-center gap-3" aria-hidden="true">
+        <span className="h-px flex-1 bg-border" />
+        <BotanicalSprig />
+        <span className="h-px flex-1 bg-border" />
+      </div>
       <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">What happened?</h1>
+        <h2 ref={problems} tabIndex={-1} className="scroll-mt-4 font-display text-3xl font-bold tracking-tight text-foreground">
+          What happened?
+        </h2>
         <p className="text-muted-foreground">
           Pick the closest match and we&apos;ll run a calm, read-only check-up on your mods folder.
         </p>
       </div>
 
-      <div className="flex flex-col gap-2">
+      <div className="grid gap-3 sm:grid-cols-2">
         {SYMPTOM_OPTIONS.map((option) => {
           const Icon = option.icon
           return (
@@ -118,7 +226,7 @@ export function WhatHappened() {
               key={option.id}
               type="button"
               onClick={() => handleChoose(option.id)}
-              className="group flex w-full cursor-pointer items-center gap-3.5 rounded-xl border border-border bg-card px-4 py-3 text-left text-card-foreground shadow-xs hover:border-primary/50 hover:bg-accent/50"
+              className="group flex w-full cursor-pointer items-center gap-3.5 rounded-xl border border-border bg-card p-4 text-left text-card-foreground shadow-paper transition-colors hover:border-primary/50 hover:bg-accent/50 focus-visible:outline-ring"
             >
               <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground group-hover:bg-primary group-hover:text-primary-foreground">
                 <Icon className="size-5" strokeWidth={1.75} />
@@ -130,7 +238,7 @@ export function WhatHappened() {
               </span>
 
               <ChevronRight
-                className="size-5 shrink-0 text-muted-foreground group-hover:translate-x-0.5 group-hover:text-foreground"
+                className="size-5 shrink-0 text-muted-foreground group-hover:text-foreground"
                 strokeWidth={1.75}
               />
             </button>
@@ -141,9 +249,9 @@ export function WhatHappened() {
       <button
         type="button"
         onClick={() => go({ screen: 'patch-day' })}
-        className="group flex w-full cursor-pointer items-center gap-3.5 rounded-xl border border-dashed border-border bg-transparent px-4 py-3 text-left hover:border-primary/50 hover:bg-accent/30"
+        className="group flex w-full cursor-pointer items-center gap-3.5 rounded-xl border border-honey-border bg-honey-soft p-4 text-left hover:border-honey focus-visible:outline-ring"
       >
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-card text-foreground">
           <RefreshCw className="size-5" strokeWidth={1.75} />
         </span>
         <span className="flex flex-1 flex-col gap-0.5">

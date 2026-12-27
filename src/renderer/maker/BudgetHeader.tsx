@@ -26,7 +26,7 @@ export function BudgetHeader({ status, busy, onRefresh, onOpenKeySetup, onAskTyl
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Make a mod</h1>
+          <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Make a mod</h1>
           <p className="text-[0.9375rem] text-muted-foreground">
             Describe a gameplay, moodlet, trait, or speed mod in your own words. Sims Helper checks it for safety and
             makes a backup before installing.

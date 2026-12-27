@@ -291,7 +291,7 @@ export function FiftyFiftyScreen() {
       {busy && <MoveProgress fallback={busy} progress={progress} />}
       {inProgress && (
         <div>
-          <Button variant="link" className="h-auto p-0 text-muted-foreground" onClick={() => setAsking(true)} disabled={locked}>
+          <Button variant="link" className="min-h-0 p-0 text-muted-foreground" onClick={() => setAsking(true)} disabled={locked}>
             Stop the test
           </Button>
         </div>

@@ -395,7 +395,7 @@ export function ModsScreen() {
           <h1
             ref={headingRef}
             tabIndex={-1}
-            className="text-2xl font-semibold tracking-tight text-foreground outline-none"
+            className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground outline-none"
           >
             Your mods
           </h1>

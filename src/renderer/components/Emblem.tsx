@@ -29,7 +29,7 @@ export function Emblem({ className, ...props }: ComponentProps<'svg'>) {
       />
       <path
         d="M32 29.5C32.4 33.6 33.4 34.6 37.5 35C33.4 35.4 32.4 36.4 32 40.5C31.6 36.4 30.6 35.4 26.5 35C30.6 34.6 31.6 33.6 32 29.5Z"
-        fill="currentColor"
+        className="fill-honey"
       />
     </svg>
   )

@@ -1,6 +1,25 @@
 import { expect, test } from '@playwright/test'
 import { launchApp } from './support/app.ts'
 
+test('a family screenshot opens the first picture step from a scrolled narrow Home', async () => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    const { page } = running
+    await page.setViewportSize({ width: 500, height: 520 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.getByRole('button', { name: 'Skip setup for now' }).click()
+    const idea = page.getByRole('button', { name: /Frame a family screenshot/ })
+    await idea.scrollIntoViewIfNeeded()
+    await idea.click()
+    await expect(page.getByRole('heading', { name: 'Make furniture' })).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('button', { name: 'Choose a picture' })).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('radio', { name: 'Wall painting' })).toBeChecked()
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})
+
 test('first window greets Lila and About shows the dedication and disclaimer', async () => {
   const running = await launchApp({ fixture: 'clean' })
   try {

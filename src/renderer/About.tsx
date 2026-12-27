@@ -1,5 +1,6 @@
 import { ArrowRight, Compass, Heart, PauseCircle, ShieldCheck, Sparkles } from 'lucide-react'
 import { APP_TITLE, DEDICATION } from '../shared/app'
+import { BotanicalSprig } from './components/CottageMotifs.tsx'
 import { Emblem } from './components/Emblem.tsx'
 import { Badge } from './components/ui/badge.tsx'
 import { Button } from './components/ui/button.tsx'
@@ -23,10 +24,14 @@ export function About() {
     <main className="mx-auto flex max-w-xl flex-col gap-4 py-6">
       <Card className="gap-5 p-7 text-center">
         <CardHeader className="items-center gap-3">
-          <Emblem className="size-16" />
-          <CardTitle className="text-2xl font-bold tracking-tight">{APP_TITLE}</CardTitle>
-          <p className="inline-flex items-center gap-1.5 text-base font-medium text-primary">
-            <Heart className="size-4" strokeWidth={1.75} />
+          <div className="flex items-center gap-3">
+            <BotanicalSprig />
+            <Emblem className="size-16" />
+            <BotanicalSprig className="-scale-x-100" />
+          </div>
+          <CardTitle className="font-display text-3xl font-bold tracking-tight">{APP_TITLE}</CardTitle>
+          <p className="inline-flex items-center gap-1.5 text-base font-medium text-blush-foreground">
+            <Heart className="size-4 fill-blush text-blush" strokeWidth={1.75} />
             {DEDICATION}
           </p>
         </CardHeader>

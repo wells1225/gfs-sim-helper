@@ -247,7 +247,7 @@ export function AnswerStep({
         </Button>
       </div>
       <div>
-        <Button variant="link" className="h-auto p-0 text-muted-foreground" onClick={() => onAnswer('not-sure')} disabled={locked}>
+        <Button variant="link" className="min-h-0 p-0 text-muted-foreground" onClick={() => onAnswer('not-sure')} disabled={locked}>
           {copy.notSureLabel}
         </Button>
       </div>
