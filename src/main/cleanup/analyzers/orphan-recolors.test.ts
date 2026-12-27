@@ -96,6 +96,12 @@ function makePkg(
   }
 }
 
+function analyzePackages(packages: PackageAnalysisInput[], eaMeshes: bigint[] = []) {
+  const eaIndex = makeEaIndex(eaMeshes)
+  const analysis = analyzeCcCollection({ packages, tray: EMPTY_TRAY, eaIndex, truncated: false })
+  return analyzeOrphanRecolors({ packages, analysis, eaIndex, gameVersion: '1.130.0.1000' })
+}
+
 describe('analyzeOrphanRecolors & evaluateCleanupEligibility', () => {
   it('groups missing-mesh recolors by missing mesh key and skips EA-index & Mods mesh hits', () => {
     const eaMesh = 0x000000010000aaaan
@@ -141,6 +147,78 @@ describe('analyzeOrphanRecolors & evaluateCleanupEligibility', () => {
     expect(group.recolorRelPaths).toEqual(['CreatorA/orphan-1.package', 'CreatorA/orphan-2.package'])
     // Missing-mesh packages are never pre-selected.
     expect(group.packages.every((p) => p.preselected === false && p.batchEligible === true)).toBe(true)
+  })
+
+  it('reports an orphan but keeps its nine working siblings out of batch cleanup', () => {
+    const workingMesh = 0x10000aaaan
+    const pkg = makePkg('CreatorA/mixed.package', [
+      makeCasItem(1n, [0x10000ccccn]),
+      ...Array.from({ length: 9 }, (_, i) => makeCasItem(BigInt(i + 2), [workingMesh]))
+    ])
+    const res = analyzePackages([pkg], [workingMesh])
+
+    expect(res.totalOrphanItems).toBe(1)
+    expect(res.groups[0]!.packages[0]).toMatchObject({ itemCount: 1, batchEligible: false, preselected: false })
+    expect(res.groups[0]!.batchEligiblePackageCount).toBe(0)
+  })
+
+  it('cannot count the same orphan twice to qualify a mixed package', () => {
+    const eaIndex = makeEaIndex([0x10000aaaan])
+    const packages = [
+      makePkg('CreatorA/mixed.package', [makeCasItem(1n, [0x10000ccccn]), makeCasItem(2n, [0x10000aaaan])])
+    ]
+    const analysis = analyzeCcCollection({ packages, tray: EMPTY_TRAY, eaIndex, truncated: false })
+    analysis.items.push(analysis.items[0]!)
+    const res = analyzeOrphanRecolors({ packages, analysis, eaIndex, gameVersion: '1.130.0.1000' })
+
+    expect(res.groups[0]!.packages[0]).toMatchObject({ itemCount: 1, batchEligible: false })
+    expect(res.totalOrphanItems).toBe(1)
+  })
+
+  it('blocks an orphan packaged with an undecoded CAS item without blocking other packages', () => {
+    const missingMesh = 0x10000ccccn
+    const res = analyzePackages([
+      makePkg('CreatorA/partial.package', [makeCasItem(1n, [missingMesh]), makeCasItem(2n, [], false)]),
+      makePkg('CreatorA/orphan.package', [makeCasItem(3n, [missingMesh])])
+    ])
+
+    expect(res.groups[0]!.packages.map((pkg) => pkg.batchEligible)).toEqual([false, true])
+    expect(res.groups[0]!.batchEligiblePackageCount).toBe(1)
+  })
+
+  it('requires a complete package decode even when every listed item has decoded mesh refs', () => {
+    const pkg = makePkg('CreatorA/partial-object.package', [
+      { ...makeCasItem(1n, [0x10000ccccn]), kind: 'object' }
+    ])
+    // The object definition decoded, but the catalog resource did not.
+    pkg.inspected.allItemsDecoded = false
+    const res = analyzePackages([pkg])
+
+    expect(res.groups[0]!.packages[0]!.batchEligible).toBe(false)
+  })
+
+  it('allows a fully orphaned package across different missing mesh groups', () => {
+    const res = analyzePackages([
+      makePkg('CreatorA/orphans.package', [makeCasItem(1n, [0x10000ccccn]), makeCasItem(2n, [0x10000ddddn])])
+    ])
+
+    expect(res.totalOrphanPackages).toBe(1)
+    expect(res.groups).toHaveLength(2)
+    for (const group of res.groups) {
+      expect(group.packages[0]).toMatchObject({ itemCount: 1, batchEligible: true, preselected: false })
+    }
+  })
+
+  it.each(['unreadable', 'broken'] as const)('turns off missing-mesh results when a provider is %s', (read) => {
+    const res = analyzePackages([
+      makePkg('CreatorA/recolor.package', [makeCasItem(1n, [0x10000ccccn])]),
+      makePkg('CreatorA/provider.package', [], { read })
+    ])
+
+    expect(res.meshCheck).toEqual({ state: 'off', why: 'decoder-unsure' })
+    expect(res.groups).toEqual([])
+    expect(res.totalOrphanItems).toBe(0)
+    expect(res.totalOrphanPackages).toBe(0)
   })
 
   it('fails closed on incomplete EA index, G7 game-version mismatch, and defense-in-depth EA-index hit', () => {

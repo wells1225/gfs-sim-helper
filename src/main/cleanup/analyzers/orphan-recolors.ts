@@ -211,8 +211,9 @@ function offResult(why: Extract<CcCheckState, { state: 'off' }>['why'], mayNeedS
  * - Requires `analysis.meshCheck.state === 'on'`
  * - Requires `eaIndex.status === 'complete'`
  * - G7: Requires non-empty matching `eaIndex.gameVersion === gameVersion`
- * - Requires non-truncated scan with no `too-big` / `skipped` / `itemsTruncated` packages
+ * - Requires a complete scan in which every package was read successfully
  * - Defense-in-depth: skips any item whose non-zero mesh ref matches `eaIndex.tables` or a Mods mesh
+ * - Only fully decoded packages with every item confirmed orphaned can be batch-eligible
  * - Never marks possible skin-detail / overlay packages batch-eligible or pre-selected
  */
 export function analyzeOrphanRecolors(input: {
@@ -251,6 +252,8 @@ export function analyzeOrphanRecolors(input: {
     if (ins.read === 'too-big' || ins.read === 'skipped' || ins.itemsTruncated) {
       return offResult('too-many', mayNeedSetAsideMesh)
     }
+    // An unreadable or broken package could supply a mesh that appears to be missing.
+    if (ins.read !== 'ok') return offResult('decoder-unsure', mayNeedSetAsideMesh)
     for (const mesh of ins.suppliedMeshes) {
       modsSuppliedMeshes.add(meshLookupKey(mesh.type, mesh.instance))
     }
@@ -272,7 +275,7 @@ export function analyzeOrphanRecolors(input: {
 
   let totalOrphanItems = 0
   let skippedEaHitCount = 0
-  const distinctOrphanPkgs = new Set<number>()
+  const orphanItemsByPkg = new Map<number, Set<number>>()
 
   for (const analyzedItem of input.analysis.items) {
     if (!analyzedItem.health.includes('missing-mesh')) continue
@@ -304,6 +307,15 @@ export function analyzeOrphanRecolors(input: {
       continue
     }
 
+    // Batch cleanup moves a whole file. Count distinct verified items across all mesh groups.
+    let orphanItems = orphanItemsByPkg.get(analyzedItem.packageIndex)
+    if (!orphanItems) {
+      orphanItems = new Set<number>()
+      orphanItemsByPkg.set(analyzedItem.packageIndex, orphanItems)
+    }
+    if (orphanItems.has(analyzedItem.itemIndexInPackage)) continue
+    orphanItems.add(analyzedItem.itemIndexInPackage)
+
     const firstMissing = nonZeroRefs[0]!
     const key = displayMeshKey(firstMissing.type, firstMissing.instance)
     let bucket = groupBuckets.get(key)
@@ -325,7 +337,6 @@ export function analyzeOrphanRecolors(input: {
       (bucket.pkgItemCounts.get(analyzedItem.packageIndex) ?? 0) + 1
     )
     totalOrphanItems += 1
-    distinctOrphanPkgs.add(analyzedItem.packageIndex)
   }
 
   const groups: OrphanRecolorGroup[] = []
@@ -335,8 +346,10 @@ export function analyzeOrphanRecolors(input: {
       const pkg = input.packages[pkgIdx]!
       const possibleOverlay = overlayByPkg[pkgIdx] ?? false
       const partOfScriptMod = pkg.groupHasScript
+      const allItemsOrphaned =
+        pkg.inspected.allItemsDecoded && orphanItemsByPkg.get(pkgIdx)?.size === pkg.inspected.items.length
       const elig = evaluateCleanupEligibility({
-        verdict: 'missing-mesh',
+        verdict: allItemsOrphaned ? 'missing-mesh' : null,
         possibleOverlay,
         partOfScriptMod
       })
@@ -377,7 +390,7 @@ export function analyzeOrphanRecolors(input: {
     meshCheck: { state: 'on' },
     groups,
     totalOrphanItems,
-    totalOrphanPackages: distinctOrphanPkgs.size,
+    totalOrphanPackages: orphanItemsByPkg.size,
     skippedEaHitCount,
     mayNeedSetAsideMesh
   }
