@@ -3,11 +3,14 @@
 import { lstat, readdir, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { CC_CAPS, CC_TYPES } from '../../shared/ccinspector.ts'
-import { mapWithReaderLimit, readPackageIndexFromHandle, withPackageFile } from './package/reader.ts'
+import { mapWithReaderLimit, scanPackageIndexFromHandle, withPackageFile } from './package/reader.ts'
 
 const EA_CLIENT_PATTERN = /^client.*build.*\.package$/i
 const BASE_CLIENT_REL = 'data/client/clientfullbuild0.package'
 const MAX_WALK_DEPTH = 4
+const DISCOVER_STAT_CONCURRENCY = 8
+const INITIAL_BUCKET_CAPACITY = 256
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
 
 export const EA_INDEXED_TYPES = [
   CC_TYPES.CASP,
@@ -19,8 +22,6 @@ export const EA_INDEXED_TYPES = [
 ] as const
 
 export type EaIndexedType = (typeof EA_INDEXED_TYPES)[number]
-
-const EA_TYPE_SET = new Set<number>(EA_INDEXED_TYPES)
 
 export interface EaKeyTables {
   readonly casp: BigUint64Array
@@ -45,21 +46,51 @@ export type EaIndexResult =
       why: 'no-game-files' | 'game-files-unreadable' | 'too-many'
     }
 
-function sortUniqueBigUint64(values: readonly bigint[]): BigUint64Array {
-  if (values.length === 0) return new BigUint64Array(0)
-  const arr = new BigUint64Array(values.length)
-  for (let i = 0; i < values.length; i += 1) {
-    arr[i] = BigInt.asUintN(64, values[i]!)
-  }
-  arr.sort()
-  let unique = 1
-  for (let i = 1; i < arr.length; i += 1) {
-    if (arr[i] !== arr[unique - 1]) {
-      arr[unique] = arr[i]!
-      unique += 1
+/** Growable 64-bit unsigned key bucket backed by a BigUint64Array + Uint32Array alias (zero BigInt boxing). */
+class BigUint64Bucket {
+  private u64 = new BigUint64Array(0)
+  private u32 = new Uint32Array(0)
+  private length = 0
+
+  pushPair(instHigh: number, instLow: number): void {
+    const idx = this.length
+    if (idx === this.u64.length) {
+      const nextCap = this.u64.length === 0 ? INITIAL_BUCKET_CAPACITY : this.u64.length * 2
+      const nextU64 = new BigUint64Array(nextCap)
+      if (idx > 0) nextU64.set(this.u64)
+      this.u64 = nextU64
+      this.u32 = new Uint32Array(nextU64.buffer)
     }
+    const off = idx * 2
+    if (IS_LITTLE_ENDIAN) {
+      this.u32[off] = instLow
+      this.u32[off + 1] = instHigh
+    } else {
+      this.u32[off] = instHigh
+      this.u32[off + 1] = instLow
+    }
+    this.length = idx + 1
   }
-  return unique === arr.length ? arr : arr.slice(0, unique)
+
+  toSortedUnique(): BigUint64Array {
+    const len = this.length
+    if (len === 0) return new BigUint64Array(0)
+    const active = this.u64.subarray(0, len)
+    active.sort()
+    const u32 = this.u32
+    let unique = 1
+    for (let i = 1; i < len; i += 1) {
+      const cur = i * 2
+      const prev = (unique - 1) * 2
+      if (u32[cur] !== u32[prev] || u32[cur + 1] !== u32[prev + 1]) {
+        const dst = unique * 2
+        u32[dst] = u32[cur]!
+        u32[dst + 1] = u32[cur + 1]!
+        unique += 1
+      }
+    }
+    return unique === this.u64.length ? this.u64 : this.u64.slice(0, unique)
+  }
 }
 
 function binarySearchBigUint64(sorted: BigUint64Array, target: bigint): boolean {
@@ -95,6 +126,42 @@ export function hasEaKey(tables: EaKeyTables, type: number, instance: bigint): b
   }
 }
 
+interface EntryStatInfo {
+  isFile(): boolean
+  isDirectory(): boolean
+  isSymbolicLink(): boolean
+}
+
+async function lstatDirectoryEntries(
+  dir: string,
+  names: readonly string[],
+  signal?: AbortSignal
+): Promise<Array<EntryStatInfo | null>> {
+  const results = new Array<EntryStatInfo | null>(names.length).fill(null)
+  let nextIndex = 0
+
+  async function worker(): Promise<void> {
+    while (!signal?.aborted) {
+      const idx = nextIndex
+      if (idx >= names.length) return
+      nextIndex += 1
+      try {
+        results[idx] = await lstat(join(dir, names[idx]!))
+      } catch {
+        results[idx] = null
+      }
+    }
+  }
+
+  const workers: Promise<void>[] = []
+  const count = Math.min(DISCOVER_STAT_CONCURRENCY, names.length)
+  for (let i = 0; i < count; i += 1) {
+    workers.push(worker())
+  }
+  await Promise.all(workers)
+  return results
+}
+
 interface DiscoveredPackages {
   files: string[]
   hasBaseClientFullBuild0: boolean
@@ -122,14 +189,14 @@ async function discoverEaPackages(
       return
     }
     names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    const stats = await lstatDirectoryEntries(dir, names, signal)
 
-    for (const name of names) {
+    for (let i = 0; i < names.length; i += 1) {
       if (signal?.aborted || hitPackageCap) return
+      const name = names[i]!
       const full = join(dir, name)
-      let info: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }
-      try {
-        info = await lstat(full)
-      } catch {
+      const info = stats[i]
+      if (!info) {
         unreadable = true
         continue
       }
@@ -214,14 +281,12 @@ export async function buildEaKeyIndex(
     return { status: 'unavailable', why: 'game-files-unreadable' }
   }
 
-  const buckets: Record<EaIndexedType, bigint[]> = {
-    [CC_TYPES.CASP]: [],
-    [CC_TYPES.COBJ]: [],
-    [CC_TYPES.OBJD]: [],
-    [CC_TYPES.GEOM]: [],
-    [CC_TYPES.MODL]: [],
-    [CC_TYPES.MLOD]: []
-  }
+  const caspBucket = new BigUint64Bucket()
+  const cobjBucket = new BigUint64Bucket()
+  const objdBucket = new BigUint64Bucket()
+  const geomBucket = new BigUint64Bucket()
+  const modlBucket = new BigUint64Bucket()
+  const mlodBucket = new BigUint64Bucket()
 
   let totalKept = 0
   let hitKeyCap = false
@@ -237,7 +302,45 @@ export async function buildEaKeyIndex(
       discovered.files,
       async (filePath) => {
         if (ac.signal.aborted) return
-        const res = await withPackageFile(filePath, (fh) => readPackageIndexFromHandle(fh, maxEntries))
+        const res = await withPackageFile(filePath, (fh) =>
+          scanPackageIndexFromHandle(
+            fh,
+            (type, _group, instHigh, instLow) => {
+              let bucket: BigUint64Bucket
+              switch (type) {
+                case CC_TYPES.CASP:
+                  bucket = caspBucket
+                  break
+                case CC_TYPES.COBJ:
+                  bucket = cobjBucket
+                  break
+                case CC_TYPES.OBJD:
+                  bucket = objdBucket
+                  break
+                case CC_TYPES.GEOM:
+                  bucket = geomBucket
+                  break
+                case CC_TYPES.MODL:
+                  bucket = modlBucket
+                  break
+                case CC_TYPES.MLOD:
+                  bucket = mlodBucket
+                  break
+                default:
+                  return
+              }
+              if (hitKeyCap || ac.signal.aborted) return
+              if (totalKept >= maxEaKeys) {
+                hitKeyCap = true
+                ac.abort()
+                return
+              }
+              totalKept += 1
+              bucket.pushPair(instHigh, instLow)
+            },
+            maxEntries
+          )
+        )
         if (!res.ok) {
           readFailed = true
           ac.abort()
@@ -254,16 +357,6 @@ export async function buildEaKeyIndex(
           ac.abort()
           return
         }
-        for (const entry of idx.entries) {
-          if (!EA_TYPE_SET.has(entry.type)) continue
-          totalKept += 1
-          if (totalKept > maxEaKeys) {
-            hitKeyCap = true
-            ac.abort()
-            return
-          }
-          buckets[entry.type as EaIndexedType].push(entry.instance)
-        }
       },
       { signal: ac.signal }
     )
@@ -279,12 +372,12 @@ export async function buildEaKeyIndex(
   }
 
   const tables: EaKeyTables = {
-    casp: sortUniqueBigUint64(buckets[CC_TYPES.CASP]),
-    cobj: sortUniqueBigUint64(buckets[CC_TYPES.COBJ]),
-    objd: sortUniqueBigUint64(buckets[CC_TYPES.OBJD]),
-    geom: sortUniqueBigUint64(buckets[CC_TYPES.GEOM]),
-    modl: sortUniqueBigUint64(buckets[CC_TYPES.MODL]),
-    mlod: sortUniqueBigUint64(buckets[CC_TYPES.MLOD])
+    casp: caspBucket.toSortedUnique(),
+    cobj: cobjBucket.toSortedUnique(),
+    objd: objdBucket.toSortedUnique(),
+    geom: geomBucket.toSortedUnique(),
+    modl: modlBucket.toSortedUnique(),
+    mlod: mlodBucket.toSortedUnique()
   }
 
   if (tables.geom.length < minEaGeomKeys) {

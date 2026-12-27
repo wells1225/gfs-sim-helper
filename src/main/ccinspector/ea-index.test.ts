@@ -109,4 +109,70 @@ describe('buildEaKeyIndex & EaKeyIndexCache (§4.6)', () => {
       why: 'game-files-unreadable'
     })
   })
+
+  it('grows BigUint64Array buckets across >256 keys with high-bit uint64 instances, deduplicates, and scans many pack dirs', async () => {
+    const install = await makeTempDir('cc-ea-grow-')
+    await mkdir(join(install, 'Data', 'Client'), { recursive: true })
+    for (let i = 1; i <= 12; i += 1) {
+      const packDir = join(install, `EP${String(i).padStart(2, '0')}`)
+      await mkdir(packDir, { recursive: true })
+      await writeFile(join(packDir, 'SimulationFullBuild0.package'), writeDbpf({ keys: [] }))
+    }
+
+    const keys: Array<{ type: number; group: number; instance: bigint }> = []
+    // Add 320 GEOM keys (forcing bucket growth past initial capacity 256) in reverse order with duplicates & boundary uint64s
+    const boundaryInstances = [0n, 1n, 0x00000000ffffffffn, 0x8000000000000000n, 0xfedcba9887654321n, 0xffffffffffffffffn]
+    for (const inst of boundaryInstances) {
+      keys.push({ type: CC_TYPES.GEOM, group: 0, instance: inst })
+      keys.push({ type: CC_TYPES.GEOM, group: 0, instance: inst }) // duplicate
+    }
+    for (let i = 320; i >= 1; i -= 1) {
+      keys.push({ type: CC_TYPES.GEOM, group: 0, instance: (BigInt(0x80000000 + i) << 32n) | BigInt(i * 7) })
+    }
+    // Non-EA entries should be ignored completely
+    for (let i = 0; i < 50; i += 1) {
+      keys.push({ type: CC_TYPES.STBL, group: 0, instance: BigInt(i + 1) })
+    }
+
+    await writeFile(join(install, 'Data', 'Client', 'ClientFullBuild0.package'), writeDbpf({ keys }))
+
+    const res = await buildEaKeyIndex(install, '1.130.60.1030', { minEaGeomKeys: 300 })
+    expect(res.status).toBe('complete')
+    if (res.status === 'complete') {
+      expect(res.packageCount).toBe(1)
+      expect(res.tables.geom.length).toBe(320 + boundaryInstances.length)
+      expect(res.totalKeys).toBe(320 + boundaryInstances.length)
+      // Verify strict ascending order
+      for (let i = 1; i < res.tables.geom.length; i += 1) {
+        expect(res.tables.geom[i]! > res.tables.geom[i - 1]!).toBe(true)
+      }
+      for (const inst of boundaryInstances) {
+        expect(hasEaKey(res.tables, CC_TYPES.GEOM, inst)).toBe(true)
+      }
+      expect(hasEaKey(res.tables, CC_TYPES.GEOM, 0x7fffffffffffffffn)).toBe(false)
+    }
+  })
+
+  it('enforces maxEaKeys synchronously across concurrent EA package scans', async () => {
+    const install = await makeTempDir('cc-ea-cap-')
+    await mkdir(join(install, 'Data', 'Client'), { recursive: true })
+
+    for (let pkg = 0; pkg < 6; pkg += 1) {
+      const keys = Array.from({ length: 10 }, (_, idx) => ({
+        type: CC_TYPES.GEOM,
+        group: 0,
+        instance: BigInt(pkg * 100 + idx + 1)
+      }))
+      await writeFile(join(install, 'Data', 'Client', `ClientFullBuild${pkg}.package`), writeDbpf({ keys }))
+    }
+
+    const atCap = await buildEaKeyIndex(install, '1.130.60.1030', { minEaGeomKeys: 60, maxEaKeys: 60 })
+    expect(atCap.status).toBe('complete')
+    if (atCap.status === 'complete') {
+      expect(atCap.totalKeys).toBe(60)
+    }
+
+    const overCap = await buildEaKeyIndex(install, '1.130.60.1030', { minEaGeomKeys: 10, maxEaKeys: 59 })
+    expect(overCap).toEqual({ status: 'unavailable', why: 'too-many' })
+  })
 })

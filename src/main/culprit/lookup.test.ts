@@ -71,7 +71,7 @@ describe('lookUpProbes', () => {
 
   it('skips a package over CORE_CAPS.maxIndexEntries as uncertain', async () => {
     const big = await pkg('big.package', [{ type: 1, instance: 0x8e6a3f0c1a2b3c4dn }])
-    vi.spyOn(reader, 'readPackageIndexFromHandle').mockResolvedValue({
+    vi.spyOn(reader, 'scanPackageIndexFromHandle').mockResolvedValue({
       status: 'too-big',
       entryCount: CORE_CAPS.maxIndexEntries + 1
     })
@@ -103,7 +103,7 @@ describe('lookUpProbes', () => {
     const a = await pkg('a.package', [{ type: 1, instance: 0x8e6a3f0c1a2b3c4dn }])
     const probes = [{ id: 'x', instance: 0x8e6a3f0c1a2b3c4dn, type: null }]
     await lookUpProbes({ modsDir, packages: [a], probes })
-    const spy = vi.spyOn(reader, 'readPackageIndexFromHandle')
+    const spy = vi.spyOn(reader, 'scanPackageIndexFromHandle')
     const again = await lookUpProbes({ modsDir, packages: [a], probes })
     expect(spy).not.toHaveBeenCalled()
     expect(again.status === 'done' && again.matches.has('a.package')).toBe(true)
@@ -116,7 +116,7 @@ describe('lookUpProbes', () => {
     const probes = [{ id: 'x', instance: 0x8e6a3f0c1a2b3c4dn, type: null }]
     await lookUpProbes({ modsDir, packages: [{ ...a, sha256: 'hash-v1' }], probes })
 
-    const spy = vi.spyOn(reader, 'readPackageIndexFromHandle')
+    const spy = vi.spyOn(reader, 'scanPackageIndexFromHandle')
     // Same path/size/mtime but different sha256 -> cache miss, re-reads index
     await lookUpProbes({ modsDir, packages: [{ ...a, sha256: 'hash-v2' }], probes })
     expect(spy).toHaveBeenCalledTimes(1)
@@ -145,5 +145,25 @@ describe('lookUpProbes', () => {
     await pkg('transient.package', [{ type: 1, instance: 0x8e6a3f0c1a2b3c4dn }])
     const nowPresent = await lookUpProbes({ modsDir, packages: [transient], probes })
     expect(nowPresent.status === 'done' && nowPresent.matches.has('transient.package')).toBe(true)
+  })
+
+  it('distinguishes probes sharing instLow with different instHigh and matches high-bit-set uint64 instances', async () => {
+    const a = await pkg('a.package', [
+      { type: 0xc0db5ae7, instance: 0xfedcba9812345678n },
+      { type: 0x0333406c, instance: 0x0000000112345678n }
+    ])
+    const res = await lookUpProbes({
+      modsDir,
+      packages: [a],
+      probes: [
+        { id: 'match-high-bit', instance: 0xfedcba9812345678n, type: 0xc0db5ae7 },
+        { id: 'same-low-diff-high', instance: 0x0000000212345678n, type: null },
+        { id: 'match-second', instance: 0x0000000112345678n, type: null }
+      ]
+    })
+    expect(res.status).toBe('done')
+    if (res.status === 'done') {
+      expect([...res.matches.get('a.package')!].sort()).toEqual(['match-high-bit', 'match-second'])
+    }
   })
 })
