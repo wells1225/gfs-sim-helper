@@ -781,14 +781,11 @@
   transition: transform 80ms linear;
 }
 
-/* Hovering Sonner pauses dismissal. Let clicks reach the screen beneath the stack. */
-[data-sonner-toaster] {
+/* Let clicks through read-only stacks. If any visible toast has a button, Sonner needs
+   hover on the whole stack, including the gaps, to keep older actions reachable. */
+[data-sonner-toaster]:not(:has([data-sonner-toast][data-visible='true'][data-removed='false'] button))
+  [data-sonner-toast] {
   pointer-events: none;
-}
-
-/* Only live buttons receive clicks. Sonner hides the contents of collapsed cards with opacity. */
-[data-sonner-toast][data-visible='true'][data-removed='false']:is([data-front='true'], [data-expanded='true']) button {
-  pointer-events: auto;
 }
 
 /* Preserve Sonner's own transform: var(--y) stacking/positioning. */

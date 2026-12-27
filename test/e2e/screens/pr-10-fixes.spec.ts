@@ -251,6 +251,7 @@ test('History can undo another change through the Undone toast', async () => {
     await expect(undo).toHaveCount(1)
     const toast = page.locator('[data-sonner-toast]').filter({ hasText: entries[0]!.summary })
     await expect(toast).toHaveCSS('opacity', '1')
+    await expect(toast).toHaveCSS('pointer-events', 'none')
 
     // Reproduce a short window with the next Undo button directly under the notification.
     const button = (await undo.boundingBox())!
@@ -273,7 +274,7 @@ test('History can undo another change through the Undone toast', async () => {
   }
 })
 
-test('the Undo button on a fix toast still works', async () => {
+test('hovering a fix toast keeps its Undo button available', async () => {
   const entry = buildHistoryEntries()[1]!
   const { running } = await openCheckUp({
     'fix:apply': { status: 'done', entry },
@@ -281,14 +282,83 @@ test('the Undo button on a fix toast still works', async () => {
   })
   try {
     const { page } = running
+    await page.clock.install()
     await page.getByRole('button', { name: 'Turn mods back on' }).click()
-    await page.locator('[data-sonner-toast]').getByRole('button', { name: 'Undo' }).click()
+    const toast = page.locator('[data-sonner-toast]')
+    await toast.getByText(entry.summary).hover()
+    await expect(toast).toHaveAttribute('data-expanded', 'true')
+    await page.clock.fastForward(8000) // Past the seven-second dismissal timer.
+    await expect(toast).toHaveAttribute('data-removed', 'false')
+    await toast.getByRole('button', { name: 'Undo' }).click()
     await expect(page.locator('main').getByText('Undone. Put back the way it was.')).toBeVisible()
     expect(running.consoleErrors).toEqual([])
   } finally {
     await running.close()
   }
 })
+
+for (const front of ['Undo', 'read-only']) {
+  test(`Mods can undo the older change by moving the mouse from the front ${front} toast`, async () => {
+    const hair = sampleJournalEntry({
+      action: 'disable-group',
+      groupId: 'dir:hair',
+      groupLabel: 'Hair',
+      summary: 'Set aside Hair'
+    })
+    const wardrobe = sampleJournalEntry({
+      id: '20261124-120600-d1',
+      action: 'disable-group',
+      groupId: 'cf:901234',
+      groupLabel: 'Wicked Wardrobe',
+      summary: 'Set aside Wicked Wardrobe'
+    })
+    const undos = front === 'Undo' ? [hair] : [wardrobe, hair]
+    const { running } = await openCheckUp({
+      'fix:apply': inOrder([hair, wardrobe].map((entry) => ({ status: 'done', entry }) as const)),
+      'journal:undo': inOrder(
+        undos.map((entry) => ({ status: 'done', entry: { ...entry, status: 'undone' } }) as const)
+      )
+    })
+    try {
+      const { page } = running
+      await openScreen(page, 'Your mods')
+      const toasts = page.locator('[data-sonner-toast]')
+      const older = toasts.filter({ hasText: hair.summary })
+      const newer = toasts.filter({ hasText: wardrobe.summary })
+      await page.getByRole('switch', { name: 'Set Hair aside' }).click()
+      await expect(older).toBeVisible()
+      await page.getByRole('switch', { name: 'Set Wicked Wardrobe aside' }).click()
+      await expect(newer).toHaveCSS('opacity', '1')
+
+      let start = newer.getByRole('button', { name: 'Undo' })
+      if (front === 'read-only') {
+        // Undoing the newest change leaves its confirmation in front of the older Undo.
+        await start.click()
+        await page.mouse.move(0, 0)
+        await expect(newer).toHaveCount(0)
+        start = toasts.filter({ hasText: 'Put Wicked Wardrobe back in Mods' })
+        await expect(start.getByRole('button')).toHaveCount(0)
+      }
+      await expect(older).toHaveAttribute('data-expanded', 'false')
+      await expect(start).toHaveCSS('opacity', '1')
+      const from = (await start.boundingBox())!
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await expect(older).toHaveAttribute('data-expanded', 'true')
+      await expect.poll(() => older.evaluate((toast) => toast.getAnimations().length)).toBe(0)
+
+      // Cross the gap in steps. A locator click can jump directly to the other button or retry.
+      const to = (await older.getByRole('button', { name: 'Undo' }).boundingBox())!
+      const x = to.x + to.width / 2
+      const y = to.y + to.height / 2
+      await page.mouse.move(x, y, { steps: 12 })
+      await page.mouse.click(x, y)
+      await expect(page.getByRole('switch', { name: 'Set Hair aside' })).toBeChecked()
+      expect(running.consoleErrors).toEqual([])
+    } finally {
+      await running.close()
+    }
+  })
+}
 
 test('branch shot: recovery-notice', async () => {
   const running = await launchApp()
