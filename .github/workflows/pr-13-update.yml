@@ -47,6 +47,14 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Cache Electron and electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ runner.os }}-electron-builder-${{ hashFiles('package-lock.json') }}-${{ hashFiles('electron-builder.yml') }}
+
       - name: Install dependencies
         run: npm ci
 

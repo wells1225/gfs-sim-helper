@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: studio3d-sandbox-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   # docs/research/studio3d-pins.md, section 1
   BLENDER_URL: https://download.blender.org/release/Blender5.2/blender-5.2.5-windows-x64.zip
@@ -26,9 +30,19 @@ env:
   BLENDER_BYTES: '405726688'
 
 jobs:
-  k2:
+  k2-sandbox:
+    name: k2-sandbox (${{ matrix.mode }})
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: runner-temp
+            root: '%RUNNER_TEMP%\k2'
+          # The app's tools and work folders live under %LOCALAPPDATA%, where the launcher's path rules are strictest.
+          - mode: localappdata
+            root: '%LOCALAPPDATA%\SimsHelperK2'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,14 +89,69 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unpack failed: $LASTEXITCODE" }
           "BLENDER_DIR=$(Join-Path $out 'blender-5.2.5-windows-x64')" >> $env:GITHUB_ENV
 
+      - name: Choose the K2 folder
+        shell: pwsh
+        env:
+          ROOT: ${{ matrix.root }}
+        run: |
+          "K2_ROOT=$([Environment]::ExpandEnvironmentVariables($env:ROOT))" >> $env:GITHUB_ENV
+
       - name: K2 - Blender inside the sandbox, three negative tests
         shell: pwsh
-        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:RUNNER_TEMP 'k2')
+        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root $env:K2_ROOT
 
-      # The app's tools and work folders live under %LOCALAPPDATA%, where the launcher's path rules are strictest.
-      - name: K2 again, under LOCALAPPDATA like the app's own folders
+      - name: Upload K2 summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k2-summary-${{ matrix.mode }}
+          path: ${{ env.K2_ROOT }}/k2-summary.json
+          if-no-files-found: warn
+
+  runner-tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build sandbox-run.exe
         shell: pwsh
-        run: ./native/sandbox-run/tests/k2.ps1 -Launcher native/sandbox-run/bin/sandbox-run.exe -BlenderDir $env:BLENDER_DIR -Root (Join-Path $env:LOCALAPPDATA 'SimsHelperK2')
+        run: ./native/sandbox-run/build.ps1
+
+      - name: Cache portable Blender
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blender-zip
+          key: blender-5.2.5-windows-x64-${{ env.BLENDER_SHA256 }}
+
+      - name: Download portable Blender
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'blender-zip'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          curl.exe -fsSL --retry 3 -o (Join-Path $dir 'blender.zip') $env:BLENDER_URL
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $LASTEXITCODE" }
+
+      - name: Check and unpack portable Blender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'blender-zip\blender.zip'
+          $bytes = (Get-Item $zip).Length
+          if ("$bytes" -ne $env:BLENDER_BYTES) { throw "Blender zip is $bytes bytes, pin says $env:BLENDER_BYTES" }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:BLENDER_SHA256) { throw "Blender zip SHA-256 $hash does not match the pin" }
+          $out = Join-Path $env:RUNNER_TEMP 'blender'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          tar.exe -xf $zip -C $out
+          if ($LASTEXITCODE -ne 0) { throw "unpack failed: $LASTEXITCODE" }
+          "BLENDER_DIR=$(Join-Path $out 'blender-5.2.5-windows-x64')" >> $env:GITHUB_ENV
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -99,23 +168,4 @@ jobs:
         env:
           SANDBOX_RUN_LIVE_DIR: ${{ github.workspace }}\native\sandbox-run\bin
           SANDBOX_RUN_LIVE_ROOT: ${{ runner.temp }}\live
-        run: npx vitest run src/main/studio3d/run
-
-      - name: Collect K2 summaries
-        if: always()
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'k2-summaries'
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $a = Join-Path $env:RUNNER_TEMP 'k2\k2-summary.json'
-          $b = Join-Path $env:LOCALAPPDATA 'SimsHelperK2\k2-summary.json'
-          if (Test-Path $a) { Copy-Item $a (Join-Path $out 'k2-runner-temp.json') }
-          if (Test-Path $b) { Copy-Item $b (Join-Path $out 'k2-localappdata.json') }
-
-      - name: Upload K2 summaries
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: k2-summary
-          path: ${{ runner.temp }}/k2-summaries/
-          if-no-files-found: warn
+        run: npx vitest run src/main/studio3d/run --maxWorkers=2
