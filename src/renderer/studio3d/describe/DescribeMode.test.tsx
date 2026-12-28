@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dCreatePreview, Studio3dCreateResult, Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
@@ -107,11 +107,18 @@ describe('DescribeMode', () => {
       'studio3d:qa-sheet': () => (++round === 1 ? { status: 'needs-qa', jobId: 's3d-1', projectId: PROJECT_ID, round: 2 } : { status: 'ready', project: project() })
     })
     await user.type(screen.getByLabelText('2. Describe it'), 'A tall blue vase')
+    await user.type(screen.getByLabelText('3. Name your creation'), 'My blue vase')
     await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
 
     const box = await screen.findByTestId('describe-preview')
     expect(box).toHaveTextContent('A tall blue vase')
     expect(box).toHaveTextContent('$1.37')
+    expect(box).toHaveTextContent(/estimated maximum.*\$1\.37.*checks and fixes/i)
+    expect(box).toHaveTextContent('$4 per creation')
+    expect(box).toHaveTextContent(/kind of object.*size limits.*building rules/i)
+    expect(box).toHaveTextContent(/up to two checks.*four views/i)
+    expect(box).toHaveTextContent(/code.*feedback/i)
+    expect(box).toHaveTextContent(/nothing from your game folder is sent/i)
     expect(box).not.toHaveTextContent(/only your words/i)
     expect(box).toHaveTextContent(/description.*kind.*building rules/i)
     expect(box).toHaveTextContent(/without another preview/i)
@@ -123,6 +130,8 @@ describe('DescribeMode', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create it' }))
     await waitFor(() => expect(created).toEqual([PROJECT_ID]))
+    expect(screen.getByLabelText('2. Describe it')).toHaveValue('')
+    expect(screen.getByLabelText('3. Name your creation')).toHaveValue('')
 
     const sent = api.calls.filter((c) => c.channel === 'studio3d:qa-sheet').map((c) => c.req as { jobId: string; round: number; png: Uint8Array })
     expect(sent.map((one) => [one.jobId, one.round])).toEqual([
@@ -217,6 +226,88 @@ describe('DescribeMode', () => {
     await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
     expect(await screen.findByTestId('describe-preview')).toHaveFocus()
     expect(api.calls.map((c) => c.channel)).toEqual(['studio3d:create-preview', 'studio3d:create-preview'])
+  })
+
+  it.each(['before', 'after'])('preserves an identical new idea when the old job finishes %s returning', async (timing) => {
+    const user = userEvent.setup()
+    let finish!: (result: Studio3dCreateResult) => void
+    let requests = 0
+    const api = fakeApi({
+      'studio3d:create-preview': () => preview({ id: 'request-' + ++requests }),
+      'studio3d:create': () => new Promise((resolve) => { finish = resolve })
+    })
+    const created = vi.fn()
+    const mount = () => render(
+      <ApiProvider value={api}>
+        <DescribeMode initialPrompt="A tall blue vase" onCreated={created} />
+      </ApiProvider>
+    )
+    const first = mount()
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    const create = screen.getByRole('button', { name: 'Create it' })
+    await act(async () => {
+      create.click()
+      create.click()
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByLabelText('2. Describe it')).toBeDisabled()
+    expect(screen.getByLabelText('3. Name your creation')).toBeDisabled()
+    expect(screen.getByRole('radio', { name: 'Floor plant' })).toBeDisabled()
+    first.unmount()
+
+    const complete = () => act(async () => finish({ status: 'ready', project: project() }))
+    if (timing === 'before') await complete()
+    mount()
+    const words = screen.getByLabelText('2. Describe it')
+    const title = screen.getByLabelText('3. Name your creation')
+    expect(words).toBeEnabled()
+    if (timing === 'after') {
+      expect(screen.getByRole('status')).toHaveTextContent(/edit your next idea/i)
+      expect(screen.queryByRole('button', { name: 'See what will be sent' })).toBeNull()
+      await user.type(title, 'Another vase')
+      await complete()
+      expect(title).toHaveValue('Another vase')
+      expect(title).toHaveFocus()
+    }
+    expect(created).toHaveBeenCalledWith(PROJECT_ID, true)
+    expect(words).toHaveValue('A tall blue vase')
+    expect(screen.queryByRole('button', { name: 'Create it' })).toBeNull()
+    expect(requests).toBe(1)
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    expect(await screen.findByTestId('describe-preview')).toHaveFocus()
+    expect(requests).toBe(2)
+    expect(api.calls.filter((call) => call.channel === 'studio3d:create').map((call) => call.req))
+      .toEqual([{ previewId: 'request-1' }])
+    await user.click(screen.getByRole('button', { name: 'Create it' }))
+    expect(api.calls.filter((call) => call.channel === 'studio3d:create').map((call) => call.req))
+      .toEqual([{ previewId: 'request-1' }, { previewId: 'request-2' }])
+    await complete()
+  })
+
+  it('shows a previous job failure without moving focus out of the next title', async () => {
+    const user = userEvent.setup()
+    let reject!: (error: Error) => void
+    const api = fakeApi({
+      'studio3d:create-preview': preview(),
+      'studio3d:create': () => new Promise((_resolve, fail) => { reject = fail })
+    })
+    const mount = (idea: string) => render(
+      <ApiProvider value={api}>
+        <DescribeMode initialPrompt={idea} onCreated={() => {}} />
+      </ApiProvider>
+    )
+    const first = mount('A tall blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(screen.getByRole('button', { name: 'Create it' }))
+    first.unmount()
+    mount('A pink bowl')
+    const title = screen.getByLabelText('3. Name your creation')
+    await user.type(title, 'Petals')
+    await act(async () => reject(new Error('unavailable')))
+    expect(screen.getByRole('alert')).toHaveTextContent(/didn’t go through/i)
+    expect(title).toHaveFocus()
+    expect(title).toHaveValue('Petals')
+    expect(screen.getByLabelText('2. Describe it')).toHaveValue('A pink bowl')
   })
 
   it('keeps going when she leaves the screen, and shows progress, Stop and the result when she comes back', async () => {

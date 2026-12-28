@@ -1,5 +1,5 @@
 import { Eye, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import type { Studio3dCreatePreview } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { StatusText, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
@@ -17,13 +17,17 @@ import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALRE
  * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
  * asked, and keeps going if she leaves this screen.
  */
-export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: string; onCreated: (projectId: string) => void }) {
+export function DescribeMode({ initialPrompt, onCreated }: {
+  initialPrompt?: string
+  onCreated: (projectId: string, deferReveal: boolean) => void
+}) {
   const api = useApi()
   const wordsId = useId()
   const titleId = useId()
   const consentId = useId()
   const wordsInput = useRef<HTMLTextAreaElement>(null)
   const review = useRef<HTMLElement>(null)
+  const focusPreviewResult = useRef(false)
   const [kind, setKind] = useState<DescribeKind>('tabletop-decor')
   const [words, setWords] = useState(() => (initialPrompt ?? '').slice(0, DESCRIBE_WORDS_AT_MOST))
   const [title, setTitle] = useState('')
@@ -35,28 +39,31 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
-  const onCreatedRef = useRef(onCreated)
-  onCreatedRef.current = onCreated
 
   // The running job lives outside this screen: follow it, and show how it ended even if it ended while away.
-  const sync = useCallback(() => {
+  const sync = useEffectEvent(() => {
     setJob(runningDescribeJob(api))
     const done = takeDescribeDone(api)
     if (done === null) return
-    setPreview(null)
+    // A new screen can hold an identical prompt. Only the submitted preview owns this result.
+    const submittedHere = preview?.id === done.jobId
+    if (submittedHere) setPreview(null)
     setNote(done.note)
     setProblem(done.problem)
-    if (done.finished) {
+    if (submittedHere && done.finished) {
       setWords('')
       setTitle('')
     }
-    if (done.projectId !== null) onCreatedRef.current(done.projectId)
-  }, [api])
+    if (done.projectId !== null) {
+      const newDraft = !submittedHere && (words !== '' || title !== '')
+      onCreated(done.projectId, newDraft || done.note !== null)
+    }
+  })
 
   useEffect(() => {
     sync()
     return watchDescribeJob(api, sync)
-  }, [api, sync])
+  }, [api])
 
   const example = DESCRIBE_KINDS.find((one) => one.archetype === kind)!.example
   const changed = () => {
@@ -73,16 +80,18 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
     try {
       setPreview(await api.invoke('studio3d:create-preview', { mode: 'describe', archetype: kind, title, prompt: words }))
     } catch {
+      setPreview(null)
       setProblem(DID_NOT_GO_THROUGH)
       triggerShake()
     } finally {
       busy.current = false
+      focusPreviewResult.current = true
       setPreviewing(false)
     }
   }
 
   function create() {
-    if (preview === null || busy.current) return
+    if (preview === null || busy.current || runningDescribeJob(api)?.jobId === preview.id) return
     setProblem(null)
     setNote(null)
     if (!startDescribeJob(api, preview.id)) {
@@ -94,23 +103,23 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const blocked = preview === null ? null : eligibilityNote(preview)
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
   const making = job !== null
-  const fieldsBusy = making || previewing
+  const makingHere = making && preview?.id === job.jobId
+  const fieldsBusy = makingHere || previewing
 
   useEffect(() => {
-    if (previewing) return
-    if (problem === DID_NOT_GO_THROUGH || (preview && !showSent)) {
-      wordsInput.current?.focus()
-    } else if (preview) {
-      review.current?.focus()
-    }
-  }, [preview, previewing, problem, showSent])
+    // Only a preview requested here should move focus. A previous job can fail while she types.
+    if (previewing || !focusPreviewResult.current) return
+    focusPreviewResult.current = false
+    const target = review.current ?? wordsInput.current
+    target?.focus()
+  }, [preview, previewing, problem])
 
   return (
     <Card>
       <CardHeader>
         <CardTitle>Describe it</CardTitle>
         <CardDescription>
-          Claude can design an object from your words. Review the request and estimated cost for free before you decide.
+          Making an object with Claude is optional and costs money. Review the request and estimated cost for free.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -182,26 +191,30 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             tabIndex={-1}
             aria-label="What will be sent"
             data-testid="describe-preview"
-            className="space-y-2 rounded-lg border bg-muted/40 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="scroll-mb-20 space-y-2 rounded-lg border bg-muted/40 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <h3 className="flex items-center gap-2 font-medium">
-              <MessageSquareText className="size-4" aria-hidden="true" /> Your first request to Claude
+              <MessageSquareText className="size-4" aria-hidden="true" /> What Claude can receive
             </h3>
             <p className="whitespace-pre-wrap wrap-anywhere rounded-md border bg-background p-3 text-sm">{preview.text}</p>
             <div id={consentId} className="space-y-2 text-sm text-muted-foreground">
               {blocked === null && !making && (
                 <p>
-                  Choose <strong>Create it</strong> to send Claude this description, the object kind and building rules.
-                  Your game files stay on this PC.
+                  Choose <strong>Create it</strong> to send Claude this description, the kind of object, its size limits
+                  and Sims Helper’s building rules. Nothing from your game folder is sent.
                 </p>
               )}
               <p>
-                Without another preview, Claude may get your request again with pictures of the new object for up to
-                two checks. Claude may also get the code it wrote and a list of problems to guide revisions.
+                Without another preview, Claude may get your request again with pictures for up to two checks.
+                This PC draws four views of the new object. Claude may also get the code it wrote and feedback
+                for revisions.
               </p>
               <p>
-                Anthropic bills these API requests separately, even with ChatGPT connected. Estimated total up to{' '}
-                <strong className="text-foreground">{dollars(preview.estimatedMaxCents)}</strong>.
+                Anthropic bills these API requests separately, even with ChatGPT connected.
+              </p>
+              <p>
+                <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>,
+                including checks and fixes. Sims Helper limits spending to $4 per creation.
               </p>
             </div>
           </section>
@@ -231,6 +244,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             className="motion-ai-shimmer motion-expand-enter flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
           >
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
+            {!makingHere && <span>You can edit your next idea while the previous one finishes.</span>}
             <StatusText text={job.step} className="text-foreground" />
             <Button variant="outline" size="sm" onClick={() => void stopDescribeJob(api)}>
               <X className="size-4" aria-hidden="true" /> Stop
