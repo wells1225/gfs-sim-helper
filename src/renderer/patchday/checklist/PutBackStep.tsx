@@ -68,7 +68,7 @@ export function PutBackStep({
           onTurnBackOn={onTurnBackOn}
           onAskClear={onAskClear}
           heading={PATCH_DAY_COPY.putBackTitle}
-          intro={interrupted ? 'Check History for the unfinished change from step 2.' : PATCH_DAY_COPY.putBackIntro}
+          intro={interrupted ? 'Check History for the unfinished mod change.' : PATCH_DAY_COPY.putBackIntro}
           emptyText={interrupted ? null : PATCH_DAY_COPY.putBackNothing}
           headerAction={
             updatedRows.length >= 2 ? (

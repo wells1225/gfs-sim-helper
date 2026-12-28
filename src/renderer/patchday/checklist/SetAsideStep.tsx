@@ -291,7 +291,7 @@ export function SetAsideStep({
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-sm">
             <p className="min-w-0 flex-1 basis-60 text-muted-foreground">
               {interrupted
-                ? 'A change stopped partway through. Close the game, then open History. Under Guided auto-fix, choose Show details, then Undo beside the mod marked Needs attention.'
+                ? 'Leave any new copies in Mods. Close the game, then open History. For Guided auto-fix, choose Show details. Use Undo beside Needs attention only if you haven’t replaced that mod.'
                 : 'Leave any new copies in Mods. For a single mod, choose Undo beside its name in History. If it’s under Guided auto-fix, choose Show details first.'}
             </p>
             <Button size="sm" variant="outline" onClick={() => go({ screen: 'history' })}>

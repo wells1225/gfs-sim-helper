@@ -196,9 +196,11 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
         {nextStepId && <NextStepButton prefix={stepPrefix} step={nextStepId} />}
         <p className="basis-full text-[0.9375rem] text-muted-foreground" data-testid="patch-day-phase-line">
-          {episodeOpen && setAsideOptional && !nextStepId
-            ? `If the game went well, choose “${PATCH_DAY_COPY.allDoneButton}” in step 4.`
-            : phaseLine(effectiveState)}
+          {interruptedSetAside
+            ? 'A mod change needs attention. Open History to check it.'
+            : episodeOpen && setAsideOptional && !nextStepId
+              ? `If the game went well, choose “${PATCH_DAY_COPY.allDoneButton}” in step 4.`
+              : phaseLine(effectiveState)}
         </p>
       </div>
 
