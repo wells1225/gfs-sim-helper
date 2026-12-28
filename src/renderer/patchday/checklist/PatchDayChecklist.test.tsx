@@ -453,6 +453,113 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
       expect(api.calls.filter((c) => ['autofix:undo-run', 'journal:undo', 'patchday:ack'].includes(c.channel))).toHaveLength(0)
     })
 
+    const needsAttention = () => afterPlay({ 'put-back': { state: 'blocked', blockedBy: 'set-aside' } })
+
+    it('offers History first and returns focus on Cancel or Escape without finishing', async () => {
+      const user = userEvent.setup()
+      const api = renderChecklist(null, { 'patchday:state': needsAttention() })
+      const finish = await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton })
+      expect(finish).toBeEnabled()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      finish.focus()
+      await user.keyboard('{Enter}')
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      const dialog = screen.getByRole('dialog', { name: /finish patch day/i })
+      expect(dialog).toHaveAccessibleDescription(/won.t restore mods or replace.*newer copy.*History/i)
+      expect(within(dialog).getByRole('button', { name: 'Open History' })).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(finish).toHaveFocus())
+      expect(finish).toHaveAccessibleDescription(/needs attention/i)
+      await user.click(finish)
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(finish).toHaveFocus())
+      await user.click(finish)
+      await user.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getByTestId('route')).toHaveTextContent('history')
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+    })
+
+    it('only finishes an unresolved change on explicit confirmation and sends the acknowledgement once', async () => {
+      const user = userEvent.setup()
+      const state = needsAttention()
+      const closed = { ...state, episode: { ...state.episode!, closedAt: '2026-12-08T10:30:00.000Z' } }
+      const api = renderChecklist(null, {
+        'patchday:state': state,
+        'patchday:ack': { ok: true, value: closed }
+      })
+      await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      await user.dblClick(screen.getByRole('button', { name: 'Finish Patch Day anyway' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: PATCH_DAY_COPY.showStepsButton })).toBeVisible()
+      expect(screen.getByTestId('patch-day-rail-put-back')).toHaveTextContent('Needs attention')
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack').map((c) => c.req)).toEqual([{ ack: 'all-done' }])
+      expect(api.calls.filter((c) => ['autofix:undo-run', 'journal:undo', 'fix:apply'].includes(c.channel))).toHaveLength(0)
+    })
+
+    it.each(['new episode', 'resolved', 'load failure'])('drops an open finish confirmation on refresh after %s', async (change) => {
+      const user = userEvent.setup()
+      let changed = false
+      const api = renderChecklist(null, { 'patchday:state': () => {
+        const state = needsAttention()
+        if (!changed) return state
+        if (change === 'load failure') throw new Error('offline')
+        if (change === 'resolved') return afterPlay()
+        return { ...state, episode: { ...state.episode!, noticedAt: '2026-12-08T10:40:00.000Z' } }
+      } })
+      await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+      expect(screen.getByRole('dialog')).toBeVisible()
+      changed = true
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      if (change === 'load failure') {
+        expect(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton })).toBeDisabled()
+      }
+    })
+
+    it('does not finish silently if the last read discovers a mod change needing attention', async () => {
+      const user = userEvent.setup()
+      let state = afterPlay()
+      const api = renderChecklist(null, {
+        'patchday:state': () => state,
+        'patchday:ack': () => ({
+          ok: true, value: { ...state, episode: { ...state.episode!, closedAt: '2026-12-08T10:30:00.000Z' } }
+        })
+      })
+      const finish = await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton })
+      state = needsAttention()
+      await user.click(finish)
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      const refreshed = screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton })
+      expect(refreshed).toHaveAccessibleDescription(/needs attention/i)
+      await user.click(refreshed)
+      expect(screen.getByRole('dialog')).toBeVisible()
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      await user.click(screen.getByRole('button', { name: 'Finish Patch Day anyway' }))
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack').map((c) => c.req)).toEqual([{ ack: 'all-done' }])
+    })
+
+    it.each(['new version', 'new timestamp', 'resolved'])('rechecks before confirming without a focus refresh (%s)', async (change) => {
+      const user = userEvent.setup()
+      let state = needsAttention()
+      const api = renderChecklist(null, { 'patchday:state': () => state })
+      await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+      if (change === 'new version') {
+        const version = '1.131.20.1020'
+        state = { ...state, gameVersion: version, episode: { ...state.episode!, toVersion: version } }
+      } else if (change === 'new timestamp') {
+        state = { ...state, episode: { ...state.episode!, noticedAt: '2026-12-08T10:40:00.000Z' } }
+      } else {
+        state = afterPlay()
+      }
+      await user.click(screen.getByRole('button', { name: 'Finish Patch Day anyway' }))
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
     it('keeps review optional after Undo all, through finish and reopening the steps', async () => {
       const user = userEvent.setup()
       let undone = false

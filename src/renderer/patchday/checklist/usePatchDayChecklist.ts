@@ -350,6 +350,15 @@ export function usePatchDayChecklist(enabled: boolean) {
           if (mountedRef.current) setRefusedAck(ack)
           return false
         }
+        // A finish click only applies to the warning and episode she saw.
+        // loadAll has already refreshed the checklist for her next choice.
+        if (ack === 'all-done' && (
+          fresh.episode.noticedAt !== state?.episode?.noticedAt ||
+          stepOf(fresh, 'put-back').blockedBy !== putBackStep.blockedBy
+        )) {
+          setRefusedAck(ack)
+          return false
+        }
         const answer = await actions.ack(ack)
         if (answer.ok && ack === 'all-done') void store?.loadWatch(true)
         if (!mountedRef.current) return false
@@ -370,7 +379,7 @@ export function usePatchDayChecklist(enabled: boolean) {
         if (mountedRef.current) setAckBusy(false)
       }
     },
-    [actions, store, episodeVersion, loadAll]
+    [actions, store, episodeVersion, state?.episode?.noticedAt, putBackStep.blockedBy, loadAll]
   )
 
   const handleClearCaches = useCallback(

@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { PATCH_DAY_COPY, STEP_STATUS_CHIP, stepTitle } from '../../../shared/copy/patchday.ts'
 import type { PatchDayStep } from '../../../shared/patchday.ts'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
@@ -7,11 +7,13 @@ import { Badge } from '../../components/ui/badge.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogTitle
+  DialogTitle,
+  DialogTrigger
 } from '../../components/ui/dialog.tsx'
 import { useNav } from '../../nav.tsx'
 import { PlayStepCard } from '../parts/PlayStepCard.tsx'
@@ -20,6 +22,7 @@ export interface PlayStepProps {
   step: PatchDayStep
   isNext: boolean
   episodeOpen: boolean
+  interruptedSetAside: boolean
   cachesNeedClear: boolean
   cacheFindingId: string | null
   disabled: boolean
@@ -37,6 +40,7 @@ export function PlayStep({
   step,
   isNext,
   episodeOpen,
+  interruptedSetAside,
   cachesNeedClear,
   cacheFindingId,
   disabled,
@@ -51,9 +55,22 @@ export function PlayStep({
 }: PlayStepProps) {
   const { go } = useNav()
   const [cachePromptOpen, setCachePromptOpen] = useState(false)
+  const attentionId = useId()
 
   const blockedBySaves = step.state === 'blocked'
   const playDisabled = disabled || blockedBySaves || loadFailed
+  const finishButton = (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={isBusy || loadFailed}
+      aria-describedby={interruptedSetAside ? attentionId : undefined}
+      onClick={interruptedSetAside ? undefined : () => void onAllDone()}
+    >
+      {isBusy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+      {PATCH_DAY_COPY.allDoneButton}
+    </Button>
+  )
 
   const handlePlayClick = () => {
     if (cachesNeedClear && cacheFindingId) {
@@ -102,21 +119,44 @@ export function PlayStep({
               data-testid="patch-day-how-did-it-go"
             >
               <p className="text-sm font-semibold text-foreground">{PATCH_DAY_COPY.howDidItGoHeading}</p>
+              {interruptedSetAside && (
+                <p id={attentionId} className="text-sm text-muted-foreground">
+                  A mod change still needs attention. You can check History before finishing.
+                </p>
+              )}
               {finishRefused && (
                 <Alert variant="warn">
                   <AlertDescription>{PATCH_DAY_COPY.finishRefused}</AlertDescription>
                 </Alert>
               )}
               <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={isBusy || loadFailed}
-                  onClick={() => void onAllDone()}
-                >
-                  {isBusy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-                  {PATCH_DAY_COPY.allDoneButton}
-                </Button>
+                {interruptedSetAside ? (
+                  <Dialog>
+                    <DialogTrigger asChild>{finishButton}</DialogTrigger>
+                    <DialogContent showCloseButton={false}>
+                      <DialogHeader>
+                        <DialogTitle>Finish Patch Day with a mod change still pending?</DialogTitle>
+                        <DialogDescription>
+                          Closing this checklist won’t restore mods or replace a newer copy. The unfinished change
+                          will stay in History.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <DialogFooter className="flex-col">
+                        <DialogClose asChild>
+                          <Button onClick={() => go({ screen: 'history' })}>Open History</Button>
+                        </DialogClose>
+                        <DialogClose asChild>
+                          <Button variant="outline" disabled={isBusy || loadFailed} onClick={() => void onAllDone()}>
+                            Finish Patch Day anyway
+                          </Button>
+                        </DialogClose>
+                        <DialogClose asChild>
+                          <Button variant="ghost">{PATCH_DAY_COPY.cancelButton}</Button>
+                        </DialogClose>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
+                ) : finishButton}
                 <Button size="sm" variant="ghost" onClick={() => go({ screen: 'what-happened' })}>
                   {PATCH_DAY_COPY.somethingWrongButton}
                 </Button>
