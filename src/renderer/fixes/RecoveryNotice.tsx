@@ -4,6 +4,7 @@ import type { JournalEntry, StartupRecovery } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { useNav } from '../nav.tsx'
+import { sameFolder } from './HistoryScreen.tsx'
 import { useOptionalApi } from './optional-api.ts'
 
 const UNTOUCHED = 'Your saves and households were never touched'
@@ -17,12 +18,39 @@ function isFlagged(entry: JournalEntry): boolean {
   return entry.status === 'needs-attention' || entry.status === 'in-progress'
 }
 
+// Recovery settles the interrupted step. Earlier steps in the same guided fix may still be in effect.
+function remainingSteps(entries: JournalEntry[], touched: JournalEntry[]): JournalEntry[] {
+  return entries.filter(({ origin, folderPath, status, action, undo }) => {
+    if (origin.by !== 'auto-fix' || status !== 'done' || undo !== 'can-undo' || action === 'clear-caches') return false
+    return touched.some(
+      (step) => step.origin.by === 'auto-fix' && step.origin.runId === origin.runId && sameFolder(step.folderPath, folderPath)
+    )
+  })
+}
+
+function restoredTitle(putBack: JournalEntry[]): string {
+  if (putBack.length === 0) return 'A fix was interrupted.'
+  if (putBack.every((entry) => entry.action === 'disable-group')) {
+    return `A fix stopped early. We put back ${putBack.length} mod ${putBack.length === 1 ? 'group' : 'groups'}.`
+  }
+  return putBack.length === 1 ? 'We put back the interrupted change.' : `We put back ${putBack.length} interrupted changes.`
+}
+
+function remainingCopy(remaining: JournalEntry[]): string {
+  const groups = remaining.filter((entry) => entry.action === 'disable-group').length
+  const other = remaining.length - groups
+  const parts = []
+  if (groups) parts.push(`${groups} mod ${groups === 1 ? 'group was' : 'groups were'} still set aside`)
+  if (other) parts.push(`${other} other ${other === 1 ? 'change was' : 'changes were'} still in effect`)
+  // This notice describes startup, even if she later undoes the rest in History.
+  return `${parts.join(' and ')} when the app opened.`
+}
+
 export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: StartupRecovery | null } = {}) {
   const api = useOptionalApi()
   const { go } = useNav()
   const [fetchedRecovery, setFetchedRecovery] = useState<StartupRecovery | null>(null)
-  const [listEntries, setListEntries] = useState<JournalEntry[] | null>(null)
-  const [listSettled, setListSettled] = useState(false)
+  const [list, setList] = useState<JournalEntry[] | 'pending' | 'failed'>('pending')
   const [dismissed, setDismissed] = useState(false)
 
   const hasGivenRecovery = givenRecovery !== undefined
@@ -54,13 +82,10 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
     api
       .invoke('journal:list')
       .then((entries) => {
-        if (cancelled) return
-        setListEntries(entries)
-        setListSettled(true)
+        if (!cancelled) setList(entries)
       })
       .catch(() => {
-        // Ignore when safety handlers are unavailable (e.g. smoke tests before PR 9 merges).
-        if (!cancelled) setListSettled(true)
+        if (!cancelled) setList('failed')
       })
 
     return () => {
@@ -73,10 +98,18 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
   const failed = recovery?.status === 'failed'
   const touched = recovery?.status === 'finished' ? recovery.touched : []
   const putBack = touched.filter((entry) => entry.status === 'undone')
-  const listIds = new Set((listEntries ?? []).map((entry) => entry.id))
-  const flagged = [...(listEntries ?? []), ...touched.filter((entry) => !listIds.has(entry.id))].filter(isFlagged)
+  const entries = Array.isArray(list) ? list : []
+  const listIds = new Set(entries.map((entry) => entry.id))
+  const flagged = [...entries, ...touched.filter((entry) => !listIds.has(entry.id))].filter(isFlagged)
   const undoable = flagged.some(canUndo)
   const allCacheClears = flagged.length > 0 && flagged.every((entry) => entry.action === 'clear-caches')
+  const remaining = remainingSteps(entries, touched)
+  const uncertain = !Array.isArray(list) && (failed || touched.length > 0)
+  const showHistory = undoable || remaining.length > 0 || uncertain
+  const cutOffTitle =
+    flagged.length === 1
+      ? 'A change was cut off before it finished'
+      : `${flagged.length} changes were cut off before they finished`
 
   let title: string
   let description: string
@@ -86,18 +119,25 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
     description = undoable
       ? `When the app opened, it could not check whether a change was cut off last time. ${UNTOUCHED}. Open History and press Undo to put it back.`
       : `When the app opened, it could not check whether a change was cut off last time. ${UNTOUCHED}.`
-  } else if (flagged.length > 0) {
-    title =
-      flagged.length === 1
-        ? 'A change was cut off before it finished'
-        : `${flagged.length} changes were cut off before they finished`
-    description = undoable
-      ? `We could not put everything back on our own. ${UNTOUCHED}. Open History and press Undo to put it back.`
-      : allCacheClears
-        ? `It was clearing temporary cache files, which is safe: the game makes them again when it starts. ${UNTOUCHED}, and there is nothing more to do.`
-        : `We could not put everything back on our own. ${UNTOUCHED}.`
-  } else if (putBack.length > 0 && listSettled) {
-    // Saying all is well waits for the list, which may still hold a change left cut off.
+  } else if (flagged.length > 0 && !allCacheClears) {
+    title = cutOffTitle
+    description = 'We could not put everything back on our own.'
+    if (remaining.length > 0) description += ` ${remainingCopy(remaining)} Open History to review the changes.`
+    else if (undoable) description += ' Open History and press Undo to put it back.'
+    description += ` ${UNTOUCHED}.`
+  } else if (uncertain) {
+    title = restoredTitle(putBack)
+    description =
+      list === 'pending'
+        ? `Checking History for other changes. ${UNTOUCHED}.`
+        : `We could not check History for other changes. ${UNTOUCHED}.`
+  } else if (remaining.length > 0) {
+    title = restoredTitle(putBack)
+    description = `${remainingCopy(remaining)} To put the rest back, choose “Undo this fix” in History. ${UNTOUCHED}.`
+  } else if (allCacheClears) {
+    title = cutOffTitle
+    description = `It was clearing temporary cache files, which is safe: the game makes them again when it starts. ${UNTOUCHED}, and there is nothing more to do.`
+  } else if (putBack.length > 0) {
     title =
       putBack.length === 1
         ? 'A change was cut off, so we put things back as they were.'
@@ -121,8 +161,8 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {undoable && (
+        <div className="flex flex-wrap items-center gap-2">
+          {showHistory && (
             <Button variant="outline" size="sm" onClick={() => go({ screen: 'history' })}>
               <History className="size-4" aria-hidden="true" />
               Open History

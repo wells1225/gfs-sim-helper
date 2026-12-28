@@ -346,6 +346,122 @@ describe('FindingActions', () => {
 })
 
 describe('RecoveryNotice', () => {
+  function patchGroup(id: string, overrides: Partial<JournalEntry> = {}) {
+    return sampleJournalEntry({
+      id,
+      action: 'disable-group',
+      origin: { by: 'auto-fix', issue: 'after-update', runId: 'patch' },
+      groupId: id,
+      ...overrides
+    })
+  }
+
+  it.each([1, 3])('counts only the %i matching set-aside steps and opens History by keyboard', async (count) => {
+    const user = userEvent.setup()
+    const restored = patchGroup('restored', { status: 'undone' })
+    const remaining = Array.from({ length: count }, (_, i) =>
+      patchGroup(`group-${i}`, { folderPath: restored.folderPath.toLowerCase().replaceAll('\\', '/') + '/' })
+    )
+    const api = fakeApi({
+      'journal:list': [
+        restored,
+        ...remaining,
+        patchGroup('other-folder', { folderPath: 'D:/Other' }),
+        patchGroup('other-run', { origin: { by: 'auto-fix', issue: 'after-update', runId: 'older' } }),
+        patchGroup('manual', { origin: { by: 'fix' } }),
+        patchGroup('already-back', { status: 'undone' }),
+        patchGroup('cache', { action: 'clear-caches', groupId: null, undo: 'cannot-undo' })
+      ]
+    })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [restored] }} />
+        <NavAndScanProbe />
+      </Harness>
+    )
+
+    const left = count === 1 ? '1 mod group was' : '3 mod groups were'
+    expect(await screen.findByText(new RegExp(left + ' still set aside'))).toBeInTheDocument()
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent('We put back 1 mod group')
+    expect(notice).toHaveTextContent('Undo this fix')
+    expect(notice).not.toHaveTextContent(/as they were|nothing more to do/i)
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Open History' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('probe')).toHaveTextContent('route=history')
+    expect(api.calls.map((call) => call.channel)).toEqual(['journal:list'])
+  })
+
+  it('reports a remaining settings change without counting it as a set-aside mod', async () => {
+    const restored = patchGroup('restored', { status: 'undone' })
+    const settings = patchGroup('settings', { action: 'turn-mods-on', groupId: null })
+    const api = fakeApi({ 'journal:list': [restored, settings] })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [restored] }} />
+      </Harness>
+    )
+
+    expect(await screen.findByText(/1 other change/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/still set aside|nothing more to do/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+  })
+
+  it('keeps a real failure ahead of a partially restored fix', async () => {
+    const restored = patchGroup('restored', { status: 'undone' })
+    const api = fakeApi({ 'journal:list': [restored, patchGroup('done'), patchGroup('stuck', { status: 'needs-attention' })] })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [restored] }} />
+      </Harness>
+    )
+
+    expect(await screen.findByText('A change was cut off before it finished')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('We could not put everything back')
+    expect(screen.getByRole('alert')).toHaveTextContent('1 mod group was still set aside')
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/nothing more to do/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+  })
+
+  it('does not let a cache warning hide the remaining groups or offer a cache undo', async () => {
+    const restored = patchGroup('restored', { status: 'undone' })
+    const cache = patchGroup('cache', {
+      action: 'clear-caches',
+      groupId: null,
+      undo: 'cannot-undo',
+      status: 'needs-attention'
+    })
+    const api = fakeApi({ 'journal:list': [restored, cache, patchGroup('left')] })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [restored] }} />
+      </Harness>
+    )
+
+    expect(await screen.findByText(/1 mod group was still set aside/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/nothing more to do|undo the cache/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+  })
+
+  it('only gives the all-clear after History confirms no other steps remain in that fix', async () => {
+    const restored = patchGroup('restored', { status: 'undone' })
+    let answerList: (entries: JournalEntry[]) => void = () => {}
+    const api = fakeApi({ 'journal:list': () => new Promise<JournalEntry[]>((resolve) => (answerList = resolve)) })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [restored] }} />
+      </Harness>
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/checking History/i)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/as they were|nothing more to do/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+    await act(async () => answerList([restored, patchGroup('older', { status: 'undone' })]))
+    expect(screen.getByRole('alert')).toHaveTextContent(/nothing more to do/i)
+    expect(screen.queryByRole('button', { name: 'Open History' })).toBeNull()
+  })
+
   it('says calmly that a cut-off change could not be finished, and opens History when it has an undo', async () => {
     const user = userEvent.setup()
     const api = fakeApi({
@@ -428,7 +544,7 @@ describe('RecoveryNotice', () => {
     expect(screen.queryByText(/Tray/)).toBeNull()
   })
 
-  it('still says a change was put back when reading the journal fails', async () => {
+  it('confirms only the change put back and offers History when reading the journal fails', async () => {
     const putBack = sampleJournalEntry({ id: 'e-put-back', status: 'undone', undoneAt: '2026-11-24T12:20:00.000Z' })
     const api = fakeApi({
       'journal:recovery': { status: 'finished', touched: [putBack] },
@@ -441,7 +557,12 @@ describe('RecoveryNotice', () => {
       </Harness>
     )
 
-    expect(await screen.findByText('A change was cut off, so we put things back as they were.')).toBeInTheDocument()
+    expect(await screen.findByText(/could not check History/i)).toBeInTheDocument()
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent(/put back the interrupted change/i)
+    expect(notice).toHaveTextContent('Your saves and households were never touched')
+    expect(notice).not.toHaveTextContent(/as they were|nothing more to do|listJournal|not implemented/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
   })
 
   it('says plainly when the start-up recovery failed, with no paths or error text', async () => {
