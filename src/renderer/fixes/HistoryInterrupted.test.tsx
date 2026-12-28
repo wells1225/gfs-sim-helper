@@ -56,13 +56,18 @@ describe('History after an interrupted guided fix', () => {
     expect(history.getByText(/Show details, then Undo/i)).toBeVisible()
 
     fireEvent.click(history.getByRole('button', { name: 'Show details' }))
-    expect(history.getByText('Interrupted')).toBeVisible()
-    fireEvent.click(history.getByRole('button', { name: 'Undo' }))
-    await waitFor(() => expect(history.queryByText('Interrupted')).toBeNull())
+    const step = within(document.getElementById('history-entry-cut-off')!)
+    expect(step.getByText('Needs attention')).toBeVisible()
+    expect(
+      history.getByText(/save and close The Sims 4, then choose Undo beside each step marked Needs attention/i)
+    ).toBeVisible()
+    fireEvent.click(step.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(history.queryByText('Needs attention')).toBeNull())
     expect(api.calls.filter((call) => call.channel === 'journal:undo')).toEqual([
       { channel: 'journal:undo', req: { entryId: interrupted.id } }
     ])
     expect(history.queryByText(/interrupted step/i)).toBeNull()
+    expect(history.queryByText(/each step marked Needs attention/i)).toBeNull()
     expect(history.getAllByText('Undone')).toHaveLength(5) // Four individual steps and the run.
   })
 
@@ -70,9 +75,14 @@ describe('History after an interrupted guided fix', () => {
     const api = showHistory([interrupted, { ...interrupted, id: 'other', summary: 'Set aside Clothes' }])
     await screen.findByText('Guided auto-fix')
     expect(screen.queryByRole('button', { name: 'Undo this fix' })).toBeNull()
-    expect(screen.getByText(/Show details, then Undo/i)).toBeVisible()
+    expect(screen.getByText(/Show details, then Undo beside each step marked Needs attention/i)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(2)
+    for (const id of ['cut-off', 'other']) {
+      const step = within(document.getElementById(`history-entry-${id}`)!)
+      expect(step.getByText('Needs attention')).toBeVisible()
+      expect(step.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    }
     expect(api.calls.some((call) => call.channel === 'autofix:undo-run' || call.channel === 'journal:undo')).toBe(false)
   })
 

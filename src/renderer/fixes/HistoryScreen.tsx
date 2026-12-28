@@ -270,11 +270,9 @@ export function HistoryScreen() {
     }
 
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
         {(entry.status === 'needs-attention' || entry.status === 'in-progress') && (
-          <Badge variant="warn">
-            {entry.origin.by === 'auto-fix' && entry.status === 'in-progress' ? 'Interrupted' : 'Needs attention'}
-          </Badge>
+          <Badge variant="warn">Needs attention</Badge>
         )}
         <Button
           variant="outline"
@@ -532,8 +530,8 @@ export function HistoryScreen() {
                     <p className="text-sm text-foreground">
                       {row.canUndoCount > 0 && 'Undo this fix skips interrupted steps. '}
                       {expanded
-                        ? 'Choose Undo next to each interrupted step.'
-                        : 'Choose Show details, then Undo next to each interrupted step.'}
+                        ? 'Save and close The Sims 4, then choose Undo beside each step marked Needs attention.'
+                        : 'Save and close The Sims 4. Choose Show details, then Undo beside each step marked Needs attention.'}
                     </p>
                   )}
 
