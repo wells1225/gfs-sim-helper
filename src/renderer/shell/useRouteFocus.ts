@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from 'react'
 import type { Route } from '../nav.tsx'
 
 export const LATE_HEADING_MS = 1500
+const SLOW_HEADING_MS = 60_000
 
 function isSkippedElement(el: Element, root: HTMLElement): boolean {
   let cursor: Element | null = el
@@ -52,26 +53,35 @@ export function focusScreenTarget(root: HTMLElement): HTMLElement {
 function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement): () => void {
   function stop() {
     observer.disconnect()
-    document.removeEventListener('focusin', checkFocus)
+    document.removeEventListener('focusin', onFocusIn, true)
+    document.removeEventListener('keydown', stop, true)
+    document.removeEventListener('pointerdown', stop, true)
     clearTimeout(timer)
   }
 
-  function checkFocus() {
-    const active = document.activeElement
-    if (active && active !== focusedTarget && active !== root && active !== document.body && active !== document.documentElement) {
-      stop()
-      return false
-    }
-    return true
+  function onFocusIn(event: FocusEvent) {
+    if (event.target !== focusedTarget) stop()
   }
 
   const observer = new MutationObserver(() => {
-    if (!checkFocus()) return
-    // A screen may mount a loading title first, then replace it when the IPC call resolves.
-    if (focusedTarget === root ? document.activeElement !== root : focusedTarget.isConnected) return
+    const active = document.activeElement
+    if (focusedTarget === root) {
+      if (active !== root) return
+    } else {
+      if (focusedTarget.isConnected) return
+      if (active && active !== root && active !== document.body && active !== document.documentElement) return stop()
+    }
+
     const next = findScreenHeading(root)
     if (next === focusedTarget) return
-    focusedTarget = next
+    if (next === root) {
+      // Loading and results may be separate commits. Allow a short gap for the heading.
+      focusedTarget = root
+      clearTimeout(timer)
+      timer = setTimeout(stop, LATE_HEADING_MS)
+    } else {
+      stop()
+    }
     focusTarget(next)
   })
   observer.observe(root, {
@@ -80,8 +90,10 @@ function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement): () => 
     attributes: true,
     attributeFilter: ['hidden', 'aria-hidden']
   })
-  const timer = setTimeout(stop, LATE_HEADING_MS)
-  document.addEventListener('focusin', checkFocus)
+  let timer = setTimeout(stop, focusedTarget === root ? LATE_HEADING_MS : SLOW_HEADING_MS)
+  document.addEventListener('focusin', onFocusIn, true)
+  document.addEventListener('keydown', stop, true)
+  document.addEventListener('pointerdown', stop, true)
   return stop
 }
 
@@ -107,7 +119,7 @@ export interface UseRouteFocusOptions {
  * Moves focus to the new screen's heading on route changes without editing any screen or nav.tsx:
  * - skips first mount, startup recovery wait, and the boot redirect out of 'start'
  * - never steals focus if a screen already focused an element inside #screen
- * - watches up to LATE_HEADING_MS for a late heading or a replacement for a loading title
+ * - waits briefly for a late heading, or up to a minute for an untouched loading title to be replaced
  * - aligns the screen on navigation from a scrolled page, or restores scrollY after 2 rAFs on Back or Forward
  */
 export function useRouteFocus({
