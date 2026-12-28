@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
-import { existsSync, watch } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, utimes, watch, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -14,7 +13,21 @@ interface Profile {
   game: string
   cloud: string
   data: string
-  start(): Promise<{ app: ElectronApplication; page: Page }>
+  start(): Promise<{ app: ElectronApplication; page: Page; userData: string }>
+}
+
+async function closeApp(app: ElectronApplication) {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([
+      app.close(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Installed app did not close within 15 seconds')), 15_000)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // Prepare the folders before discovery. The same Electron profile and journal must survive a forced exit.
@@ -35,7 +48,10 @@ async function withProfile(fixture: 'clean' | 'onedrive' | 'v011-patch-day', run
     await promisify(execFile)(process.execPath, ['scripts/fixtures/make-fixture.ts', '--out', temp, fixture], {
       timeout: 60_000
     })
-    const root = await realpath(join(temp, fixture))
+    // The gate correctly rejects app data under any OneDrive ancestor. Only the player's cloud folder belongs there.
+    const desktopRoot = join(temp, 'sh-desktop')
+    await rename(join(temp, fixture), desktopRoot)
+    const root = await realpath(desktopRoot)
     const user = join(root, 'Users', 'Player')
     const local = join(user, 'AppData', 'Local')
     const roaming = join(user, 'AppData', 'Roaming')
@@ -60,7 +76,11 @@ async function withProfile(fixture: 'clean' | 'onedrive' | 'v011-patch-day', run
       'ProgramFiles(x86)': join(root, 'Program Files (x86)')
     })
     async function start() {
-      app = await _electron.launch({ executablePath, args: [`--user-data-dir=${userData}`], env })
+      const launched = await _electron.launch({ executablePath, args: [`--user-data-dir=${userData}`], env })
+      app = launched
+      launched.once('close', () => {
+        if (app === launched) app = undefined
+      })
       app.context().on('request', (request) => {
         if (/^https?:/i.test(request.url())) web.push(new URL(request.url()).hostname)
       })
@@ -80,7 +100,8 @@ async function withProfile(fixture: 'clean' | 'onedrive' | 'v011-patch-day', run
       await page.setViewportSize({ width: 960, height: 700 })
       await page.emulateMedia({ reducedMotion: 'reduce' })
       page.setDefaultTimeout(30_000)
-      return { app, page }
+      console.log('Installed app and isolated profile verified')
+      return { app, page, userData: facts.userData }
     }
     await run({
       game: join(documents, 'Electronic Arts', 'The Sims 4'),
@@ -91,7 +112,7 @@ async function withProfile(fixture: 'clean' | 'onedrive' | 'v011-patch-day', run
     expect(web).toEqual([])
   } finally {
     try {
-      if (app && !app.process().killed) await app.close()
+      if (app) await closeApp(app)
     } finally {
       await rm(temp, { recursive: true, force: true, maxRetries: 5 })
     }
@@ -210,26 +231,45 @@ test('live: a missing saved folder never redirects Add to the only remaining fol
   })
 })
 
-async function interruptFirstMove(app: ElectronApplication, confirm: Locator, group: string, names: string[]) {
-  const child = app.process()
-  let sent = false
-  const watcher = watch(group, (event, name) => {
-    // Windows also reports renames for additions. Only a missing original authorizes stopping our own child.
-    if (sent || event !== 'rename' || !name || !names.includes(name) || existsSync(join(group, name))) return
-    watcher.close()
-    sent = child.kill('SIGKILL')
-  })
+async function interruptFirstMove(
+  app: ElectronApplication, userData: string, confirm: Locator, group: string, names: string[]
+) {
+  // Playwright uses shell:true on Windows. app.process() is cmd.exe, so have the verified Electron
+  // main process stop itself. Never select another process by name or by a PID from the test host.
+  const closed = app.waitForEvent('close', { timeout: 60_000 })
+  const controller = new AbortController()
+  let requested = false
+  async function stopOnRemoval() {
+    for await (const event of watch(group, { signal: controller.signal })) {
+      if (event.eventType !== 'rename') continue
+      // Read the directory itself. Windows may omit the event name or report a different spelling.
+      const remaining = new Set(readdirSync(group))
+      if (!names.some((name) => !remaining.has(name))) continue
+      requested = true
+      console.log('Observed a missing original. Interrupting the isolated Electron process')
+      await app.evaluate(({ app }, expected) => {
+        if (!app.isPackaged || app.getPath('userData') !== expected) throw new Error('Unexpected Electron profile')
+        process.kill(process.pid, 'SIGKILL')
+      }, userData).catch((error) => {
+        // Terminating main disconnects the inspector before it can reply.
+        if (!/closed|disconnected/i.test(error.message)) throw error
+      })
+      return
+    }
+  }
   try {
     await Promise.all([
-      once(child, 'exit', { signal: AbortSignal.timeout(60_000) }),
-      confirm.click().catch((error) => {
+      closed,
+      Promise.race([stopOnRemoval(), closed]),
+      confirm.click({ timeout: 15_000 }).catch((error) => {
         // The process may exit before Playwright receives the click acknowledgement.
-        if (!sent) throw error
+        if (!requested || !/closed|disconnected/i.test(error.message)) throw error
       })
     ])
-    expect(sent).toBe(true)
+    expect(requested).toBe(true)
+    console.log('Interrupted app closed')
   } finally {
-    watcher.close()
+    controller.abort()
   }
 }
 
@@ -242,18 +282,21 @@ test('live: reopening after an interrupted Patch Day move restores the whole gro
     }
     const names = await readdir(group)
     const before = await hashes(game)
-    const { app, page } = await start()
+    expect(names).toHaveLength(129)
+    const { app, page, userData } = await start()
     await page.getByRole('button', { name: "Let's take a look" }).click()
     await page.getByRole('button', { name: 'Switch Sims 4 folder' }).click()
     const folder = page.locator('main [data-slot="card"]').filter({ has: page.getByText(game, { exact: true }) })
     await folder.getByRole('button', { name: /Use this folder/ }).click()
     await page.getByRole('button', { name: /just check everything/i }).click()
     await expect(page.getByRole('button', { name: 'Check again', exact: true })).toBeVisible({ timeout: 30_000 })
+    console.log('Check-up complete for the scratch folder')
     await openScreen(page, 'Save copies')
     await page.getByRole('button', { name: 'Save a copy now' }).click()
     await expect(page.getByText('Copy made and checked', { exact: true })).toBeVisible({ timeout: 30_000 })
     await openScreen(page, 'Patch Day')
     await expect(page.getByTestId('patch-day-rail-saves-copied')).toContainText('Done', { timeout: 30_000 })
+    console.log('Patch Day verified the save copy')
     const aside = page.getByTestId('patch-day-step-set-aside')
     await aside.getByRole('checkbox', { name: 'Set aside MysteryCreator', exact: true }).check()
     await aside.getByRole('button', { name: 'Set aside 1 mod', exact: true }).click()
@@ -262,7 +305,8 @@ test('live: reopening after an interrupted Patch Day move restores the whole gro
       .getByRole('button', { name: 'Set aside', exact: true })
     await expect(confirm).toBeEnabled()
     expect(await hashes(game)).toEqual(before)
-    await interruptFirstMove(app, confirm, group, names)
+    console.log('Original hashes matched before confirming the 129-file move')
+    await interruptFirstMove(app, userData, confirm, group, names)
 
     const interrupted = await hashes(game)
     const moved = Object.keys(before).filter((path) => !Object.hasOwn(interrupted, path))
@@ -290,6 +334,7 @@ test('live: reopening after an interrupted Patch Day move restores the whole gro
     }
     expect(interrupted).toEqual(remaining)
 
+    console.log('In-progress journal and held hashes verified. Reopening the same profile')
     const { page: restarted } = await start()
     const notice = restarted.getByRole('alert').filter({ hasText: 'A change was interrupted. We put back 1 mod group.' })
     await expect(notice).toContainText('History shows no other steps to undo for this fix.', { timeout: 60_000 })
