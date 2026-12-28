@@ -502,6 +502,99 @@ describe('incomplete History', () => {
   })
 })
 
+describe('damaged history fields with a valid origin', () => {
+  function damaged(fields: Record<string, unknown>): JournalEntry {
+    return {
+      ...sampleJournalEntry({
+        id: 'bad', action: 'disable-group', status: 'needs-attention', groupId: 'dir:old',
+        groupLabel: 'Private mod', summary: 'C:/Private/details'
+      }),
+      ...fields
+    } as JournalEntry
+  }
+
+  it.each([{ folderPath: undefined }, { groupLabel: {} }, { groupId: {} }])(
+    'keeps Your mods usable after a check-up with %j', async (fields) => {
+      const api = fakeApi({ 'journal:list': [damaged(fields)], 'groups:disabled': [] })
+      render(<Harness api={api} initialScan={sampleScan()}><ModsScreen /></Harness>)
+      expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+      expect(screen.getByRole('switch', { name: 'Set Hair aside' })).toBeEnabled()
+      expect(screen.getByRole('main')).not.toHaveTextContent(/private|History can put it right/i)
+    }
+  )
+
+  it.each([{ steps: [null] }, { summary: {} }, { at: {} }])(
+    'keeps a readable legacy change actionable in History with %j', async (fields) => {
+      const user = userEvent.setup()
+      const good = sampleJournalEntry({
+        id: 'good', summary: 'Set aside Shoes', steps: [], groupLabel: undefined, hasScript: undefined
+      })
+      const api = fakeApi({
+        'journal:list': [damaged(fields), good],
+        'journal:undo': { status: 'done', entry: { ...good, status: 'undone' } }
+      })
+      render(<Harness api={api}><HistoryScreen /></Harness>)
+      expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+      expect(screen.getByText('Set aside Shoes')).toBeVisible()
+      expect(screen.getByRole('main')).not.toHaveTextContent(/private/i)
+      await user.click(screen.getByRole('button', { name: 'Undo' }))
+      expect(api.calls.filter((c) => c.channel === 'journal:undo')).toEqual([
+        { channel: 'journal:undo', req: { entryId: 'good' } }
+      ])
+    }
+  )
+
+  it('withholds actions for unusable identifiers, missing details and malformed steps', async () => {
+    const fields = [
+      { id: '' }, { summary: undefined }, { folderPath: 42 }, { at: 'C:/Private' }, { action: undefined },
+      { status: 'unknown' }, { undo: undefined }, { steps: [{}] }, { steps: [{ kind: 'move', state: {} }] },
+      { groupId: 17 }, { groupLabel: [] }
+    ]
+    const api = fakeApi({ 'journal:list': fields.map((bad, i) => damaged({ id: String(i), ...bad })) })
+    render(<Harness api={api}><HistoryScreen /></Harness>)
+    expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+    expect(screen.getByRole('main')).not.toHaveTextContent(/private|No changes yet/i)
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('never brings back an unreadable row through the separate set-aside list', async () => {
+    const bad = damaged({ status: 'done', steps: [null] })
+    const api = fakeApi({
+      'journal:list': [bad],
+      'groups:disabled': [
+        { entryId: bad.id, groupId: 'dir:old', label: 'Private mod', at: bad.at, origin: 'fix' },
+        { entryId: 'other', groupId: 'dir:other', label: {} as string, at: bad.at, origin: 'fix' },
+        { entryId: 'ok', groupId: 'dir:shoes', label: 'Shoes', at: bad.at, origin: 'fix' }
+      ]
+    })
+    render(<Harness api={api}><ModsScreen /></Harness>)
+    expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+    expect(screen.getByRole('main')).not.toHaveTextContent(/private/i)
+    expect(screen.getByRole('switch')).toHaveAccessibleName('Turn Shoes back on')
+  })
+
+  it('does not mistake an unreadable set-aside list for an empty one', async () => {
+    const api = fakeApi({
+      'journal:list': [],
+      'groups:disabled': [
+        { entryId: 'old', groupId: 'dir:old', label: 'Private mod', at: '2026-11-24T12:00:00Z', origin: {} as 'fix' }
+      ]
+    })
+    render(<Harness api={api}><ModsScreen /></Harness>)
+    expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+    expect(screen.getByRole('main')).not.toHaveTextContent(/private|No mods are currently set aside/i)
+    expect(screen.queryByRole('switch')).toBeNull()
+  })
+
+  it('keeps a recovery warning without crediting a malformed step as restored', async () => {
+    const bad = damaged({ steps: [null], status: 'undone' })
+    const api = fakeApi({ 'journal:list': [bad], 'journal:recovery': { status: 'finished', touched: [bad] } })
+    render(<Harness api={api}><RecoveryNotice /></Harness>)
+    expect(await screen.findByText(/part of History is unavailable/i)).toBeVisible()
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/private|as they were|put back|Undo/i)
+  })
+})
+
 describe('RecoveryNotice', () => {
   function patchGroup(id: string, overrides: Partial<JournalEntry> = {}) {
     return sampleJournalEntry({

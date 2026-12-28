@@ -14,7 +14,7 @@ import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { FILE_LIST_CAP, applyModsView, summarizeMods, type ModsFilter, type ModsSort } from './mods-filter.ts'
 import { DownloadsInbox } from './DownloadsInbox.tsx'
-import { HISTORY_UNAVAILABLE, splitHistory } from './history-readability.ts'
+import { HISTORY_UNAVAILABLE, isReadableDisabledGroup, splitHistory } from './history-readability.ts'
 import { useOptionalApi } from './optional-api.ts'
 import {
   LOAD_FAILED_COPY,
@@ -125,7 +125,7 @@ export function ModsScreen() {
       }
       if (journal.status === 'fulfilled') {
         const history = splitHistory(journal.value)
-        setGroupEntries(history.readable.filter((e) => e.action === 'disable-group' && e.groupId !== null))
+        setGroupEntries(history.readable.filter((e) => e.action === 'disable-group' && typeof e.groupId === 'string'))
         setUnavailable(history.unavailable)
       }
       setLoadFailed(list.status === 'rejected' || journal.status === 'rejected')
@@ -164,18 +164,24 @@ export function ModsScreen() {
     })
   }, [api, busyGroupId])
 
-  const items = useMemo<ModListItem[]>(() => {
+  const { items, incomplete } = useMemo(() => {
     const entriesById = new Map(groupEntries.map((e) => [e.id, e]))
-    const disabledById = new Map(disabled.map((entry) => [entry.groupId, entry]))
+    const disabledById = new Map<string, DisabledGroup>()
     // Neither the scan nor the set-aside list should reintroduce a switch for
     // a change we can't read. A finished undo no longer affects the mod.
     const unavailableIds = new Set(unavailable.map((entry) => entry.id))
     const unavailableGroups = new Set<string>()
+    let incomplete = unavailable.length > 0
     for (const entry of disabled) {
-      if (unavailableIds.has(entry.entryId)) unavailableGroups.add(entry.groupId)
+      if (!isReadableDisabledGroup(entry) || unavailableIds.has(entry.entryId)) {
+        incomplete = true
+        if (typeof entry?.groupId === 'string') unavailableGroups.add(entry.groupId)
+      } else {
+        disabledById.set(entry.groupId, entry)
+      }
     }
     for (const entry of unavailable) {
-      if (entry.action !== 'disable-group' || !entry.groupId || entry.status === 'undone') continue
+      if (entry.action !== 'disable-group' || typeof entry.groupId !== 'string' || entry.status === 'undone') continue
       const current = disabledById.get(entry.groupId)
       const folder = scan?.folder.path ?? (current && entriesById.get(current.entryId)?.folderPath)
       if (folder && typeof entry.folderPath === 'string' && !sameFolder(entry.folderPath, folder)) continue
@@ -219,7 +225,7 @@ export function ModsScreen() {
       }
     }
 
-    for (const entry of disabled) {
+    for (const entry of disabledById.values()) {
       if (seen.has(entry.groupId) || unavailableGroups.has(entry.groupId)) continue
       combined.push({
         groupId: entry.groupId,
@@ -252,7 +258,7 @@ export function ModsScreen() {
       })
     }
 
-    return combined
+    return { items: combined, incomplete }
   }, [disabled, scan, groupEntries, unavailable])
 
   const gameUpdatedAt = scan?.facts.gameUpdatedAt ?? null
@@ -436,7 +442,7 @@ export function ModsScreen() {
         )}
       </div>
 
-      {unavailable.length > 0 && (
+      {incomplete && (
         <Alert variant="warn">
           <AlertTitle>{HISTORY_UNAVAILABLE}</AlertTitle>
           <AlertDescription>
@@ -645,7 +651,7 @@ export function ModsScreen() {
         </div>
       )}
 
-      {!loading && !loadFailed && unavailable.length === 0 && items.length === 0 && scan && (
+      {!loading && !loadFailed && !incomplete && items.length === 0 && scan && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -659,7 +665,7 @@ export function ModsScreen() {
         </Card>
       )}
 
-      {!loading && !loadFailed && unavailable.length === 0 && !scan && items.length === 0 && (
+      {!loading && !loadFailed && !incomplete && !scan && items.length === 0 && (
         <p className="text-sm text-muted-foreground">No mods are currently set aside.</p>
       )}
 
