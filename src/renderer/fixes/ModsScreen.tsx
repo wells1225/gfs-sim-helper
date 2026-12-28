@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Code2, Info, Loader2, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress, Scan } from '../../shared/model.ts'
@@ -119,7 +119,9 @@ export function ModsScreen() {
   const latest = useRef({ scan, disabled, stale })
   const headingRef = useRef<HTMLHeadingElement>(null)
   const recoveryRef = useRef<HTMLButtonElement>(null)
+  const refusalRef = useRef<HTMLDivElement>(null)
   const focusAfterRef = useRef<string | null>(null)
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null)
 
   useLayoutEffect(() => {
     mountedRef.current = true
@@ -167,6 +169,7 @@ export function ModsScreen() {
     if (scan && !sameFolder(scan.folder.path, previous?.folder.path ?? '')) {
       dismissModUndos()
       focusAfterRef.current = null
+      undoButtonRef.current = null
       setDisabled([])
       setGroupEntries([])
       setRefusalState(null)
@@ -186,16 +189,32 @@ export function ModsScreen() {
     if (target === null || busyGroupId !== null || loading) return
     focusAfterRef.current = null
     const active = document.activeElement
+    // Sonner keeps the clicked Undo focused while it fades. Only that button belongs to this refusal.
+    const fromUndo = refusalState !== null && active === undoButtonRef.current
+    undoButtonRef.current = null
     // Some runtimes leave focus on the now-disabled switch. Respect a move to any usable control.
-    if (active && active !== document.body && !active.matches(':disabled')) return
+    if (active && active !== document.body && !active.matches(':disabled') && !fromUndo) return
     if (recoveryRef.current && (stale || refreshFailed)) {
       recoveryRef.current.focus()
       return
     }
     const control = target ? document.getElementById(`mods-control-${target}`) : null
-    if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus()
+    if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus({ preventScroll: fromUndo })
     else headingRef.current?.focus()
-  }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed])
+  }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed, refusalState])
+
+  // Reveal a new refusal once, without moving focus to Try again or following later filter changes.
+  useEffect(() => {
+    const alert = refusalRef.current
+    if (!refusalState || !alert) return
+    const active = document.activeElement
+    const onSwitch = active?.id === `mods-control-${refusalState.groupId}`
+    if (active && active !== document.body && active !== headingRef.current && !onSwitch && !alert.contains(active)) return
+    const { top, bottom } = alert.getBoundingClientRect()
+    if (top < 0 || bottom > window.innerHeight) {
+      alert.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    }
+  }, [refusalState])
 
   useEffect(() => {
     if (!api || !busyGroupId) {
@@ -432,6 +451,16 @@ export function ModsScreen() {
               return
             }
             if (!latest.current.disabled.some((d) => d.entryId === entry.id)) return
+            const button = event.currentTarget
+            if (document.activeElement === button) {
+              // Let Sonner restore its previous control now, before the player can move elsewhere.
+              // Re-enter Undo from the body so its later blur or dismissal has no focus target to restore.
+              button.blur()
+              const restored = document.activeElement
+              if (restored instanceof HTMLElement && restored !== document.body) restored.blur()
+              button.focus({ preventScroll: true })
+            }
+            undoButtonRef.current = button
             void toggleGroup({ ...item, targetEnabled: true, entryId: entry.id })
           }
         }
@@ -450,6 +479,63 @@ export function ModsScreen() {
   const progressText = refreshing
     ? { heading: 'Refreshing your mod list…', detail: null, percent: null }
     : progressCopy(progress)
+
+  const refusalInRows = refusalState !== null && rows.some(({ item }) => item.groupId === refusalState.groupId)
+
+  function renderRefusal() {
+    if (!refusalState) return null
+    const copy =
+      refusalState.refusal === 'unexpected'
+        ? UNEXPECTED_COPY
+        : refusalState.targetEnabled
+          ? refusalMessage(refusalState.refusal)
+          : setAsideRefusalMessage(refusalState.refusal, refusalState.label)
+    const variant =
+      copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
+    const Icon =
+      copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
+    return (
+      <Alert ref={refusalRef} variant={variant} className={refusalInRows ? 'mt-2.5 scroll-my-2' : 'scroll-my-2'}>
+        <div className="flex items-start gap-2.5">
+          <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2 wrap-anywhere">
+            <AlertTitle>{copy.title}</AlertTitle>
+            <AlertDescription>{copy.detail}</AlertDescription>
+            {stale && scan && (
+              <div>
+                <Button
+                  ref={recoveryRef}
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void toggleGroup(refusalState, 'refresh')}
+                >
+                  Refresh mod list
+                </Button>
+              </div>
+            )}
+            {copy.canRetry && (
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void toggleGroup({
+                      groupId: refusalState.groupId,
+                      label: refusalState.label,
+                      targetEnabled: refusalState.targetEnabled,
+                      entryId: refusalState.entryId
+                    })
+                  }
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      </Alert>
+    )
+  }
 
   return (
     <main className="flex flex-col gap-5">
@@ -530,59 +616,7 @@ export function ModsScreen() {
         </div>
       )}
 
-      {refusalState && (() => {
-        const copy =
-          refusalState.refusal === 'unexpected'
-            ? UNEXPECTED_COPY
-            : refusalState.targetEnabled
-              ? refusalMessage(refusalState.refusal)
-              : setAsideRefusalMessage(refusalState.refusal, refusalState.label)
-        const variant =
-          copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
-        const Icon =
-          copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
-        return (
-          <Alert variant={variant}>
-            <div className="flex items-start gap-2.5">
-              <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <div className="flex flex-1 flex-col gap-2">
-                <AlertTitle>{copy.title}</AlertTitle>
-                <AlertDescription>{copy.detail}</AlertDescription>
-                {stale && scan && (
-                  <div>
-                    <Button
-                      ref={recoveryRef}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void toggleGroup(refusalState, 'refresh')}
-                    >
-                      Refresh mod list
-                    </Button>
-                  </div>
-                )}
-                {copy.canRetry && (
-                  <div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        void toggleGroup({
-                          groupId: refusalState.groupId,
-                          label: refusalState.label,
-                          targetEnabled: refusalState.targetEnabled,
-                          entryId: refusalState.entryId
-                        })
-                      }
-                    >
-                      Try again
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </Alert>
-        )
-      })()}
+      {!refusalInRows && renderRefusal()}
 
       {loadFailed && (
         <Alert variant="warn">
@@ -739,7 +773,7 @@ export function ModsScreen() {
             const isOpen = expanded.has(item.groupId)
             const listId = fileListId(index)
             return (
-              <Card key={item.groupId} className="gap-0 px-4 py-3.5">
+              <Card key={item.groupId} aria-busy={isBusy || undefined} className="gap-0 px-4 py-3.5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -815,6 +849,31 @@ export function ModsScreen() {
                     />
                   )}
                 </div>
+
+                {/* Keep feedback beside the switch when the live banner is above the viewport. */}
+                {isBusy && (
+                  <div aria-hidden="true" data-testid="mods-row-progress" className="mt-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-sm wrap-anywhere">
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                        <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
+                        {progressText.heading}
+                      </span>
+                      {progressText.detail && (
+                        <span className="text-muted-foreground tabular-nums">{progressText.detail}</span>
+                      )}
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary">
+                      <div
+                        className={`h-full rounded-full bg-primary ${progressText.percent === null ? 'motion-progress-indeterminate' : ''}`}
+                        style={progressText.percent === null ? undefined : {
+                          width: `${Math.max(0, Math.min(100, progressText.percent))}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {refusalState?.groupId === item.groupId && renderRefusal()}
 
                 {item.files.length > 0 && (
                   <div className="mt-2 flex flex-col gap-1.5">

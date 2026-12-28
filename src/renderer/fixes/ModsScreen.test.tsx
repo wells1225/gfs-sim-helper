@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FixOutcome, ModFile, ModGroup, Scan, ScanResult } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
@@ -359,6 +359,62 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     return { promise, resolve }
   }
 
+  it('shows progress beside only the busy switch from Space through backup and refresh', async () => {
+    const write = pending<FixOutcome>()
+    const read = pending<ScanResult>()
+    const fake = api({ 'fix:apply': () => write.promise, 'scan:run': () => read.promise })
+    const user = open(fake)
+    const toggle = await screen.findByRole('switch', { name: 'Set CAS aside' })
+    const card = toggle.closest<HTMLElement>('[data-slot="card"]')!
+    const otherToggle = screen.getByRole('switch', { name: 'Set BuildBuy aside' })
+    const otherCard = otherToggle.closest<HTMLElement>('[data-slot="card"]')!
+    const main = screen.getByRole('main')
+    // The Downloads inbox already has a separate live region for file inspections.
+    const liveRegions = () => Array.from(main.querySelectorAll('[aria-live="polite"]'))
+    const before = liveRegions()
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toBeDisabled()
+    act(() => fake.emitProgress({ task: 'backup', stage: 'copying', done: 386, total: 1039 }))
+
+    const strip = within(card).getByTestId('mods-row-progress')
+    expect(card).toHaveAttribute('aria-busy', 'true')
+    expect(strip).toHaveAttribute('aria-hidden', 'true')
+    expect(strip).toHaveTextContent('Making a safety copy first…')
+    expect(strip).toHaveTextContent('Copying 386 of 1,039 files')
+    expect(otherCard).not.toHaveAttribute('aria-busy')
+    expect(within(otherCard).queryByTestId('mods-row-progress')).toBeNull()
+    const progressBar = within(main).getByRole('progressbar')
+    expect(progressBar).toHaveAttribute('aria-valuenow', '37')
+    const added = liveRegions().filter((region) => !before.includes(region))
+    expect(added).toHaveLength(1)
+    expect(added[0]).toContainElement(progressBar)
+    // Disabling a focused switch can leave focus on it or return it to the body.
+    expect([toggle, document.body]).toContain(document.activeElement)
+
+    await act(async () => write.resolve({ status: 'done', entry: cas }))
+    expect(strip).toHaveTextContent('Refreshing your mod list…')
+    expect(strip).not.toHaveTextContent('Copying')
+    expect([toggle, document.body]).toContain(document.activeElement)
+    await act(async () => read.resolve(fresh('aside', 'dir:cas')))
+    expect(screen.queryByTestId('mods-row-progress')).toBeNull()
+    expect(card).not.toHaveAttribute('aria-busy')
+    expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+  })
+
+  it('respects a move to search while the active row shows progress', async () => {
+    const read = pending<ScanResult>()
+    const fake = api({ 'fix:apply': { status: 'done', entry: cas }, 'scan:run': () => read.promise })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    await user.type(search, 'CAS')
+    expect(screen.getByTestId('mods-row-progress')).toHaveTextContent('Refreshing your mod list…')
+    expect(search).toHaveFocus()
+    await act(async () => read.resolve(fresh('aside', 'dir:cas')))
+    expect(search).toHaveFocus()
+  })
+
   it('publishes 3 on / 1 set aside, then 4 on, before the very next switch', async () => {
     const second = pending<ScanResult>()
     const results = [fresh('aside', 'dir:cas'), second.promise, fresh('next', 'dir:buildbuy')]
@@ -434,6 +490,198 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     expect(screen.getByRole('switch', { name: 'Turn BuildBuy back on' })).toBeEnabled()
   })
 
+  it.each(['mouse', 'keyboard', 'search'])('handles an off-screen refusal from toast Undo: %s', async (source) => {
+    const undo = pending<FixOutcome>()
+    const fake = api({
+      'fix:apply': { status: 'done', entry: cas },
+      'scan:run': fresh('aside', 'dir:cas'),
+      'journal:undo': () => undo.promise
+    })
+    const user = open(fake)
+    const search = await screen.findByRole('searchbox')
+    await user.type(search, 'CAS')
+    await user.click(screen.getByRole('switch', { name: 'Set CAS aside' }))
+    const action = await screen.findByRole('button', { name: 'Undo' })
+    if (source === 'keyboard') {
+      action.focus()
+      await user.keyboard('{Enter}')
+    } else {
+      await user.click(action)
+    }
+    expect(action).toHaveFocus()
+    if (source === 'search') await user.click(search)
+
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, window.innerHeight + 200, 400, 140))
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    try {
+      await act(async () => undo.resolve({ status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } }))
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('The Sims 4 is still open')
+      expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+      if (source === 'search') {
+        expect(search).toHaveFocus()
+        expect(scroll).not.toHaveBeenCalled()
+      } else {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+        expect(scroll.mock.contexts[0]).toBe(alert)
+        expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+      }
+      expect(fake.calls.filter((c) => c.channel === 'journal:undo')).toHaveLength(1)
+    } finally {
+      scroll.mockRestore()
+      measure.mockRestore()
+    }
+  })
+
+  it.each(['prior search', 'after dismissal', 'older toast', 'return to search'])(
+    'distinguishes earlier focus from a move after toast Undo: %s',
+    async (scenario) => {
+      const undo = pending<FixOutcome>()
+      const scans = [fresh('first', 'dir:cas'), fresh('second', 'dir:cas', 'dir:buildbuy')]
+      const fake = api({
+        'fix:apply': (req) => ({ status: 'done', entry: req.via === 'group' && req.groupId === 'dir:cas' ? cas : build }),
+        'scan:run': () => scans.shift()!,
+        'journal:undo': () => undo.promise
+      })
+      const user = open(fake)
+      await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+      const action = await screen.findByRole('button', { name: 'Undo' })
+      const search = screen.getByRole('searchbox')
+      if (scenario === 'older toast') {
+        await user.click(screen.getByRole('switch', { name: 'Set BuildBuy aside' }))
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(2))
+      } else {
+        await user.type(search, 'CAS')
+      }
+      const prior = scenario === 'older toast' ? screen.getByRole('switch', { name: 'Turn BuildBuy back on' }) : search
+      expect(prior).toHaveFocus()
+      if (scenario === 'prior search') {
+        action.focus()
+        await user.keyboard('{Enter}')
+      } else {
+        await user.click(action)
+      }
+
+      // Chromium can drop the switch focus request if Sonner refocuses the old control during blur.
+      const restorePrior = vi.spyOn(prior, 'focus')
+      const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, window.innerHeight + 10, 400, 140))
+      const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+      try {
+        if (scenario === 'after dismissal') await waitFor(() => expect(action).not.toBeInTheDocument())
+        if (scenario === 'return to search') await user.click(search)
+        await act(async () => undo.resolve({
+          status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } }
+        }))
+        const alert = screen.getByRole('alert')
+        if (scenario === 'return to search') {
+          expect(search).toHaveFocus()
+          expect(scroll).not.toHaveBeenCalled()
+        } else {
+          expect(restorePrior).not.toHaveBeenCalled()
+          expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+          expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+          expect(scroll.mock.contexts[0]).toBe(alert)
+        }
+        expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+        expect(fake.calls.filter((c) => c.channel === 'journal:undo').map((c) => c.req)).toEqual([{ entryId: cas.id }])
+      } finally {
+        scroll.mockRestore()
+        measure.mockRestore()
+        restorePrior.mockRestore()
+      }
+    }
+  )
+
+  it.each([
+    ['game-running', 'Set CAS aside'],
+    ['game-state-unknown', 'Set CAS aside'],
+    ['game-running', 'Turn CAS back on'],
+    ['game-state-unknown', 'Turn CAS back on']
+  ] as const)('shows one inline %s refusal for %s and waits for an explicit retry', async (reason, name) => {
+    const restore = name === 'Turn CAS back on'
+    const refused: FixOutcome = { status: 'refused', refusal: { why: 'gate', refusal: { reason } } }
+    let closed = false
+    const fake = api({
+      'groups:disabled': restore ? [off] : [],
+      'fix:apply': () => closed ? { status: 'done', entry: cas } : refused,
+      'journal:undo': () => closed ? restored : refused,
+      'scan:run': restore ? fresh('back') : fresh('aside', 'dir:cas')
+    })
+    const user = open(fake, restore ? explorerScan() : all)
+    const toggle = await screen.findByRole('switch', { name })
+    if (reason === 'game-running') {
+      toggle.focus()
+      await user.keyboard(' ')
+    } else {
+      await user.click(toggle)
+    }
+    const alert = screen.getByRole('alert')
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    expect(toggle.closest('[data-slot="card"]')).toContainElement(alert)
+    expect(alert).toContainElement(retry)
+    expect(alert).toHaveTextContent(
+      reason === 'game-running' ? 'The Sims 4 is still open' : 'Could not check whether The Sims 4 is open'
+    )
+    expect(toggle).toHaveFocus()
+    closed = true
+    await user.tab()
+    expect(retry).toHaveFocus()
+    const writes = () => fake.calls.filter((c) => c.channel === 'fix:apply' || c.channel === 'journal:undo')
+    const expected = restore
+      ? { channel: 'journal:undo', req: { entryId: cas.id } }
+      : { channel: 'fix:apply', req: { via: 'group', fix: 'disable-group', groupId: cas.groupId } }
+    expect(writes()).toEqual([expected])
+    await user.click(retry)
+    expect(writes()).toEqual([expected, expected])
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('switch', { name: restore ? 'Set CAS aside' : 'Turn CAS back on' })).toHaveFocus()
+  })
+
+  it('moves the single refusal above the list only while search hides its row', async () => {
+    const fake = api({ 'fix:apply': { status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } } })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    await user.type(search, 'BuildBuy')
+    expect(screen.queryByRole('switch', { name: 'Set CAS aside' })).toBeNull()
+    const fallback = screen.getByRole('alert')
+    expect(fallback.closest('[data-slot="card"]')).toBeNull()
+    expect(fallback).toContainElement(screen.getByRole('button', { name: 'Try again' }))
+    expect(search).toHaveFocus()
+    await user.clear(search)
+    const card = screen.getByRole('switch', { name: 'Set CAS aside' }).closest('[data-slot="card"]')
+    expect(card).toContainElement(screen.getByRole('alert'))
+    expect(card).toContainElement(screen.getByRole('button', { name: 'Try again' }))
+    expect(search).toHaveFocus()
+  })
+
+  it.each(['below', 'above', 'visible', 'editing'])('reveals a new refusal only when needed: %s', async position => {
+    const write = pending<FixOutcome>()
+    const user = open(api({ 'fix:apply': () => write.promise }))
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    if (position === 'editing') await user.type(search, 'CAS')
+    const top = position === 'above' ? -20 : position === 'visible' ? 10 : window.innerHeight - 20
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 400, 120))
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    try {
+      await act(async () => write.resolve({ status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } }))
+      const alert = screen.getByRole('alert')
+      if (position === 'editing' || position === 'visible') {
+        expect(scroll).not.toHaveBeenCalled()
+      } else {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+        expect(scroll.mock.contexts[0]).toBe(alert)
+      }
+      if (position === 'editing') expect(search).toHaveFocus()
+    } finally {
+      scroll.mockRestore()
+      measure.mockRestore()
+    }
+  })
+
   it.each(['no-scan', 'file-changed', 'unknown-group'] as const)('refreshes on request without replay for %s', async detail => {
     const fake = api({
       'fix:apply': { status: 'refused', refusal: { why: 'out-of-date', detail } },
@@ -442,6 +690,7 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     const user = open(fake)
     await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
     const refresh = screen.getByRole('button', { name: 'Refresh mod list' })
+    expect(screen.getByRole('switch', { name: 'Set CAS aside' }).closest('[data-slot="card"]')).toContainElement(refresh)
     expect(fake.calls.some(c => c.channel === 'scan:run')).toBe(false)
     expect(refresh).toHaveFocus()
     await user.keyboard('{Enter}')
