@@ -68,6 +68,10 @@ function CreationCard({
   const [mesh, setMesh] = useState<Studio3dPreviewMesh | null | 'loading' | 'missing'>(null)
   const [working, setWorking] = useState<'install' | 'delete' | null>(null)
   const [outcome, setOutcome] = useState<OutcomeCopy | null>(null)
+  const keyboardAdd = useRef<HTMLButtonElement | null>(null)
+  const result = useRef<HTMLDivElement>(null)
+  const resultTitleId = useId()
+  const resultDetailId = useId()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [picked, setSwatchIndex] = useState(0)
   const [comparing, setComparing] = useState(false)
@@ -119,8 +123,19 @@ function CreationCard({
     return () => window.clearTimeout(timer)
   }, [heartPop])
 
-  async function install() {
+  useLayoutEffect(() => {
+    const source = keyboardAdd.current
+    if (!source || !outcome) return
+    keyboardAdd.current = null
+    // Disabling or removing Add can leave focus on the page. Respect a move to another control.
+    if (document.activeElement !== source && document.activeElement !== document.body) return
+    result.current?.focus({ preventScroll: true })
+    result.current?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' })
+  }, [outcome])
+
+  async function install(source: HTMLButtonElement | null) {
     if (!claimAction()) return
+    keyboardAdd.current = source === document.activeElement ? source : null
     setWorking('install')
     setOutcome(null)
     try {
@@ -311,12 +326,19 @@ function CreationCard({
           )}
 
           {outcome !== null && (
-            <Alert variant={outcome.tone} className="motion-expand-enter">
+            <Alert
+              ref={result}
+              tabIndex={-1}
+              aria-labelledby={resultTitleId}
+              aria-describedby={resultDetailId}
+              variant={outcome.tone}
+              className="motion-expand-enter scroll-my-3"
+            >
               <div className="flex items-start gap-2.5">
                 {outcome.tone === 'ok' && <SuccessCheck className="mt-0.5 size-4 shrink-0" />}
                 <div className="flex flex-1 flex-col gap-0.5">
-                  <AlertTitle>{outcome.title}</AlertTitle>
-                  <AlertDescription>{outcome.detail}</AlertDescription>
+                  <AlertTitle id={resultTitleId}>{outcome.title}</AlertTitle>
+                  <AlertDescription id={resultDetailId}>{outcome.detail}</AlertDescription>
                 </div>
               </div>
             </Alert>
@@ -330,7 +352,7 @@ function CreationCard({
               {open ? 'Hide 3D view' : 'See it in 3D'}
             </Button>
             {canInstall && (
-              <Button onClick={() => void install()} disabled={disabled}>
+              <Button onClick={(event) => void install(event.detail === 0 ? event.currentTarget : null)} disabled={disabled}>
                 {working === 'install' ? (
                   <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
                 ) : (

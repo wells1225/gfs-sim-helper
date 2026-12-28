@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { buildModularMesh, defaultDesign, modularTexture } from '../../../src/renderer/studio3d/builder/kit.ts'
 import type { Studio3dProject } from '../../../src/shared/model.ts'
+import { sampleJournalEntry } from '../../../src/shared/testing/sample.ts'
 import { inOrder, launchApp, stubIpc } from '../support/app.ts'
 
 const lamp: Studio3dProject = {
@@ -32,8 +33,13 @@ for (const scheme of ['light', 'dark'] as const) {
     const running = await launchApp({ fixture: 'clean' })
     try {
       const { page } = running
+      const installed: Studio3dProject = { ...lamp, status: 'installed', installedFolder: 'Sims Helper 3D - Sage lamp' }
+      const succeeds = scheme === 'light'
       await stubIpc(running.app, {
-        'studio3d:projects': inOrder([[earlier], [lamp, earlier]]),
+        'studio3d:projects': inOrder([[earlier], [lamp, earlier], [succeeds ? installed : lamp, earlier]]),
+        'studio3d:install': succeeds
+          ? { status: 'done', entry: sampleJournalEntry() }
+          : { status: 'refused', refusal: { why: 'not-started' } },
         'studio3d:create-preview': {
           id: 'preview', projectId: '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
         },
@@ -116,6 +122,18 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(result).toBeVisible()
       await expect(favorites).toBeFocused()
       await expectFits(page)
+
+      const card = page.getByTestId(`creation-card-${lamp.id}`)
+      const add = card.getByRole('button', { name: 'Add to my game' })
+      await add.press('Enter')
+      const outcome = card.getByRole('alert')
+      await expect(outcome).toBeFocused()
+      await expect(outcome).toHaveAccessibleName(succeeds ? 'Sage lamp is in your game' : "That didn't go through")
+      await expect(outcome).toBeInViewport({ ratio: 1 })
+      if (succeeds) await expect(add).toHaveCount(0)
+      else await expect(add).toBeEnabled()
+      await press('Tab')
+      await expect(card.getByRole('button', { name: 'Hide 3D view' })).toBeFocused()
       expect(running.consoleErrors).toEqual([])
     } finally {
       await running.close()
