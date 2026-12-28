@@ -870,6 +870,110 @@ describe('modstatus catalog v2: per-version reset, verdicts, fileDate, updateNot
     }
   }
 
+  describe('MC Command Center bundle', () => {
+    const folder = 'MC Command Center'
+    const id = 'dir:mc command center'
+    const original = '2026-10-24T18:00:00Z'
+    const copied = '2026-11-12T12:00:00Z'
+    const recent = '2026-12-03T12:00:00Z'
+    const script = (name: string, date = copied, entries = [`${name}.pyc`]) =>
+      makeScriptFile(`${folder}/${name}.ts4script`, id, date, entries)
+    const core = script('mc_cmd_center')
+    const pkg = makePkgFile(`${folder}/mc_cmd_center.package`, id, copied)
+    const tunerEntries = ['mc_tuner_dlg.pyc', 'mc_tuner_io.pyc', 'mc_tuner_tuning.pyc', 'mc_tuner_version.pyc']
+
+    function entriesFor(files: ModFile[], version = '1.130.60.1030', logged?: ModFile) {
+      const group: ModGroup = {
+        id,
+        label: folder,
+        source: 'folder',
+        files: files.map((f) => f.relPath),
+        bytes: files.reduce((sum, f) => sum + f.bytes, 0),
+        hasScript: true,
+        curseForge: null
+      }
+      const scan = scanForVersion(version, [group], files)
+      if (logged) {
+        scan.findings = [sampleFinding({ rule: 'log-names-mod', groupIds: [id], files: [logged.relPath] })]
+      }
+      return buildLocalModStatusReport(scan, recent).entries
+    }
+
+    it.each([
+      [original, 'update-needed'],
+      [copied, 'cleared']
+    ])('reports the full 2026.6.0 layout once with file dates of %s', (date, status) => {
+      const modules = [
+        'career', 'cas', 'cheats', 'cleaner', 'clubs', 'cmd_center', 'control', 'dresser', 'gedcom',
+        'occult', 'population', 'pregnancy'
+      ]
+      const files = [pkg, ...modules.map((name) => script(`mc_${name}`, date)), script('mc_tuner', date, tunerEntries)]
+      const entries = entriesFor(files)
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        label: folder, knownModId: 'mccc', status, source: 'catalog', checkUrl: 'https://deaderpool-mccc.com/',
+        patch: { checkedFor: '1.130', newSinceUpdate: 'no', canOpen: ['catalog'] }
+      })
+      expect(entries[0]?.note).toContain('2026.6.0')
+      expect(entries[0]?.note).toMatch(/file dates.*version/i)
+      expect(entries[0]?.note).not.toContain('it works as it is')
+    })
+
+    it('counts an old component against its core while keeping other scripts and libraries independent', () => {
+      const files = [script('MC_CAREER', original), core, script('lot51_core', recent), script('mc_custom', recent)]
+      expect(entriesFor(files).map((e) => [e.knownModId, e.status])).toEqual([
+        ['mccc', 'update-needed'], ['lot51-core', 'updated'], [null, 'updated']
+      ])
+    })
+
+    it('leaves a script already identified as a library on the library line', () => {
+      const library = script('mc_career', original, ['mc_career.pyc', 'lot51_core/__init__.pyc'])
+      expect(entriesFor([core, library])).toMatchObject([
+        { knownModId: 'lot51-core', status: 'update-needed' }, { knownModId: 'mccc', status: 'cleared' }
+      ])
+    })
+
+    it('resets the entire suite on 1.131 and gives a log naming a component priority only on its own line', () => {
+      const component = script('mc_tuner', copied, tunerEntries)
+      const other = script('other', recent)
+      const files = [core, component, other]
+      const version = '1.131.15.1020'
+      expect(entriesFor(files, version, other)).toMatchObject([
+        { knownModId: null, status: 'broken' }, { knownModId: 'mccc', status: 'not-checked' }
+      ])
+      expect(entriesFor(files, version, component)).toMatchObject([
+        { knownModId: 'mccc', status: 'broken', source: 'local-rules' }, { knownModId: null, status: 'updated' }
+      ])
+    })
+
+    it.each([
+      script('subfolder/mc_career', original, ['mc_career.pyc']),
+      script('mc_cleaner', original, []),
+      script('mc_career', original, ['other/mc_career.pyc']),
+      script('mc_clubs', original, ['mc_career.pyc']),
+      script('mc_cas_extra', original, ['mc_cas.pyc']),
+      script('mc_tuner', original, ['mc_tuner_version.pyc']),
+      script('mc_other', original)
+    ])('does not absorb a stray or misnamed $relPath', (stray) => {
+      expect(entriesFor([core, script('mc_dresser'), stray])).toMatchObject([
+        { knownModId: null, status: 'update-needed' }, { knownModId: 'mccc', status: 'cleared' }
+      ])
+    })
+
+    it.each([pkg, script('mc_woohoo'), script('mccc'), script('mc_cmd_center', copied, ['other.pyc'])])(
+      'keeps the catalog match for $relPath without treating it as the suite core',
+      (alias) => {
+        expect(entriesFor([alias, script('mc_career', original)])).toMatchObject([
+          { knownModId: null, status: 'update-needed' }, { knownModId: 'mccc', status: 'cleared' }
+        ])
+      }
+    )
+
+    it('does not identify a standalone component from its folder name', () => {
+      expect(entriesFor([script('mc_career')])).toMatchObject([{ knownModId: null }])
+    })
+  })
+
   it.each([
     ['old local copy', '2025-01-10T00:00:00Z', null, 'update-needed'],
     ['old CurseForge release with a fresh install time', '2026-12-02T00:00:00Z', '2025-01-10T00:00:00Z', 'update-needed'],
