@@ -404,6 +404,140 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(api.calls.filter((c) => c.channel === 'autofix:undo-run' || c.channel === 'journal:undo')).toHaveLength(0)
   })
 
+  describe('repeat mod review after play', () => {
+    function afterPlay(overrides: Partial<Record<PatchDayStepId, Partial<PatchDayStep>>> = {}) {
+      return pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done', at: '2026-12-08T10:05:00.000Z' },
+        'caches-cleared': { state: 'done', at: '2026-12-08T10:10:00.000Z' },
+        played: { state: 'done', at: '2026-12-08T10:15:00.000Z' },
+        'put-back': { state: 'done', at: '2026-12-08T10:20:00.000Z' },
+        ...overrides
+      }) })
+    }
+
+    const groups: WaitingOnMod[] = ['UI Cheats', 'Better BuildBuy'].map((label, i) => ({
+      label, groupId: 'dir:' + label, entryId: 'entry-' + i, state: 'not-curseforge',
+      setAsideAt: '2026-12-08T10:08:00.000Z', updatedAt: null
+    }))
+    const beforeUndo = afterPlay({
+      'set-aside': { state: 'done', at: groups[0]!.setAsideAt, runId: 'both' },
+      'put-back': { state: 'not-yet' }
+    })
+
+    it('keeps review optional after Undo all, through finish and reopening the steps', async () => {
+      const user = userEvent.setup()
+      let undone = false
+      const result = afterPlay()
+      const api = renderChecklist(sampleScan(), {
+        'patchday:state': () => undone ? result : beforeUndo,
+        'patchguard:waiting': () => undone ? [] : groups,
+        'autofix:undo-run': () => {
+          undone = true
+          return {
+            status: 'done',
+            entries: groups.map((group) => sampleJournalEntry({
+              id: group.entryId, groupId: group.groupId, groupLabel: group.label, at: group.setAsideAt,
+              origin: { by: 'auto-fix', issue: 'after-update', runId: 'both' },
+              action: 'disable-group', status: 'undone', undoneAt: '2026-12-08T10:20:00.000Z'
+            }))
+          }
+        },
+        'patchday:ack': { ok: true, value: {
+          ...result, episode: { ...result.episode!, closedAt: '2026-12-08T10:25:00.000Z' }
+        } }
+      })
+      expect(await screen.findAllByTestId('waiting-on-item')).toHaveLength(2)
+      await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.undoAllButton }))
+      const rail = screen.getByTestId('patch-day-rail-set-aside')
+      const card = () => screen.getByTestId('patch-day-step-set-aside')
+      expect(screen.getByTestId('patch-day-rail-put-back')).toHaveTextContent('Done')
+      expect(screen.queryAllByTestId('waiting-on-item')).toHaveLength(0)
+      expect(rail).toHaveTextContent('Optional')
+      expect(rail).not.toHaveTextContent(/Next|To do|Done|Look over your mods/)
+      expect(card()).toHaveTextContent('Optional')
+      expect(card()).toHaveTextContent(PATCH_DAY_COPY.undoAllDoneTitle)
+      expect(card()).not.toHaveTextContent(PATCH_DAY_COPY.undoAllButton)
+      expect(screen.queryByRole('button', { name: /Jump to step/ })).not.toBeInTheDocument()
+      expect(screen.getByTestId('patch-day-phase-line')).not.toHaveTextContent('before you play')
+      expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent(PATCH_DAY_COPY.allDoneButton)
+      await user.click(rail)
+      expect(document.activeElement).toContainElement(card())
+      await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+      expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent('Patch Day is done')
+      expect(screen.getByTestId('patch-day-rail')).not.toHaveTextContent('To do')
+      expect(screen.getByTestId('patch-day-rail-set-aside')).toHaveTextContent('Optional')
+      expect(screen.queryByTestId('patch-day-step-set-aside')).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.showStepsButton }))
+      expect(card()).toHaveTextContent('Optional')
+      expect(card()).not.toHaveTextContent(PATCH_DAY_COPY.checkUpFirstTitle)
+      expect(within(card()).getByRole('button', { name: 'Run a check-up' })).toBeVisible()
+      expect(api.calls.filter((c) => c.channel === 'autofix:undo-run')).toHaveLength(1)
+      expect(api.calls.filter((c) => c.channel === 'patchday:ack').map((c) => c.req)).toEqual([{ ack: 'all-done' }])
+    })
+
+    it('jumps past optional review to genuinely pending cache work on a fresh load', async () => {
+      renderChecklist(null, { 'patchday:state': afterPlay({ 'caches-cleared': { state: 'not-yet' } }) })
+      expect(await screen.findByTestId('patch-day-rail-set-aside')).toHaveTextContent('Optional')
+      expect(screen.getByRole('button', { name: /Jump to step 3/ })).toBeVisible()
+      expect(screen.getByTestId('patch-day-rail-caches-cleared')).toHaveTextContent('Next')
+    })
+
+    it.each([
+      ['a changed game version', { ...afterPlay(), gameVersion: '1.132.0.1020' }, []],
+      ['no play evidence', afterPlay({ played: { state: 'not-yet' } }), []],
+      ['no put-back evidence', afterPlay({ 'put-back': { state: 'not-needed' } }), []],
+      ['a pending put-back', afterPlay({ 'put-back': { state: 'not-yet' } }), []],
+      ['a remaining run', afterPlay({ 'set-aside': { runId: 'older' } }), []],
+      ['an interrupted move', afterPlay({ 'put-back': { state: 'blocked', blockedBy: 'set-aside' } }), []],
+      ['a waiting row', afterPlay(), groups],
+      ['a replacement still in History', afterPlay(), [{ ...groups[0]!, state: 'back-in-mods' as const }]]
+    ] as const)('keeps review actionable with %s', async (_, state, waiting) => {
+      renderChecklist(null, { 'patchday:state': state, 'patchguard:waiting': [...waiting] })
+      expect(await screen.findByTestId('patch-day-rail-set-aside')).toHaveTextContent('To do')
+      expect(screen.getByTestId('patch-day-step-set-aside')).not.toHaveTextContent('Optional')
+      expect(screen.getByRole('button', { name: /Jump to step 2/ })).toBeVisible()
+    })
+
+    it.each(['state', 'waiting'])('withdraws Optional if the %s refresh fails', async (source) => {
+      let failed = false
+      renderChecklist(null, {
+        'patchday:state': () => {
+          if (failed && source === 'state') throw new Error('offline')
+          return afterPlay()
+        },
+        'patchguard:waiting': () => {
+          if (failed && source === 'waiting') throw new Error('offline')
+          return []
+        }
+      })
+      const rail = await screen.findByTestId('patch-day-rail-set-aside')
+      expect(rail).toHaveTextContent('Optional')
+      failed = true
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(screen.getByTestId('patch-day-rail-set-aside')).not.toHaveTextContent('Optional')
+      expect(screen.getByTestId('patch-day-step-set-aside')).not.toHaveTextContent('Optional')
+      expect(screen.getByRole('button', { name: PATCH_DAY_COPY.tryAgainButton })).toBeVisible()
+    })
+
+    it('keeps History guidance after a partial Undo even if the waiting list empties', async () => {
+      const user = userEvent.setup()
+      let stopped = false
+      renderChecklist(null, {
+        'patchday:state': () => stopped ? afterPlay() : beforeUndo,
+        'patchguard:waiting': () => stopped ? [] : groups,
+        'autofix:undo-run': () => {
+          stopped = true
+          return { status: 'stopped-part-way', entries: [sampleJournalEntry()], detail: 'Check History.' }
+        }
+      })
+      await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.undoAllButton }))
+      expect(screen.getByTestId('patch-day-rail-set-aside')).toHaveTextContent('To do')
+      expect(screen.getByTestId('patch-day-step-set-aside')).toHaveTextContent('Undo stopped partway through')
+      const card = screen.getByTestId('patch-day-step-set-aside')
+      expect(within(card).getByRole('button', { name: 'Open History' })).toBeVisible()
+    })
+  })
+
   it('explains the scope of Undo and keeps the previous group available until a second click', async () => {
     const user = userEvent.setup()
     const remaining = ['new', 'old']

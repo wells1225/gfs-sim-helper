@@ -523,15 +523,27 @@ export function usePatchDayChecklist(enabled: boolean) {
     [state]
   )
 
+  // Undo reopens review. After play and put-back, repeating it is a choice,
+  // provided both reads agree and no mod action still needs attention.
+  const setAsideOptional =
+    !!state?.episode && state.gameVersion === state.episode.toVersion &&
+    !loadFailed && !waitingFailed && !previewRefusal &&
+    setAsideStep.state === 'not-yet' && setAsideStep.runId === null &&
+    playStep.state === 'done' && putBackStep.state === 'done' && waiting.length === 0 &&
+    !steps.some((step) => step.state === 'blocked' || step.blockedBy !== null) &&
+    (!setAsideResult || setAsideResult.kind === 'done') &&
+    (!undoNotice || undoNotice.kind === 'done') &&
+    (!waitingNotice || waitingNotice.kind === 'enabled' || waitingNotice.kind === 'cleared')
+
   const nextStepId = useMemo<PatchDayStepId | null>(() => {
     if (!episodeVersion) return null
     for (const s of steps) {
       if (s.state !== 'not-yet') continue
-      if (s.id === 'set-aside' && waitForEa) continue
+      if (s.id === 'set-aside' && (waitForEa || setAsideOptional)) continue
       return s.id
     }
     return null
-  }, [steps, waitForEa, episodeVersion])
+  }, [steps, waitForEa, setAsideOptional, episodeVersion])
 
   return {
     scan,
@@ -542,6 +554,7 @@ export function usePatchDayChecklist(enabled: boolean) {
     steps,
     savesStep,
     setAsideStep,
+    setAsideOptional,
     cacheStep,
     playStep,
     putBackStep,
