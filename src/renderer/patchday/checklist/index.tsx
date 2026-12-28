@@ -378,10 +378,11 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
 
               <StepSection prefix={stepPrefix} step="played">
                 <PlayStep
-                  key={`${cacheContext}:${playStep.state}`}
+                  key={`${cacheContext}:${playStep.state}:${effectiveState.episode?.toVersion}:${effectiveState.episode?.noticedAt}`}
                   step={playStep}
                   isNext={nextStepId === 'played'}
                   episodeOpen={episodeOpen}
+                  interruptedSetAside={interruptedSetAside}
                   cachesNeedClear={cacheStep.state === 'not-yet'}
                   cacheFindingId={cacheFindingId}
                   disabled={isBusy || guardState.starting || savingCopy || !store}
