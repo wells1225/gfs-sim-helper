@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_TITLE } from '../shared/app.ts'
 import type { StartupRecovery } from '../shared/model.ts'
+import { samplePatchDayState } from '../shared/testing/patchday.ts'
 import { sampleJournalEntry, sampleScan } from '../shared/testing/sample.ts'
 import { ApiProvider } from './api.tsx'
 import { App } from './App.tsx'
@@ -37,6 +38,7 @@ function firstRunApi() {
       reclaimableBackups: 0,
       canPrune: false
     },
+    'patchday:state': samplePatchDayState(),
     'journal:list': [],
     'groups:disabled': [],
     'fifty:get': null,
@@ -93,15 +95,17 @@ describe('App shell', () => {
     toast.dismiss(id)
   })
 
-  it('opens the legacy script check from Patch Day and the home card', async () => {
+  it('opens the five-step checklist from Patch Day and the home card', async () => {
     renderApp({ screen: 'what-happened' })
     await screen.findByRole('heading', { name: 'What happened?' })
     fireEvent.click(screen.getByRole('button', { name: 'Patch Day' }))
-    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
-    expect(screen.getByRole('note', { name: 'Before you play' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Patch Day' })).toBeInTheDocument()
+    expect(await screen.findByTestId('patch-day-rail')).toBeVisible()
+    expect(screen.getByRole('note', { name: 'What usually breaks after a game update' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Sims Helper home' }))
     fireEvent.click(await screen.findByRole('button', { name: /The Sims 4 just updated/ }))
-    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Patch Day' })).toBeInTheDocument()
+    expect(await screen.findByTestId('patch-day-rail')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Back to What happened?' })).toBeEnabled()
   })
 
@@ -130,8 +134,9 @@ describe('App shell', () => {
     expect(screen.queryByRole('button', { name: /^Back to / })).toBeNull()
   })
 
-  it('opens the same legacy script check from the game update banner', async () => {
+  it('opens the same five-step checklist from the game update banner', async () => {
     const api = fakeApi({
+      'patchday:state': samplePatchDayState(),
       'patchguard:watch': {
         current: '1.130.12.1020',
         lastSeen: '1.129.39.1030',
@@ -146,9 +151,11 @@ describe('App shell', () => {
     )
     const banner = await screen.findByRole('status', { name: 'Game update' })
     fireEvent.click(within(banner).getByRole('button', { name: 'Open Patch Day' }))
-    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Patch Day' })).toBeInTheDocument()
+    expect(await screen.findByTestId('patch-day-rail')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Back to About' })).toBeEnabled()
-    expect(api.calls.filter(call => call.channel.startsWith('patchday:'))).toEqual([])
+    const calls = api.calls.map(call => call.channel).filter(channel => channel.startsWith('patchday:'))
+    expect(calls).toEqual(['patchday:state'])
   })
 
   it('keeps Updates and the Setup guide in About', async () => {

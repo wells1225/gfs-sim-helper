@@ -32,7 +32,9 @@ async function openPatchDay(page: Page) {
 }
 
 test('live: complete Patch Day and restore both selected mod groups with one Undo', async () => {
-  test.skip(process.platform !== 'win32' || !PATCH_DAY_READY, 'Requires the Windows Patch Day checklist')
+  expect(process.platform, 'Run the installed live suite on Windows').toBe('win32')
+  expect(HUBS_READY).toBe(true)
+  expect(PATCH_DAY_READY).toBe(true)
   test.setTimeout(180_000)
   expect(process.env['SIMS_HELPER_EXE'], 'Run against the installed app').toBeTruthy()
   const running = await launchApp({ fixture: 'v011-patch-day' })
@@ -47,6 +49,12 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
     const rail = (id: PatchDayStepId) => page.getByTestId(`patch-day-rail-${id}`)
     const done = (id: PatchDayStepId) =>
       expect(rail(id).getByText('Done', { exact: true })).toBeVisible({ timeout: 30_000 })
+    const expectOptionalReview = async () => {
+      const review = rail('set-aside')
+      await expect(review.getByText('Optional', { exact: true })).toBeVisible()
+      await expect(review).not.toContainText(/Next|To do/)
+      await expect(page.getByRole('button', { name: /^Jump to step 2\b/ })).toHaveCount(0)
+    }
 
     // Undo invalidates the scan. Save the fixture folder choice so the next read still knows where to look.
     await page.getByRole('button', { name: "Let's take a look" }).click()
@@ -126,6 +134,8 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
     await expect(aside.getByText('Put your mods back', { exact: true })).toBeVisible()
     await expect(waiting).toHaveCount(0)
     await expect(page.getByTestId('patch-day-step-put-back')).toContainText('Nothing is waiting.')
+    await expectOptionalReview()
+    await expect(aside.getByText('Next', { exact: true })).toHaveCount(0)
     expect(await snapshot(sims)).toEqual(before)
 
     await page.getByRole('button', { name: "All good, I'm done", exact: true }).click()
@@ -133,6 +143,7 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
       'Patch Day is done for game version 1.131.15.1020',
       { timeout: 30_000 }
     )
+    await expectOptionalReview()
     expect(await snapshot(sims)).toEqual(before)
     expect(running.consoleErrors).toEqual([])
   } finally {

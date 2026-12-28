@@ -3,7 +3,8 @@ import { join, resolve } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import type { PlaySetsState } from '../../../src/shared/corebundle.ts'
 import type { GameVersionWatch, StartupRecovery } from '../../../src/shared/model.ts'
-import { HUBS_READY } from '../../../src/shared/patchday.ts'
+import { HUBS_READY, PATCH_DAY_READY } from '../../../src/shared/patchday.ts'
+import { samplePatchDayPreview, samplePatchDayState } from '../../../src/shared/testing/patchday.ts'
 import { sampleJournalEntry, sampleScan } from '../../../src/shared/testing/sample.ts'
 import {
   HUB,
@@ -21,7 +22,6 @@ import {
 } from '../support/app.ts'
 
 const PR_SLUG = 'v011-shell'
-const READY_NOTE = 'The six-hub shell is disabled'
 const SIMS_FOLDER = 'C:\\Users\\Player\\Documents\\Electronic Arts\\The Sims 4'
 
 const NO_TRANSITIONS = `(() => {
@@ -131,7 +131,10 @@ async function setupBaseApp(): Promise<LaunchedApp> {
     'journal:recovery': { status: 'finished', touched: [] },
     'journal:list': [],
     'fifty:get': null,
-    'scan:run': { status: 'done', scan: sampleScan({ id: 'scan-shell-1' }) }
+    'scan:run': { status: 'done', scan: sampleScan({ id: 'scan-shell-1' }) },
+    'patchday:state': samplePatchDayState(),
+    'patchday:set-aside-preview': { ok: true, value: samplePatchDayPreview('scan-shell-1') },
+    'patchguard:waiting': []
   })
   await expect(primaryNav(running.page)).toBeVisible()
   await expect(running.page.getByRole('heading', { name: 'What happened?', exact: true })).toBeVisible()
@@ -139,7 +142,9 @@ async function setupBaseApp(): Promise<LaunchedApp> {
 }
 
 test.describe('v0.11.0 hub shell', () => {
-  test.skip(!HUBS_READY, READY_NOTE)
+  test.beforeEach(() => {
+    expect([HUBS_READY, PATCH_DAY_READY]).toEqual([true, true])
+  })
 
   test('keyboard-only walk reaches every visible hub and section tab on one row and moves focus to headings', async () => {
     const running = await setupBaseApp()
@@ -256,7 +261,9 @@ test.describe('v0.11.0 hub shell', () => {
           await expect(page.getByTestId('setup-guide-card')).toContainText('Setup guide')
           await assertFitsWindow(page)
           await openScreen(page, 'Patch Day')
-          await expect(page.getByRole('heading', { name: 'Patch-day script check' })).toBeVisible()
+          await expect(page.getByRole('heading', { name: 'Patch Day', exact: true })).toBeVisible()
+          await expect(page.getByTestId('patch-day-rail')).toBeVisible()
+          await expect(page.getByTestId(/^patch-day-rail-/)).toHaveCount(5)
           await assertFitsWindow(page)
           await openScreen(page, 'Make furniture')
           await expect(await currentEntry(page, 'Make furniture')).toHaveAttribute('aria-current', 'page')
@@ -413,9 +420,18 @@ test.describe('v0.11.0 hub shell', () => {
       await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Hide extra notices', exact: true })).toBeVisible()
 
-      // Navigating resets expanded back to collapsed.
+      // Patch Day removes the duplicate game notice, leaving room for the app update.
       await primaryNav(page).getByRole('button', { name: HUB.patchDay, exact: true }).click()
-      await expect(page.getByRole('button', { name: 'Show 1 more notice', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: HUB.patchDay, exact: true })).toBeVisible()
+      await expect(page.getByRole('status', { name: 'Game update' })).toHaveCount(0)
+      await expect(page.getByRole('status', { name: 'Mods switched off' })).toBeVisible()
+      await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeVisible()
+      await expect(toggle).toHaveCount(0)
+
+      // Returning to three notices must restore the game notice and reset expansion.
+      await primaryNav(page).getByRole('button', { name: HUB.home, exact: true }).click()
+      await expect(page.getByRole('status', { name: 'Game update' })).toBeVisible()
+      await expect(toggle).toBeVisible()
       await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeHidden()
 
       // Finished recovery with a put-back entry shows RecoveryNotice first on every hub.
