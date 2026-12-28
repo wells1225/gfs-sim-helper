@@ -1143,11 +1143,20 @@ describe('HistoryScreen', () => {
   })
 })
 
+function scanAfterHairSetAside(): Scan {
+  const scan = sampleScan({ id: 'hair-aside' })
+  scan.inventory.files = scan.inventory.files.filter(file => file.groupId !== 'dir:hair')
+  scan.inventory.groups = scan.inventory.groups.filter(group => group.id !== 'dir:hair')
+  return scan
+}
+
 describe('ModsScreen', () => {
   it('shows scan groups, script mod badge, search filtering, and toggles a mod off and back on', async () => {
     const user = userEvent.setup()
     const scan = sampleScan()
+    const scans = [scanAfterHairSetAside(), sampleScan({ id: 'hair-restored' })]
     const api = fakeApi({
+      'scan:run': () => ({ status: 'done', scan: scans.shift()! }),
       'journal:list': [],
       'groups:disabled': [],
       'fix:apply': () => ({
@@ -1342,6 +1351,7 @@ describe('review: retries, failures and focus', () => {
     const user = userEvent.setup()
     let attempt = 0
     const api = fakeApi({
+      'scan:run': { status: 'done', scan: scanAfterHairSetAside() },
       'journal:list': [],
       'groups:disabled': [],
       'fix:apply': () => {
@@ -1557,6 +1567,7 @@ describe('last check: Your mods keeps focus after Try again', () => {
     const user = userEvent.setup()
     let attempt = 0
     const api = fakeApi({
+      'scan:run': { status: 'done', scan: scanAfterHairSetAside() },
       'groups:disabled': [],
       'journal:list': [],
       'fix:apply': () => {
