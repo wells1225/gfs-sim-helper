@@ -705,9 +705,9 @@ describe('derivePatchDayState', () => {
       id: 'interrupted', action: 'disable-group', at: '2026-12-02T18:40:00.000Z',
       folderPath: simsDir, status: 'needs-attention'
     }))
-    expect((await derivePatchDayState(ctx)).steps[1]).toMatchObject({
-      state: 'skipped', at: skipSetAsideAt, runId: 'run-1'
-    })
+    const state = await derivePatchDayState(ctx)
+    expect(state.steps[1]).toMatchObject({ state: 'skipped', at: skipSetAsideAt, runId: 'run-1' })
+    expect(state.steps[4]).toMatchObject({ state: 'blocked', blockedBy: 'set-aside' })
   })
 
   it.each([1, 2, 4])('routes an interrupted move %i to individual Undo when recovery found the game open', async (count) => {
@@ -772,6 +772,60 @@ describe('derivePatchDayState', () => {
     expect((await step()).runId).toBe('latest')
     journal[0]!.status = 'undone'
     expect((await step()).runId).toBe('run-1')
+  })
+
+  it.each([1, 2])('keeps step 5 blocked across restart when History Undo finds a replacement in a %i-mod run', async (count) => {
+    const { ctx, folder, start } = await patchDayFixture()
+    const run = await setAsideGroup(ctx, folder, count)
+    const entry = run.entries[0]!
+    const move = entry.steps.find((step) => step.kind === 'move')
+    if (!move) throw new Error('Expected a real set-aside move')
+    expect(await makeSaveCopy(ctx, folder, 'before-play')).toMatchObject({ kind: 'done', copy: { status: 'checked' } })
+    const played = ctx.clock.now()
+    await utimes(join(folder, 'GameVersion.txt'), played, played)
+    expect((await derivePatchDayState(ctx)).steps[3]!.state).toBe('done')
+
+    // A manual update arrived under the same name after she played.
+    const original = await readFile(move.to)
+    const replacement = Buffer.from(original)
+    replacement[0] = replacement[0]! ^ 0xff
+    await writeFile(move.from, replacement, { flag: 'wx' })
+    expect(await fixHandlers(ctx)['journal:undo']({ entryId: entry.id })).toMatchObject({
+      status: 'stopped-part-way', entry: { status: 'needs-attention' }
+    })
+
+    const reopened = start()
+    const state = await derivePatchDayState(reopened, { ready: true })
+    expect(await listWaitingOnMods(reopened)).toHaveLength(count - 1)
+    expect(state.steps[1]).toMatchObject({ state: count === 1 ? 'not-yet' : 'done', runId: null })
+    expect(state.steps[3]!.state).toBe('done')
+    expect(await readFile(move.from)).toEqual(replacement)
+    expect(await readFile(move.to)).toEqual(original)
+    expect(state.steps[4]).toMatchObject({ state: 'blocked', blockedBy: 'set-aside', at: null })
+  })
+
+  it('limits put-back warnings to mod disables for this episode and folder', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, simsDir, root } = await makeDiskFixture({
+      exeMtime: new Date('2026-12-02T18:00:00Z'),
+      gameVersionTxt: { version: '1.131.15.1020', mtime: new Date('2026-12-02T19:00:00Z') },
+      copies: [checkedCopy()],
+      journal
+    })
+    const pending = makeJournalEntry({
+      id: 'current', action: 'disable-group', at: '2026-12-02T18:40:00.000Z', folderPath: simsDir,
+      origin: { by: 'fix' }, status: 'needs-attention'
+    })
+    journal.push(
+      { ...pending, id: 'old', at: '2026-12-02T17:59:59.000Z' },
+      { ...pending, id: 'other-folder', folderPath: join(root, 'Other') },
+      { ...pending, id: 'other-action', action: 'clear-caches' },
+      { ...pending, id: 'other-origin', origin: { by: 'fifty-fifty', sessionId: 'test', round: 1 } },
+      { ...pending, id: 'settled', status: 'undone', undoneAt: '2026-12-02T19:15:00.000Z' }
+    )
+    expect((await derivePatchDayState(ctx)).steps[4]!.state).toBe('done')
+    journal.push(pending)
+    expect((await derivePatchDayState(ctx)).steps[4]).toMatchObject({ state: 'blocked', blockedBy: 'set-aside' })
   })
 
   it.each([1, 2])('checks manual replacements in a real %i-mod run, including after an interrupted Undo', async (count) => {

@@ -636,9 +636,9 @@ async function deriveSteps(input: {
   const hasActiveDisable = episodeDisables.some((entry) => entry.status === 'done')
 
   let step5: PatchDayStep
-  // Waiting lists only finished changes. An interrupted move still needs History
-  // even when it was the first move and the waiting list is empty.
-  if (interrupted) {
+  // Waiting lists only finished changes. A move or Undo can stop with the
+  // original still in holding, even when no mods appear on the waiting list.
+  if (interrupted || episodeDisables.some((entry) => entry.status === 'needs-attention')) {
     step5 = { id: STEP_PUT_BACK, state: 'blocked', at: null, runId: null, blockedBy: STEP_SET_ASIDE }
   } else if (waiting.some((row) => row.state !== 'back-in-mods')) {
     step5 = { id: STEP_PUT_BACK, state: 'not-yet', at: null, runId: null, blockedBy: null }

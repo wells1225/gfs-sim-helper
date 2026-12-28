@@ -424,6 +424,35 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
       'put-back': { state: 'not-yet' }
     })
 
+    it.each(['active', 'finished'])('shows an unresolved History Undo on a fresh %s mount with no waiting rows', async (phaseName) => {
+      const user = userEvent.setup()
+      const state = afterPlay({ 'put-back': { state: 'blocked', blockedBy: 'set-aside' } })
+      if (phaseName === 'finished') state.episode!.closedAt = '2026-12-08T10:30:00.000Z'
+      const api = renderChecklist(null, { 'patchday:state': state })
+      const rail = await screen.findByTestId('patch-day-rail-put-back')
+      expect(rail).toHaveTextContent('Needs attention')
+      expect(rail).toHaveTextContent('History')
+      expect(rail).not.toHaveTextContent('Done')
+      expect(screen.getByTestId('patch-day-rail-set-aside')).not.toHaveTextContent('Optional')
+      const phase = screen.getByTestId('patch-day-phase-line')
+      expect(phase).not.toHaveTextContent(PATCH_DAY_COPY.allDoneButton)
+      expect(phase).not.toHaveTextContent('Patch Day is done')
+      expect(phase).toHaveTextContent('History')
+      if (phaseName === 'finished') {
+        await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.showStepsButton }))
+      } else {
+        expect(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton })).toBeEnabled()
+      }
+      const card = screen.getByTestId('patch-day-step-set-aside')
+      expect(card).not.toHaveTextContent('Optional')
+      expect(card).not.toHaveTextContent(PATCH_DAY_COPY.undoAllButton)
+      expect(card).toHaveTextContent('Leave any new copies in Mods')
+      expect(screen.getByTestId('patch-day-step-put-back')).not.toHaveTextContent(PATCH_DAY_COPY.putBackNothing)
+      await user.click(within(card).getByRole('button', { name: 'Open History' }))
+      expect(screen.getByTestId('route')).toHaveTextContent('history')
+      expect(api.calls.filter((c) => ['autofix:undo-run', 'journal:undo', 'patchday:ack'].includes(c.channel))).toHaveLength(0)
+    })
+
     it('keeps review optional after Undo all, through finish and reopening the steps', async () => {
       const user = userEvent.setup()
       let undone = false
