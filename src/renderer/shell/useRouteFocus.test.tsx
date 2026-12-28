@@ -7,8 +7,28 @@ import { findScreenHeading, LATE_HEADING_MS } from './useRouteFocus.ts'
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   cleanup()
 })
+
+function LoadingScreen() {
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    const id = setTimeout(() => setLoaded(true), 20)
+    return () => clearTimeout(id)
+  }, [])
+  return loaded ? <h1>Results</h1> : <div data-slot="card-title">Checking your Sims 4 folder</div>
+}
+
+function openLoadingScreen() {
+  vi.useFakeTimers()
+  const { getNav } = renderHubShell(render, {
+    renderScreen: route => route.screen === 'check-up' ? <LoadingScreen /> : <h1>Home</h1>
+  })
+  act(() => getNav().go({ screen: 'check-up' }))
+  expect(screen.getByText('Checking your Sims 4 folder')).toHaveFocus()
+}
 
 describe('findScreenHeading and useRouteFocus', () => {
   it('picks h1 > h2 > card-title > root and skips hidden, aria-hidden, and dialog elements', () => {
@@ -38,6 +58,36 @@ describe('findScreenHeading and useRouteFocus', () => {
     root.scrollIntoView = vi.fn()
     act(() => getNav().go({ screen: 'history' }))
     expect(root.scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+  })
+
+  it('aligns the stage after leaving a scrolled screen even if a taller header pushes it down', () => {
+    const { getNav } = renderHubShell(render)
+    const root = screen.getByTestId('screen-stage')
+    root.getBoundingClientRect = () => new DOMRect(0, 90, 483, 800)
+    root.scrollIntoView = vi.fn()
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    vi.stubGlobal('scrollY', 120)
+    act(() => getNav().go({ screen: 'studio3d' }))
+    expect(root.scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+
+  it('moves focus from an unmounted loading title to the results heading', async () => {
+    openLoadingScreen()
+    await act(async () => { vi.advanceTimersByTime(20) })
+    expect(screen.getByRole('heading', { name: 'Results' })).toHaveFocus()
+  })
+
+  it('stops following the loading title when the user moves focus elsewhere', async () => {
+    openLoadingScreen()
+    const about = screen.getByRole('button', { name: 'About' })
+    about.focus()
+    expect(about).toHaveFocus()
+    // Even if the user subsequently clears focus, the screen no longer owns it.
+    about.blur()
+    await act(async () => { vi.advanceTimersByTime(20) })
+    expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('does not move focus on cold launch or start redirect, then focuses h1 or card-title on navigation', async () => {

@@ -19,6 +19,7 @@ export interface ShellHistory {
   forwardTarget: Route | null
   lastNavRestoresScroll: boolean
   restoreScrollY: number | null
+  departedScrollY: number
   openHub(target: Route): void
   openTab(targetScreen: Screen): void
   goBack(): void
@@ -80,14 +81,17 @@ export function useShellHistory(): ShellHistory {
   const shadowRef = useRef<ShadowEntry[]>([])
   const forwardRef = useRef<ShadowEntry[]>([])
   const lastSubRef = useRef<Partial<Record<HubId, Screen>>>({})
-  const restoreRef = useRef<number | null>(null)
+  const scrollRef = useRef<{ restoreScrollY: number | null; departedScrollY: number }>({
+    restoreScrollY: null, departedScrollY: 0
+  })
 
   // Read scroll before React replaces the old screen and the browser clamps the document height.
-  const { shadow, ahead, restoreScrollY, pops, lastSub } = useMemo(() => {
+  const { shadow, ahead, restoreScrollY, departedScrollY, pops, lastSub } = useMemo(() => {
     const previous = shadowRef.current
     const departed = previous.at(-1)
     const saved = new Map([...previous, ...forwardRef.current].map(entry => [entry.route, entry.scrollY]))
-    if (departed) saved.set(departed.route, currentScrollY())
+    let departedScrollY = departed ? currentScrollY() : 0
+    if (departed) saved.set(departed.route, departedScrollY)
     const entryFor = (item: Route): ShadowEntry => ({ route: item, scrollY: saved.get(item) ?? 0 })
     const ahead = history.forwardStack.map(entryFor)
     const stack = history.stack
@@ -99,7 +103,8 @@ export function useShellHistory(): ShellHistory {
 
     if (departed?.route === route && below !== route) {
       // A normalization below commits the same destination again.
-      restoreScrollY = restoreRef.current
+      restoreScrollY = scrollRef.current.restoreScrollY
+      departedScrollY = scrollRef.current.departedScrollY
     } else if (below && !returning && !advancing) {
       if (isBoot(below)) {
         // A batched start → welcome → destination redirect can contain both boot entries.
@@ -116,19 +121,19 @@ export function useShellHistory(): ShellHistory {
     shadow.push({ route, scrollY: restoreScrollY ?? 0 })
     const lastSub = { ...lastSubRef.current }
     recordLastSub(lastSub, route.screen)
-    return { shadow, ahead, restoreScrollY, pops, lastSub }
+    return { shadow, ahead, restoreScrollY, departedScrollY, pops, lastSub }
   }, [history, route])
 
   useLayoutEffect(() => {
     shadowRef.current = shadow
     forwardRef.current = ahead
     lastSubRef.current = lastSub
-    restoreRef.current = restoreScrollY
+    scrollRef.current = { restoreScrollY, departedScrollY }
     if (pops) {
       for (let i = 0; i < pops; i++) back()
       go(route, { replace: true })
     }
-  }, [shadow, ahead, lastSub, restoreScrollY, pops, back, go, route])
+  }, [shadow, ahead, lastSub, restoreScrollY, departedScrollY, pops, back, go, route])
 
   const parent = PARENT_OF[route.screen]
   const backTarget = shadow.at(-2)?.route ?? (parent ? { screen: parent } : null)
@@ -156,6 +161,7 @@ export function useShellHistory(): ShellHistory {
     forwardTarget,
     lastNavRestoresScroll: restoreScrollY !== null,
     restoreScrollY,
+    departedScrollY,
     openHub,
     openTab,
     goBack,

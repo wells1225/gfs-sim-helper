@@ -50,7 +50,7 @@ export function HubShell({
   const hubs = useMemo(() => visibleHubs(flagOverrides), [flagOverrides])
   const {
     route, lastSub, canGoBack, backTarget, canGoForward, forwardTarget,
-    lastNavRestoresScroll, restoreScrollY, openHub, openTab, goBack, goForward
+    lastNavRestoresScroll, restoreScrollY, departedScrollY, openHub, openTab, goBack, goForward
   } = useShellHistory()
   const previousScreen = useRef(route.screen)
   const screenPhase = useRef<0 | 1>(0)
@@ -66,7 +66,8 @@ export function HubShell({
     pending: recoveryPending,
     screenRef,
     restoreScroll: lastNavRestoresScroll,
-    restoreScrollY
+    restoreScrollY,
+    departedScrollY
   })
 
   useShellKeys({
@@ -142,7 +143,7 @@ export function HubShell({
           />
 
           {(showBack || showForward || showSubTabs) && (
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5">
+            <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1">
               <BackBar
                 backTarget={backTarget}
                 forwardTarget={forwardTarget}
@@ -158,7 +159,7 @@ export function HubShell({
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-3 py-6 sm:px-5">
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-3 py-4 sm:px-5">
         {recoveryPending ? (
           recoveryWait
         ) : (

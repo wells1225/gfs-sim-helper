@@ -105,6 +105,31 @@ describe('App shell', () => {
     expect(screen.getByRole('button', { name: 'Back to What happened?' })).toBeEnabled()
   })
 
+  it.each([0, 2])('returns straight home from folder selection when Check-up finds %i folders', async count => {
+    const folders = [
+      { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date(0) },
+      { path: SIMS_FOLDER.replace('Documents', 'OneDrive\\Documents'), inOneDrive: true, newestFileAt: new Date(1) }
+    ].slice(0, count)
+    const api = fakeApi({
+      'settings:get': { welcome: 'not-seen', folderPath: null },
+      'locate:run': { folders, game: null, gameRunning: 'not-running' }
+    })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'what-happened' }} />
+      </ApiProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Check my game' }))
+    await screen.findByText(count === 0 ? "We couldn't find your Sims 4 folder" : 'Which Sims 4 folder do you play in?')
+    const stage = screen.getByTestId('screen-stage')
+    expect(stage).toHaveAttribute('aria-label', 'Choose your game folder')
+    expect(screen.queryByRole('button', { name: 'Back to Check-up' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to What happened?' }))
+    expect(await screen.findByRole('heading', { name: 'What happened?' })).toBeVisible()
+    expect(stage).toHaveAttribute('aria-label', 'What happened?')
+    expect(screen.queryByRole('button', { name: /^Back to / })).toBeNull()
+  })
+
   it('opens the same legacy script check from the game update banner', async () => {
     const api = fakeApi({
       'patchguard:watch': {

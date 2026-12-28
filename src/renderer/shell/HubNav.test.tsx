@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeApi } from '../testing/fake-api.ts'
 import { renderHubShell } from './test-utils.tsx'
 
@@ -37,6 +37,26 @@ describe('HubNav and AboutButton', () => {
       'Create',
       'History'
     ])
+  })
+
+  it('scrolls to the row edges for the first and last enabled hubs and uses nearest for middle hubs', () => {
+    renderHubShell(render, { flags: ALL_FLAGS })
+    const row = screen.getByRole('navigation', { name: 'Primary' })
+    Object.defineProperties(row, { clientWidth: { value: 389 }, scrollWidth: { value: 455 } })
+    const hubs = within(row).getAllByRole('button')
+    hubs.at(-1)!.focus()
+    expect(row.scrollLeft).toBe(66)
+    hubs[0]!.focus()
+    expect(row.scrollLeft).toBe(0)
+    hubs[2]!.scrollIntoView = vi.fn()
+    hubs[2]!.focus()
+    expect(hubs[2]!.scrollIntoView).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' })
+    hubs[0]!.setAttribute('disabled', '')
+    hubs.at(-1)!.setAttribute('disabled', '')
+    hubs.at(-2)!.focus()
+    expect(row.scrollLeft).toBe(66)
+    hubs[1]!.focus()
+    expect(row.scrollLeft).toBe(0)
   })
 
   it.each(['Primary', 'Section'])('moves focus in %s without activating entries or removing Tab stops', name => {
