@@ -211,7 +211,7 @@ export function ModsScreen() {
 
   const { items, incomplete } = useMemo(() => {
     const entriesById = new Map(groupEntries.map((e) => [e.id, e]))
-    const disabledById = new Map<string, DisabledGroup>()
+    const disabledById = new Map<string, AsideRow>()
     // Neither the scan nor the set-aside list should reintroduce a switch for
     // a change we can't read. A finished undo no longer affects the mod.
     const unavailableIds = new Set(unavailable.map((entry) => entry.id))
