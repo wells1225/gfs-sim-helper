@@ -141,7 +141,12 @@ for (const scheme of ['light', 'dark'] as const) {
   })
 }
 
-test('finishing Describe leaves a new draft and its scroll position alone', async () => {
+test('finishing Describe leaves a new draft and its scroll position alone', () => checkDraftPosition(500))
+
+// A 17px Windows scrollbar leaves this much of the 500px window for content.
+test('the creation shortcut stays stable with a scrollbar-width reduction', () => checkDraftPosition(483))
+
+async function checkDraftPosition(width: number) {
   const running = await launchApp({ fixture: 'clean' })
   try {
     const { app, page } = running
@@ -164,7 +169,7 @@ test('finishing Describe leaves a new draft and its scroll position alone', asyn
       })
       return complete
     }, vase)
-    await page.setViewportSize({ width: 500, height: 520 })
+    await page.setViewportSize({ width, height: 520 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     await button('Skip setup for now').click()
@@ -178,10 +183,12 @@ test('finishing Describe leaves a new draft and its scroll position alone', asyn
     await draft.fill('Desk')
     const scroll = () => page.locator('html').evaluate((root) => root.scrollTop)
     const before = await scroll()
+    const shortcutWidth = await button('Your creations').evaluate((el) => el.clientWidth)
     await finish.evaluate((complete) => complete())
     await expect(page.getByRole('heading', { name: vase.title })).toBeAttached()
     await expect(draft).toBeFocused()
     expect(await scroll()).toBe(before)
+    expect(await button('View new creation').evaluate((el) => el.clientWidth)).toBe(shortcutWidth)
     await page.keyboard.type(' lamp')
     await expect(draft).toHaveValue('Desk lamp')
     await expectFits(page)
@@ -194,4 +201,4 @@ test('finishing Describe leaves a new draft and its scroll position alone', asyn
   } finally {
     await running.close()
   }
-})
+}

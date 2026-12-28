@@ -121,17 +121,19 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
           Make furniture
         </h1>
         <p className="text-muted-foreground">Make your own decor for The Sims 4. You choose when anything goes into your game.</p>
-        <div role="group" aria-label="Jump to" className="flex flex-wrap gap-x-5 gap-y-1">
+        <div role="group" aria-label="Jump to" className="flex flex-wrap gap-x-3 gap-y-1 sm:gap-x-5">
           <button type="button" className={jumpStyle} onClick={() => jumpTo('studio3d-build')}>
             Build your own
           </button>
           <button
             type="button"
-            className={jumpStyle}
+            className={`${jumpStyle} grid place-items-center`}
             aria-describedby={deferred ? 'studio3d-update' : undefined}
             onClick={() => deferred ? reveal(deferred.id) : jumpTo('studio3d-creations')}
           >
-            {deferred ? 'View new creation' : 'Your creations'}
+            {/* Reserve both labels' space so a background completion can't wrap the row above her draft. */}
+            <span className="col-start-1 row-start-1 aria-hidden:invisible" aria-hidden={Boolean(deferred)}>Your creations</span>
+            <span className="col-start-1 row-start-1 aria-hidden:invisible" aria-hidden={!deferred}>View new creation</span>
           </button>
           <button
             type="button"
