@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { JournalEntry } from '../../shared/model.ts'
+import type { FixRefusal, JournalEntry } from '../../shared/model.ts'
 import { sampleJournalEntry } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { Toaster } from '../components/ui/sonner.tsx'
@@ -36,6 +36,74 @@ function showHistory(entries: JournalEntry[], answers: FakeApiAnswers = {}) {
   )
   return api
 }
+
+describe('individual Undo guidance for a guided fix', () => {
+  const broken = sampleJournalEntry({
+    id: 'old', action: 'disable-group', groupId: 'old', origin: undefined, summary: 'C:/Private/old'
+  })
+  const steps = finished.slice(0, 2)
+  const collision = sampleJournalEntry({ id: origin.runId, summary: 'A different change' })
+  const other = sampleJournalEntry({ id: 'other', origin: { ...origin, runId: 'other-run' } })
+
+  it('points to individual Undo only in cards with readable, undoable steps', async () => {
+    const cache = { ...other, action: 'clear-caches', undo: 'cannot-undo' } as const
+    const mixedCache = { ...cache, id: 'mixed-cache', origin }
+    showHistory([broken, ...steps, mixedCache, cache, undone({ ...other, id: 'back' })])
+    const button = await screen.findByRole('button', { name: 'Undo this fix' })
+    const card = button.closest<HTMLElement>('[data-slot="card"]')!
+    expect(card).toHaveTextContent(/Show details, then Undo beside/i)
+    expect(screen.getAllByText(/Show details, then Undo beside/i)).toHaveLength(1)
+    fireEvent.click(within(card).getByRole('button', { name: 'Show details' }))
+    expect(card).toHaveTextContent(/Undo beside one step at a time/i)
+    expect(card).toHaveTextContent(/where available/i)
+    expect(card).toHaveTextContent("Can't be undone")
+    expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(2)
+  })
+
+  it.each(['not-started', 'unexpected'])('opens just the failed fix on %s and lets her undo both steps', async (failure) => {
+    const api = showHistory([...(failure === 'not-started' ? [broken] : []), ...steps, other, collision], {
+      'autofix:undo-run': () => {
+        if (failure === 'unexpected') throw new Error('C:/Private/old')
+        return { status: 'refused', refusal: { why: 'not-started' } }
+      },
+      'journal:undo': ({ entryId }) => ({ status: 'done', entry: undone(steps.find((e) => e.id === entryId)!) })
+    })
+    const button = (await screen.findAllByRole('button', { name: 'Undo this fix' }))[0]!
+    const card = within(button.closest<HTMLElement>('[data-slot="card"]')!)
+    fireEvent.click(button)
+    expect(await card.findByRole('button', { name: 'Hide details' })).toBeVisible()
+    expect(screen.getAllByRole('button', { name: 'Show details' })).toHaveLength(1)
+    const error = screen.getByText(/couldn’t undo all the steps at once/i).closest('[role="alert"]')!
+    expect(error).toHaveTextContent(/Undo beside/i)
+    expect(card.getByText(/Undo beside one step at a time/i)).toBeVisible()
+    expect(screen.getByRole('main')).not.toHaveTextContent(/private|just as they were/i)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(api.calls.filter((c) => c.channel === 'journal:undo')).toHaveLength(0)
+    for (const step of steps) {
+      const row = within(document.getElementById(`history-entry-${step.id}`)!)
+      fireEvent.click(row.getByRole('button', { name: 'Undo' }))
+      expect(await row.findByText('Undone')).toBeVisible()
+    }
+    expect(api.calls.filter((c) => c.channel === 'journal:undo')).toEqual(
+      steps.map(({ id }) => ({ channel: 'journal:undo', req: { entryId: id } }))
+    )
+    expect(card.queryByText(/Undo beside/i)).toBeNull()
+    expect(screen.queryByText(/couldn’t undo all the steps at once/i)).toBeNull()
+  })
+
+  it.each<[FixRefusal, RegExp]>([
+    [{ why: 'gate', refusal: { reason: 'game-running' } }, /Save and close the game/i],
+    [{ why: 'gate', refusal: { reason: 'no-verified-backup', backup: 'none' } }, /verified safety copy is needed/i],
+    [{ why: 'out-of-date', detail: 'file-changed' }, /Run a fresh check-up first/i]
+  ])('keeps the specific refusal and never retries a colliding entry ID for %j', async (refusal, message) => {
+    showHistory([broken, ...steps, interrupted, collision], { 'autofix:undo-run': { status: 'refused', refusal } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo this fix' }))
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Hide details' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByText(/Undo beside/i)).toBeNull()
+  })
+})
 
 describe('History after an interrupted guided fix', () => {
   it('reports only the three restored steps and keeps individual Undo available for the fourth', async () => {
