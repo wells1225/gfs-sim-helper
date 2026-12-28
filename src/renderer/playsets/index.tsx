@@ -1,12 +1,13 @@
 import { SlotProfiles } from '../recovery/Slots.tsx'
 import { AlertTriangle, Layers, Power, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   CORE_CAPS,
   PLAY_SETS_READY,
   type PlaySet,
   type PlaySetMove,
   type PlaySetPlan,
+  type PlaySetRefusal,
   type PlaySetsState
 } from '../../shared/corebundle.ts'
 import { PLAY_SETS_COPY, playSetRefusalWords, playSetSummaryWords } from '../../shared/copy/playsets.ts'
@@ -24,6 +25,7 @@ import {
   DialogTitle
 } from '../components/ui/dialog.tsx'
 import { Input } from '../components/ui/input.tsx'
+import { sameFolder } from '../fixes/HistoryScreen.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
@@ -61,7 +63,7 @@ function notifyStore(store: SharedPlaySetsStore): void {
   for (const listener of store.listeners) listener()
 }
 
-function publishState(api: object, next: PlaySetsState): void {
+function publishState(api: object, next: PlaySetsState | null): void {
   const store = storeFor(api)
   store.state = next
   store.version += 1
@@ -86,7 +88,10 @@ function releaseAction(api: object): void {
 /** refreshOnMount re-reads even when cached state exists, so outside changes (like a History undo) show up. */
 function usePlaySetsState(active: boolean, refreshOnMount = false) {
   const api = useOptionalApi()
-  const [state, setLocalState] = useState<PlaySetsState | null>(() => (api ? storeFor(api).state : null))
+  // On screen entry, don't expose the previous folder's sets while the new read is pending.
+  const [state, setLocalState] = useState<PlaySetsState | null | undefined>(() =>
+    refreshOnMount ? undefined : api ? storeFor(api).state : null
+  )
   const [busy, setBusy] = useState<boolean>(() => (api ? storeFor(api).actionBusy : false))
 
   const setState = useCallback(
@@ -104,32 +109,31 @@ function usePlaySetsState(active: boolean, refreshOnMount = false) {
     if (!active || !api) return
     const store = storeFor(api)
     const versionAtStart = store.version
+    const accept = (next: PlaySetsState | null) => {
+      if (store.inflight === run && store.version === versionAtStart) publishState(api, next)
+    }
     const run = api
       .invoke('playsets:state')
-      .then((next) => {
-        if (store.version === versionAtStart) publishState(api, next)
-      })
-      .catch(() => {
-        // Keep previous state if the call fails
-      })
+      .then(accept, () => accept(null))
       .finally(() => {
         if (store.inflight === run) store.inflight = null
       })
     store.inflight = run
     await run
+    return store.state
   }, [active, api])
 
   useEffect(() => {
     if (!active || !api) return
     const store = storeFor(api)
+    const versionOnMount = store.version
     const onChange = () => {
-      setLocalState(store.state)
+      if (!refreshOnMount || store.version !== versionOnMount) setLocalState(store.state)
       setBusy(store.actionBusy)
     }
     store.listeners.add(onChange)
-    setLocalState(store.state)
-    setBusy(store.actionBusy)
-    if ((refreshOnMount || store.state === null) && store.inflight === null) {
+    onChange()
+    if (refreshOnMount || (store.state === null && store.inflight === null)) {
       void refresh()
     }
     return () => {
@@ -140,13 +144,32 @@ function usePlaySetsState(active: boolean, refreshOnMount = false) {
   return { api, state, setState, refresh, busy }
 }
 
+function CheckUpButton({ disabled }: { disabled: boolean }) {
+  const { setScan } = useSession()
+  const { go } = useNav()
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={disabled}
+      onClick={() => {
+        // Check-up otherwise displays the same rejected scan.
+        setScan(null)
+        go({ screen: 'check-up' })
+      }}
+    >
+      Go to Check-up
+    </Button>
+  )
+}
+
 /** Pillar 4 shell banner: mods-off notice and interrupted switch notice. Renders nothing while PLAY_SETS_READY is false. */
 export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
   const active = enabled ?? PLAY_SETS_READY
   const { api, state, setState, busy } = usePlaySetsState(active)
   const { scan, setScan } = useSession()
   const { go } = useNav()
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; staleScanId?: string } | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -159,8 +182,10 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
   if (!active || !api || !state || !state.ready) return null
   if (!state.modsOff && !state.interrupted) return null
 
+  const stale = error?.staleScanId && error.staleScanId === scan?.id
+
   const handleTurnModsOn = async () => {
-    if (!scan) {
+    if (!scan || !state.folderPath || !sameFolder(state.folderPath, scan.folder.path)) {
       go({ screen: 'play-sets' })
       return
     }
@@ -172,10 +197,13 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
         setState(res.state)
         setScan(null)
       } else if (mountedRef.current) {
-        setError(playSetRefusalWords(res.refusal))
+        setError({
+          message: playSetRefusalWords(res.refusal),
+          staleScanId: res.refusal.why === 'stale' ? scan.id : undefined
+        })
       }
     } catch {
-      if (mountedRef.current) setError(PLAY_SETS_COPY.modsOnFailed)
+      if (mountedRef.current) setError({ message: PLAY_SETS_COPY.modsOnFailed })
     } finally {
       releaseAction(api)
     }
@@ -190,11 +218,17 @@ export function PlaySetsBanner({ enabled }: PlaySetsProps = {}) {
             <div className="flex flex-1 flex-col gap-1.5">
               <AlertTitle>{PLAY_SETS_COPY.modsOffBannerTitle}</AlertTitle>
               <AlertDescription>{PLAY_SETS_COPY.modsOffBannerDetail}</AlertDescription>
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && (!error.staleScanId || stale) && (
+                <p className="text-xs text-destructive">{error.message}</p>
+              )}
               <div className="flex flex-wrap gap-2 pt-0.5">
-                <Button size="sm" disabled={busy} onClick={() => void handleTurnModsOn()}>
-                  {PLAY_SETS_COPY.turnModsBackOnButton}
-                </Button>
+                {stale ? (
+                  <CheckUpButton disabled={busy} />
+                ) : (
+                  <Button size="sm" disabled={busy} onClick={() => void handleTurnModsOn()}>
+                    {PLAY_SETS_COPY.turnModsBackOnButton}
+                  </Button>
+                )}
               </div>
             </div>
           </div>
@@ -261,8 +295,27 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   const [failedMoves, setFailedMoves] = useState<PlaySetMove[]>([])
   const [preview, setPreview] = useState<{ set: PlaySet; plan: PlaySetPlan } | null>(null)
   const [modsOffConfirmOpen, setModsOffConfirmOpen] = useState(false)
+  const [folderConflict, setFolderConflict] = useState(false)
+  const [focusAction, setFocusAction] = useState(false)
+  const folderDescription = useId()
+  const recovery = useRef<HTMLDivElement>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  const modsButton = useRef<HTMLButtonElement>(null)
+  const currentScan = useRef(scan)
   const { triggerShake, shakeClassName } = useErrorShake()
   const mountedRef = useRef(true)
+
+  useLayoutEffect(() => {
+    currentScan.current = scan
+  }, [scan])
+
+  useEffect(() => {
+    if (busy || !focusAction) return
+    const next = newName.trim() ? saveButton.current : modsButton.current
+    const action = recovery.current?.querySelector('button') ?? next
+    action?.focus()
+    setFocusAction(false)
+  }, [busy, focusAction, newName])
 
   useEffect(() => {
     mountedRef.current = true
@@ -273,13 +326,73 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
 
   if (!active) return null
 
+  const savedPath = state?.folderPath
+  const missingFolder = state?.ready && savedPath === null && !folderConflict
+  const differentFolder = folderConflict || (!!scan && typeof savedPath === 'string' && !sameFolder(savedPath, scan.folder.path))
+  const canConfirm = missingFolder && !!scan
+  const needsRecovery = !scan || missingFolder || differentFolder || !state?.ready
+
   const requireScan = (): string | null => {
-    if (!scan) {
-      setNotice(playSetRefusalWords({ why: 'stale' }))
-      triggerShake()
+    if (needsRecovery || !scan) {
+      setPreview(null)
+      setModsOffConfirmOpen(false)
+      setFocusAction(true)
       return null
     }
     return scan.id
+  }
+
+  const retryState = async () => {
+    if (!api || !tryClaimAction(api)) return
+    try {
+      await refresh()
+      if (mountedRef.current) setFocusAction(true)
+    } finally {
+      releaseAction(api)
+    }
+  }
+
+  const confirmFolder = async () => {
+    if (!api || !canConfirm || !tryClaimAction(api)) return
+    setNotice(null)
+    try {
+      const settings = await api.invoke('settings:get')
+      if (!mountedRef.current || currentScan.current !== scan || storeFor(api).state !== state) return
+      // Only an explicit click with a still-empty choice can save this folder.
+      const saved =
+        settings.folderPath === null
+          ? await api.invoke('settings:update', { folderPath: scan.folder.path })
+          : settings
+      const latest = await refresh()
+      if (!mountedRef.current || currentScan.current !== scan) return
+      // A conflicting read must never offer to replace a saved choice.
+      setFolderConflict(
+        !saved.folderPath || !sameFolder(saved.folderPath, scan.folder.path) || latest?.folderPath === null
+      )
+      setFocusAction(true)
+    } catch {
+      if (mountedRef.current) {
+        setNotice("We couldn't confirm your Sims 4 folder. Please try again or choose another folder.")
+        setFocusAction(true)
+      }
+    } finally {
+      releaseAction(api)
+    }
+  }
+
+  const showRefusal = async (refusal: PlaySetRefusal) => {
+    if (refusal.why !== 'stale') {
+      setNotice(playSetRefusalWords(refusal))
+      return
+    }
+    setPreview(null)
+    const latest = await refresh()
+    if (!mountedRef.current || currentScan.current !== scan) return
+    // Keep the scanned path available for confirmation if setup was skipped.
+    if (scan && latest?.folderPath && sameFolder(latest.folderPath, scan.folder.path)) {
+      setScan((prev) => (prev === scan ? null : prev))
+    }
+    setFocusAction(true)
   }
 
   const handleSave = async (replaceId?: string, overrideName?: string) => {
@@ -303,7 +416,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           setPreview(null)
         }
       } else if (mountedRef.current) {
-        setNotice(playSetRefusalWords(res.refusal))
+        await showRefusal(res.refusal)
         triggerShake()
       }
     } catch {
@@ -334,7 +447,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           setRenameText('')
         }
       } else if (mountedRef.current) {
-        setNotice(playSetRefusalWords(res.refusal))
+        await showRefusal(res.refusal)
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.renameFailed)
@@ -350,7 +463,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
     try {
       const res = await api.invoke('playsets:delete', { setId })
       if (res.ok) setState(res.value)
-      else if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
+      else if (mountedRef.current) await showRefusal(res.refusal)
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.removeFailed)
     } finally {
@@ -371,7 +484,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
       if (res.ok) {
         setPreview({ set, plan: res.value })
       } else {
-        setNotice(playSetRefusalWords(res.refusal))
+        await showRefusal(res.refusal)
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.previewFailed)
@@ -398,8 +511,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           if (failures.length > 0) setFailedMoves(failures)
         }
       } else {
-        if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
-        await refresh()
+        if (mountedRef.current) await showRefusal(res.refusal)
+        if (res.refusal.why !== 'stale') await refresh()
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.switchFailed)
@@ -425,8 +538,8 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           if (failures.length > 0) setFailedMoves(failures)
         }
       } else {
-        if (mountedRef.current) setNotice(playSetRefusalWords(res.refusal))
-        await refresh()
+        if (mountedRef.current) await showRefusal(res.refusal)
+        if (res.refusal.why !== 'stale') await refresh()
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.restoreAllFailed)
@@ -448,7 +561,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setState(res.state)
         setScan(null)
       } else if (mountedRef.current) {
-        setNotice(playSetRefusalWords(res.refusal))
+        await showRefusal(res.refusal)
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.modsOffFailed)
@@ -469,7 +582,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
         setState(res.state)
         setScan(null)
       } else if (mountedRef.current) {
-        setNotice(playSetRefusalWords(res.refusal))
+        await showRefusal(res.refusal)
       }
     } catch {
       if (mountedRef.current) setNotice(PLAY_SETS_COPY.modsOnFailed)
@@ -479,20 +592,58 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <main className="flex min-w-0 flex-col gap-5">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{PLAY_SETS_COPY.screenTitle}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{PLAY_SETS_COPY.screenSubtitle}</p>
       </div>
 
-      {!scan && (
-        <Alert variant="info" role="status">
-          <div className="flex items-center justify-between gap-3">
-            <AlertDescription>{playSetRefusalWords({ why: 'stale' })}</AlertDescription>
-            <Button size="sm" variant="outline" onClick={() => go({ screen: 'check-up' })}>
-              Go to Check-up
-            </Button>
-          </div>
+      {needsRecovery && (
+        <Alert ref={recovery} variant="info" role="status" className="min-w-0 gap-2">
+          {state === undefined ? (
+            <AlertDescription>Checking your Sims 4 folder…</AlertDescription>
+          ) : !state?.ready ? (
+            <>
+              <AlertDescription>We couldn't check your Play sets folder.</AlertDescription>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={busy} onClick={() => void retryState()}>
+                  Try again
+                </Button>
+                <CheckUpButton disabled={busy} />
+              </div>
+            </>
+          ) : canConfirm ? (
+            <>
+              <AlertDescription id={folderDescription}>
+                Save the folder from your Check-up as your Sims 4 folder. This won't change your game files.
+                <span className="block font-medium [overflow-wrap:anywhere]">{scan.folder.path}</span>
+              </AlertDescription>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" aria-describedby={folderDescription} disabled={busy} onClick={() => void confirmFolder()}>
+                  Use this folder for Play sets
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ screen: 'pick-folder' })}>
+                  Choose another folder
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <AlertDescription>
+                {differentFolder
+                  ? 'Your saved Sims 4 folder and Check-up don’t match. Check your saved folder or switch to a different folder.'
+                  : playSetRefusalWords({ why: 'stale' })}
+              </AlertDescription>
+              <div className="flex flex-wrap gap-2">
+                <CheckUpButton disabled={busy} />
+                {(missingFolder || differentFolder) && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ screen: 'pick-folder' })}>
+                    {missingFolder ? 'Choose your game folder' : 'Switch Sims 4 folder'}
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
         </Alert>
       )}
 
@@ -545,12 +696,20 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           {state?.modsOff ? (
             <>
               <Badge variant="secondary">{PLAY_SETS_COPY.modsOffBannerTitle}</Badge>
-              <Button size="sm" disabled={busy} onClick={() => void handleModsOn()}>
+              <Button size="sm" ref={modsButton} disabled={busy || !state?.ready} onClick={() => void handleModsOn()}>
                 {PLAY_SETS_COPY.turnModsBackOnButton}
               </Button>
             </>
           ) : (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setModsOffConfirmOpen(true)}>
+            <Button
+              ref={modsButton}
+              size="sm"
+              variant="outline"
+              disabled={busy || !state?.ready}
+              onClick={() => {
+                if (requireScan()) setModsOffConfirmOpen(true)
+              }}
+            >
               {PLAY_SETS_COPY.playWithoutModsButton}
             </Button>
           )}
@@ -579,7 +738,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
               onChange={(e) => setNewName(e.target.value)}
               className="max-w-xs"
             />
-            <Button type="submit" size="sm" disabled={busy || newName.trim().length === 0}>
+            <Button ref={saveButton} type="submit" size="sm" disabled={busy || !state?.ready || newName.trim().length === 0}>
               {PLAY_SETS_COPY.saveSetButton}
             </Button>
           </form>
@@ -597,7 +756,7 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           )}
         </div>
 
-        {scan && state && state.sets.length > 0 && (
+        {!needsRecovery && scan && state && state.sets.length > 0 && (
           <SlotProfiles key={scan.id} folder={scan.folder.path} sets={state.sets} busy={busy} preview={set => void handlePreview(set)} />
         )}
         {!state || state.sets.length === 0 ? (
@@ -734,6 +893,6 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </main>
   )
 }
