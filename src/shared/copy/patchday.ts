@@ -151,8 +151,25 @@ export function phaseLine(state: PatchDayState): string {
   return 'No new game update since you last checked. You can still look over your mods.'
 }
 
+// Mirror main/modstatus/version.ts without importing main into the window.
+const VERSION_PATTERN = /^\d{1,3}(?:\.\d{1,6}){1,3}$/
+
+/** Compare only the parts the check specifies. An unreadable version gives no comparison. */
+export function compareGameToCheck(gameVersion: string | null, checkedFor: string | null): -1 | 0 | 1 | null {
+  if (typeof gameVersion !== 'string' || typeof checkedFor !== 'string') return null
+  if (!VERSION_PATTERN.test(gameVersion) || !VERSION_PATTERN.test(checkedFor)) return null
+  const installed = gameVersion.split('.').map(Number)
+  const prefix = checkedFor.split('.').map(Number)
+  for (const [index, part] of prefix.entries()) {
+    const actual = installed[index] ?? 0
+    if (actual !== part) return actual < part ? -1 : 1
+  }
+  return 0
+}
+
 export function listFreshnessLine(gameVersion: string | null, checkedFor: string | null): string | null {
-  if (!gameVersion || !checkedFor || gameVersion === checkedFor) return null
+  const comparison = compareGameToCheck(gameVersion, checkedFor)
+  if (comparison === null || comparison === 0) return null
   return `Our mod list was last checked for game version ${checkedFor}. Your game is on ${gameVersion}, so check each mod's page before setting it aside.`
 }
 

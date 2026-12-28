@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ModStatusReport } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
@@ -170,6 +170,160 @@ describe('groupHistoryEntries for auto-fix runs', () => {
 })
 
 describe('ModStatusCard v2: not-checked, newSinceUpdate, removalRisk, and updateNote', () => {
+  const recent: ModStatusReport['entries'][number] = {
+    groupId: 'dir:lot51',
+    label: 'Lot 51 Core Library',
+    knownModId: 'lot51-core',
+    category: 'core-library',
+    status: 'updated',
+    source: 'local-rules',
+    note: 'Your installed copy is newer than your latest Sims 4 update.',
+    checkUrl: 'https://lot51.cc/core',
+    patch: { checkedFor: null, newSinceUpdate: 'yes', removalRisk: null, canOpen: ['catalog'] }
+  }
+
+  async function showReport(overrides: Partial<ModStatusReport> = {}) {
+    const api = fakeApi({
+      'modstatus:check': {
+        checkedAt: '2026-12-03T12:00:00.000Z',
+        gameVersion: '1.131.15.1020',
+        source: 'local-only',
+        onlineStatus: 'idle',
+        unknownCount: 0,
+        catalogCheckedFor: '1.130',
+        updateNote: null,
+        entries: [recent],
+        ...overrides
+      }
+    })
+    render(<ApiProvider value={api}><ModStatusCard scan={sampleScan()} /></ApiProvider>)
+    return screen.findByTestId('mod-status-card')
+  }
+
+  it('shows a recent local file date without an all-clear on a newer game', async () => {
+    const card = await showReport()
+    expect(screen.getByText('1 not checked yet')).toBeVisible()
+    expect(screen.getByText('Not checked for this update yet')).toBeVisible()
+    expect(screen.getByText(recent.note)).toBeVisible()
+    expect(screen.queryByText(/Looking good|Updated after patch|New version since/)).toBeNull()
+    expect(card.querySelector('.text-severity-ok, .lucide-circle-check')).toBeNull()
+  })
+
+  it('explains conflicting age checks without losing the update warning or surrounding advice', async () => {
+    const library = 'Lot 51 Core Library powers many gameplay mods — if it is outdated, dependent mods stop working.'
+    const older = 'Your installed copy looks older than your latest Sims 4 update.'
+    const advice = 'Its creator paused updates on November 2, 2026, so a fix for a new Sims 4 patch may not come.'
+    const card = await showReport({
+      gameVersion: '1.130.84.1020',
+      entries: [{ ...recent, status: 'update-needed', note: `${library} ${older} ${advice}` }]
+    })
+    expect(screen.getByText('1 to check')).toBeVisible()
+    expect(screen.getByText('Check for update')).toBeVisible()
+    expect(card).toHaveTextContent(library)
+    expect(card).toHaveTextContent(/looks older on this PC, but a second date check puts it on or after the game update/)
+    expect(card).toHaveTextContent(advice)
+    expect(card).not.toHaveTextContent(older)
+    expect(card).not.toHaveTextContent(/File dated on or after|Looking good|Updated after patch/)
+    expect(screen.getByRole('button', { name: 'Check creator' })).toBeVisible()
+  })
+
+  it('distinguishes a newer copy on disk from an older file date', async () => {
+    await showReport({ entries: [{ ...recent, patch: { ...recent.patch!, newSinceUpdate: 'no' } }] })
+    expect(screen.getByText('Not checked for this update yet')).toBeVisible()
+    expect(screen.getByText(/looks newer on this PC, but its file date is before the game update/)).toBeVisible()
+    expect(screen.queryByText(recent.note)).toBeNull()
+  })
+
+  it('counts a newer local copy with an older file date alongside existing unknown rows', async () => {
+    const card = await showReport({
+      gameVersion: '1.130.84.1020',
+      unknownCount: 1,
+      entries: [
+        { ...recent, patch: { ...recent.patch!, newSinceUpdate: 'no' } },
+        { ...recent, groupId: 'other', label: 'Other script', status: 'unknown', note: 'No patch status yet.', patch: null }
+      ]
+    })
+    expect(screen.getAllByText('Unknown')).toHaveLength(2)
+    expect(screen.getByText('2 unknown')).toBeVisible()
+    expect(screen.getByText(/looks newer on this PC, but its file date is before the game update/)).toBeVisible()
+    expect(screen.queryByText(recent.note)).toBeNull()
+    expect(card).not.toHaveTextContent(/File dated before|Looking good|not checked yet/)
+  })
+
+  it('keeps a matching catalog verdict for a build within the checked patch', async () => {
+    await showReport({
+      gameVersion: '1.130.84.1020',
+      entries: [{
+        ...recent,
+        source: 'catalog',
+        note: 'A fixed version is out, and your copy is newer than the update.',
+        patch: { ...recent.patch!, checkedFor: '1.130' }
+      }]
+    })
+    expect(screen.getByText('Updated after patch')).toBeVisible()
+    expect(screen.getByText('Looking good')).toBeVisible()
+    expect(screen.queryByText(/not checked/i)).toBeNull()
+  })
+
+  it('keeps local warnings, unknown counts and the attention filter while marking each row once', async () => {
+    const logNote = 'Mentioned in a recent Sims 4 error log.'
+    await showReport({
+      unknownCount: 1,
+      entries: [
+        recent,
+        { ...recent, groupId: 'log', label: 'Named script', status: 'broken', note: logNote },
+        { ...recent, groupId: 'old', label: 'Old mod', status: 'update-needed', note: 'Check the creator page.', patch: null },
+        { ...recent, groupId: 'other', label: 'Other script', status: 'unknown', note: 'No patch status yet.', patch: null }
+      ]
+    })
+    expect(screen.getByText('4 not checked yet')).toBeVisible()
+    expect(screen.getByText('2 to check')).toBeVisible()
+    expect(screen.getByText('1 unknown')).toBeVisible()
+    const mods = screen.getByRole('list', { name: 'Tracked mods' })
+    const rows = within(mods).getAllByRole('listitem')
+    expect(rows).toHaveLength(4)
+    for (const row of rows) {
+      expect(within(row).getByText('Not checked for this update yet')).toBeVisible()
+      expect(row.querySelectorAll('[data-slot="badge"]')).toHaveLength(1)
+    }
+    fireEvent.change(screen.getByLabelText('Show tracked mods'), { target: { value: 'attention' } })
+    expect(screen.getByText('Likely broken')).toBeVisible()
+    expect(screen.getByText(logNote)).toBeVisible()
+    expect(screen.getByText('Check for update')).toBeVisible()
+    expect(screen.queryByText(recent.label)).toBeNull()
+    expect(screen.queryByText('Other script')).toBeNull()
+    expect(screen.queryByText(/often fine/)).toBeNull()
+  })
+
+  it.each([[null, '1.130'], ['1.131', null], ['1.131x', '1.130'], ['1.131', '1.13x']])(
+    'makes no all-clear or newer-game claim for unreadable versions (%s, %s)',
+    async (gameVersion, catalogCheckedFor) => {
+      const card = await showReport({ gameVersion, catalogCheckedFor })
+      expect(screen.getByText(recent.note)).toBeVisible()
+      expect(card).not.toHaveTextContent(/Looking good|not checked yet|Not checked for this update yet/)
+      expect(card.querySelector('.text-severity-ok')).toBeNull()
+    }
+  )
+
+  it('respects a more specific entry check even when the list covers this patch family', async () => {
+    const cleared = {
+      ...recent, status: 'cleared' as const, source: 'catalog' as const,
+      note: 'Checked for this update: it works as it is.'
+    }
+    await showReport({
+      catalogCheckedFor: '1.131',
+      entries: [
+        { ...cleared, patch: { ...recent.patch!, checkedFor: '1.131.14' } },
+        { ...cleared, groupId: 'same', label: 'Current mod', patch: { ...recent.patch!, checkedFor: '1.131.15' } }
+      ]
+    })
+    const stale = screen.getByText(recent.label).closest('li')!
+    expect(stale).toHaveTextContent('Not checked for this update yet')
+    expect(stale).not.toHaveTextContent(/Cleared|works as it is/)
+    expect(screen.getByText('Current mod').closest('li')).toHaveTextContent('Cleared')
+    expect(screen.getByText('1 not checked yet')).toBeVisible()
+  })
+
   it('renders not-checked, newSinceUpdate, removalRisk warnings, and updateNote in plain language with zero raw URLs', async () => {
     const v2Report: ModStatusReport = {
       checkedAt: '2026-12-03T12:00:00.000Z',
@@ -251,7 +405,7 @@ describe('ModStatusCard v2: not-checked, newSinceUpdate, removalRisk, and update
 
     // Header shows both attention count and not-checked-yet count
     expect(screen.getByText('1 to check')).toBeTruthy()
-    expect(screen.getByText('1 not checked yet')).toBeTruthy()
+    expect(screen.getByText('3 not checked yet')).toBeTruthy()
 
     // Whole-update note renders title and body
     expect(screen.getByTestId('mod-status-update-note')).toBeTruthy()
@@ -259,15 +413,17 @@ describe('ModStatusCard v2: not-checked, newSinceUpdate, removalRisk, and update
     expect(screen.getByText(/Wait for EA to post a hotfix/)).toBeTruthy()
 
     // Per-row badges and facts
-    expect(screen.getByText('Not checked for this update yet')).toBeTruthy()
-    expect(screen.getByText('New version since the update')).toBeTruthy()
-    expect(screen.getByText('No new version since the update. That is often fine.')).toBeTruthy()
+    expect(screen.getAllByText(/Not checked for this update yet/)).toHaveLength(3)
+    expect(screen.getByText(/last checked for 1.130/i)).toBeVisible()
+    expect(screen.getByText('File dated on or after the game update.')).toBeVisible()
+    expect(screen.getByText('Check for update')).toBeVisible()
+    expect(screen.queryByText(/often fine|works as it is/)).toBeNull()
     expect(
       screen.getByText(/Removal heads-up: Removing this mod mid-save may affect custom objects or careers\./)
     ).toBeTruthy()
 
-    // Cleared row suppresses the "No new version since the update" line (only Basemental shows it)
-    expect(screen.getAllByText('No new version since the update. That is often fine.')).toHaveLength(1)
+    // A cleared verdict can itself supply "no", so only Basemental has evidence of an older file.
+    expect(screen.getByText('File dated before the game update.')).toBeVisible()
 
     // Never render raw URLs in visible text
     expect(container.textContent).not.toMatch(/https?:\/\//i)
