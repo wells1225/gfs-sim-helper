@@ -79,6 +79,85 @@ function expectPlainWords() {
   expect(text).not.toMatch(/[—–]/)
 }
 
+describe('Studio3dScreen Describe handoff', () => {
+  const preview = {
+    id: 'preview', projectId: 'vase', text: 'Blue vase', sendsToClaude: true, eligibility: { kind: 'ok' }, estimatedMaxCents: 120
+  } as const
+  const vase = project({ id: 'vase', title: 'First vase', mode: 'describe', archetype: 'tabletop-decor' })
+
+  it.each([
+    { timing: 'before', idea: 'Blue vase' },
+    { timing: 'after', idea: 'Yellow flowers' }
+  ])('keeps the transferred idea when a previous build finishes $timing returning', async ({ timing, idea }) => {
+    const user = userEvent.setup()
+    let finish!: () => void
+    const made: Studio3dProject[] = []
+    const api = fakeApi({
+      'studio3d:projects': () => [...made],
+      'studio3d:create-preview': preview,
+      'studio3d:create': () => new Promise((resolve) => {
+        finish = () => {
+          made.push(vase)
+          resolve({ status: 'ready', project: vase })
+        }
+      })
+    })
+    const mount = (prompt: string) => render(
+      <ApiProvider value={api}>
+        <Studio3dScreen initialPrompt={prompt} />
+      </ApiProvider>
+    )
+    const first = mount('Blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(screen.getByRole('button', { name: 'Create it' }))
+    first.unmount()
+
+    if (timing === 'before') await act(async () => finish())
+    mount(idea)
+    const words = screen.getByLabelText('2. Describe it')
+    const title = screen.getByPlaceholderText('My vase')
+    if (timing === 'after') {
+      expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+      await user.type(title, 'Sunshine')
+      await user.tab()
+      await act(async () => finish())
+    }
+    expect(words).toHaveValue(idea)
+    if (timing === 'after') expect(title).toHaveValue('Sunshine')
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    const view = await screen.findByRole('button', { name: 'View new creation' })
+    expect(screen.getByRole('heading', { name: 'First vase' })).not.toHaveFocus()
+    expect(screen.getByRole('button', { name: 'See what will be sent' })).toBeEnabled()
+    await user.click(view)
+    expect(screen.getByRole('heading', { name: 'First vase' })).toHaveFocus()
+    expect(words).toHaveValue(idea)
+    expect(api.calls.filter((call) => call.channel === 'studio3d:create')).toHaveLength(1)
+  })
+
+  it('leaves the incomplete check warning and draft in place until she chooses to view the result', async () => {
+    const user = userEvent.setup()
+    const made: Studio3dProject[] = []
+    renderScreen({
+      'studio3d:projects': () => [...made],
+      'studio3d:create-preview': preview,
+      'studio3d:create': () => {
+        made.push(vase)
+        return { status: 'needs-qa', jobId: preview.id, projectId: vase.id, round: 1 }
+      },
+      'studio3d:preview-mesh': null,
+      'studio3d:job-cancel': { status: 'cancelled' }
+    })
+    await user.type(screen.getByLabelText('2. Describe it'), 'Blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(screen.getByRole('button', { name: 'Create it' }))
+    expect(await screen.findByText(/couldn’t draw the pictures/)).toBeInTheDocument()
+    expect(screen.getByLabelText('2. Describe it')).toHaveValue('Blue vase')
+    expect(screen.getByRole('heading', { name: 'First vase' })).not.toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'View new creation' }))
+    expect(screen.getByRole('heading', { name: 'First vase' })).toHaveFocus()
+  })
+})
+
 describe('Studio3dScreen picture mode', () => {
   it('walks her from a picture to a new rug, sends only the re-encoded PNG, and opens it in 3D', async () => {
     const user = userEvent.setup()
@@ -118,8 +197,180 @@ describe('Studio3dScreen picture mode', () => {
 
     expect(await screen.findByTestId('studio3d-viewer')).toBeInTheDocument()
     expect(drawn).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Sunny Rug' })).toHaveFocus()
     expect(screen.getByText('Ready to add')).toBeInTheDocument()
     expectPlainWords()
+  })
+
+  it('announces a retry and returns the keyboard to Your creations when the list recovers', async () => {
+    const user = userEvent.setup()
+    let fail!: (reason: Error) => void
+    const read = vi.fn<() => Promise<Studio3dProject[]>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+      .mockResolvedValue([])
+    renderScreen({ 'studio3d:projects': read })
+    const retry = await screen.findByRole('button', { name: 'Refresh creations' })
+    retry.focus()
+    await user.keyboard('{Enter}')
+    expect(retry).toHaveAttribute('aria-busy', 'true')
+    expect(retry).toHaveAccessibleDescription(/Refreshing/)
+    await act(async () => fail(new Error('still offline')))
+    expect(retry).toHaveFocus()
+    expect(retry).toHaveAccessibleDescription(/still/i)
+    await user.keyboard('{Enter}')
+    expect(retry).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Your creations' })).toHaveFocus()
+  })
+
+  it('keeps a new draft intact when Describe finishes, then reveals that result and the next build separately', async () => {
+    const user = userEvent.setup()
+    const vase = project({ id: 'vase', title: 'Blue vase', mode: 'describe', archetype: 'tabletop-decor' })
+    const lamp = project({ id: 'lamp', title: 'Desk lamp', mode: 'modular', archetype: 'lamp' })
+    let finish!: () => void
+    const made: Studio3dProject[] = [project()]
+    const api = renderScreen({
+      'studio3d:projects': () => [...made],
+      'studio3d:create-preview': {
+        id: 'preview', projectId: '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
+      },
+      'studio3d:create': () => {
+        if (made.length === 1) {
+          return new Promise((resolve) => {
+            finish = () => {
+              made.unshift(vase)
+              resolve({ status: 'ready', project: vase })
+            }
+          })
+        }
+        made.unshift(lamp)
+        return { status: 'ready', project: lamp }
+      }
+    })
+    const filter = await screen.findByRole('checkbox', { name: /Favorites only/ })
+    await user.click(filter)
+    await user.type(screen.getByLabelText('2. Describe it'), 'Blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    await user.click(screen.getByRole('button', { name: 'Create it' }))
+    await user.click(screen.getByRole('button', { name: 'Start building' }))
+    const input = screen.getByLabelText('4. Give it a name')
+    await user.type(input, 'Desk')
+    await act(async () => finish())
+    expect(input).toHaveFocus()
+    expect(filter).toBeChecked()
+    await user.keyboard(' lamp')
+    expect(input).toHaveValue('Desk lamp')
+    const view = screen.getByRole('button', { name: 'View new creation' })
+    expect(view).toHaveAccessibleDescription(/Blue vase/)
+    await user.click(view)
+    expect(screen.getByRole('heading', { name: 'Blue vase' })).toHaveFocus()
+    expect(filter).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Make my design' }))
+    expect(await screen.findByRole('heading', { name: 'Desk lamp' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Your creations' })).toBeInTheDocument()
+    expect(api.calls.some((call) => call.channel === 'studio3d:install')).toBe(false)
+  })
+
+  it('keeps typing uninterrupted when a build overtakes initial loading and its refresh fails', async () => {
+    const user = userEvent.setup()
+    let fail!: (error: Error) => void
+    const read = vi.fn<() => Promise<Studio3dProject[]>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+      .mockResolvedValue([project()])
+    renderScreen({
+      'studio3d:projects': read,
+      'studio3d:create-preview': {
+        id: 'preview', projectId: '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
+      },
+      'studio3d:create': { status: 'ready', project: project() }
+    })
+    await user.click(screen.getByRole('button', { name: 'Start building' }))
+    await user.click(screen.getByRole('button', { name: 'Make my design' }))
+    const words = screen.getByLabelText('2. Describe it')
+    await user.type(words, 'Green')
+    await act(async () => fail(new Error('offline')))
+    expect(words).toHaveFocus()
+    const list = within(screen.getByRole('region', { name: 'Your creations' }))
+    expect(list.queryByText('Loading…')).toBeNull()
+    await user.click(list.getByRole('button', { name: 'Refresh creations' }))
+    expect(list.getByRole('heading', { name: 'Sunny Rug' })).toHaveFocus()
+    expect(words).toHaveValue('Green')
+  })
+
+  it('points to an existing retry after a build and ignores a late list after recovery', async () => {
+    const user = userEvent.setup()
+    let resolveLate!: (projects: Studio3dProject[]) => void
+    const late = new Promise<Studio3dProject[]>((resolve) => { resolveLate = resolve })
+    const lamp = project({ title: 'New lamp', mode: 'modular', archetype: 'lamp' })
+    const read = vi.fn<() => Promise<Studio3dProject[]>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockReturnValueOnce(late)
+      .mockResolvedValue([lamp])
+    renderScreen({
+      'studio3d:projects': read,
+      'studio3d:create-preview': {
+        id: 'preview', projectId: '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
+      },
+      'studio3d:create': { status: 'ready', project: lamp }
+    })
+    const retry = await screen.findByRole('button', { name: 'Refresh creations' })
+    expect(retry).not.toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Start building' }))
+    await user.click(screen.getByRole('button', { name: 'Make my design' }))
+    expect(screen.getByRole('button', { name: 'Refresh creations' })).toHaveFocus()
+    await user.keyboard('{Enter}{Enter}')
+    const title = await screen.findByRole('heading', { name: 'New lamp' })
+    expect(title).toHaveFocus()
+    await user.tab()
+    await act(async () => resolveLate([]))
+    expect(title).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save New lamp to favorites' })).toHaveFocus()
+  })
+
+  it('retries a missing creation without rebuilding, then reveals it once through Favorites only', async () => {
+    const user = userEvent.setup()
+    const earlier = project({ id: 'earlier', title: 'Beach rug' })
+    const lamp = project({ title: 'Sage lamp', mode: 'modular', archetype: 'lamp' })
+    let reads = 0
+    const api = renderScreen({
+      'studio3d:projects': () => {
+        reads++
+        if (reads === 3) throw new Error('temporarily unavailable')
+        return reads < 4 ? [earlier] : [lamp, earlier]
+      },
+      'studio3d:create-preview': {
+        id: 'preview', projectId: '', text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
+      },
+      'studio3d:create': { status: 'ready', project: lamp }
+    })
+    const filter = () => screen.getByRole('checkbox', { name: /Favorites only/ })
+    await screen.findByText('Beach rug')
+    await user.click(filter())
+    await user.click(screen.getByRole('button', { name: 'Start building' }))
+    await user.click(screen.getByRole('button', { name: 'Make my design' }))
+
+    const retry = await screen.findByRole('button', { name: 'Refresh creations' })
+    expect(retry).toHaveFocus()
+    expect(filter()).toBeChecked()
+    expect(screen.queryByText('Sage lamp')).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(reads).toBe(3)
+    expect(screen.getByRole('button', { name: 'Refresh creations' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+
+    const title = await screen.findByRole('heading', { name: 'Sage lamp' })
+    expect(title).toHaveFocus()
+    expect(title).toHaveAccessibleDescription(/Ready to add.*Add to my game/)
+    expect(filter()).not.toBeChecked()
+    await user.click(filter())
+    expect(screen.queryByText('Sage lamp')).toBeNull()
+    await user.click(filter())
+    expect(screen.getByText('Sage lamp')).toBeInTheDocument()
+    expect(filter()).toHaveFocus()
+    expect(api.calls.filter((call) => call.channel === 'studio3d:create')).toHaveLength(1)
+    expect(api.calls.some((call) => call.channel === 'studio3d:install')).toBe(false)
   })
 
   it('tells her plainly when a picture cannot be opened, and makes nothing', async () => {

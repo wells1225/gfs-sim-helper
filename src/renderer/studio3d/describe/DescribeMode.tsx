@@ -1,5 +1,5 @@
 import { Eye, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import type { Studio3dCreatePreview } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import { StatusText, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
@@ -13,11 +13,14 @@ import { runningDescribeJob, startDescribeJob, stopDescribeJob, takeDescribeDone
 import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALREADY, dollars, eligibilityNote, type DescribeKind } from './words.ts'
 
 /**
- * Describe it: she picks a kind, says what she wants, sees exactly what is sent and the most it can cost, then
+ * Describe it: she picks a kind, says what she wants, reviews the request, possible checks and cost, then
  * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
  * asked, and keeps going if she leaves this screen.
  */
-export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: string; onCreated: (projectId: string) => void }) {
+export function DescribeMode({ initialPrompt, onCreated }: {
+  initialPrompt?: string
+  onCreated: (projectId: string, deferReveal: boolean) => void
+}) {
   const api = useApi()
   const wordsId = useId()
   const titleId = useId()
@@ -32,28 +35,31 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const { triggerShake, shakeClassName } = useErrorShake()
   // Set before the first await, so a second click that lands before the button greys out is ignored.
   const busy = useRef(false)
-  const onCreatedRef = useRef(onCreated)
-  onCreatedRef.current = onCreated
 
   // The running job lives outside this screen: follow it, and show how it ended even if it ended while away.
-  const sync = useCallback(() => {
+  const sync = useEffectEvent(() => {
     setJob(runningDescribeJob(api))
     const done = takeDescribeDone(api)
     if (done === null) return
-    setPreview(null)
+    // A new screen can hold an identical prompt. Only the submitted preview owns this result.
+    const submittedHere = preview?.id === done.jobId
+    if (submittedHere) setPreview(null)
     setNote(done.note)
     setProblem(done.problem)
-    if (done.finished) {
+    if (submittedHere && done.finished) {
       setWords('')
       setTitle('')
     }
-    if (done.projectId !== null) onCreatedRef.current(done.projectId)
-  }, [api])
+    if (done.projectId !== null) {
+      const newDraft = !submittedHere && (words !== '' || title !== '')
+      onCreated(done.projectId, newDraft || done.note !== null)
+    }
+  })
 
   useEffect(() => {
     sync()
     return watchDescribeJob(api, sync)
-  }, [api, sync])
+  }, [api])
 
   const example = DESCRIBE_KINDS.find((one) => one.archetype === kind)!.example
   const changed = () => {
@@ -91,12 +97,16 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const blocked = preview === null ? null : eligibilityNote(preview)
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
   const making = job !== null
+  const makingHere = making && preview?.id === job.jobId
 
   return (
     <Card>
       <CardHeader>
         <CardTitle>Describe it</CardTitle>
-        <CardDescription>Tell Sims Helper what you’d like, and Claude makes it for you. You see what is sent and the most it can cost before anything starts.</CardDescription>
+        <CardDescription>
+          Claude can build an object from your description. This is optional and costs money.
+          You can review what you’ll share and how much it could cost before choosing Create it.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         <section aria-label="Step 1: what kind" className="space-y-2">
@@ -108,7 +118,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
               changed()
             }}
             className="grid gap-3 sm:grid-cols-3"
-            disabled={making}
+            disabled={makingHere}
           >
             {DESCRIBE_KINDS.map((option) => (
               <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
@@ -132,7 +142,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             value={words}
             maxLength={DESCRIBE_WORDS_AT_MOST}
             placeholder={`Example: ${example}`}
-            disabled={making}
+            disabled={makingHere}
             onChange={(event) => {
               setWords(event.target.value)
               changed()
@@ -151,7 +161,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             value={title}
             maxLength={TITLE_CHARS_AT_MOST}
             placeholder="My vase"
-            disabled={making}
+            disabled={makingHere}
             onChange={(event) => {
               setTitle(event.target.value)
               changed()
@@ -163,12 +173,20 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
         {showSent && (
           <section aria-label="What will be sent" data-testid="describe-preview" className="space-y-2 rounded-lg border bg-muted/40 p-4">
             <h3 className="flex items-center gap-2 font-medium">
-              <MessageSquareText className="size-4" aria-hidden="true" /> What will be sent to Claude
+              <MessageSquareText className="size-4" aria-hidden="true" /> What Claude can receive
             </h3>
-            <p className="whitespace-pre-wrap rounded-md border bg-background p-3 text-sm">{preview.text}</p>
+            <p className="whitespace-pre-wrap rounded-md border bg-background p-3 text-sm wrap-anywhere">{preview.text}</p>
             <p className="text-sm text-muted-foreground">
-              Only your words and the kind of thing go out, with Sims Helper’s building rules. It costs at most{' '}
-              <strong className="text-foreground">{dollars(preview.estimatedMaxCents)}</strong>, including up to two look-overs. Nothing from your game folder is sent.
+              If you choose Create it, Claude gets the words above, the kind of object, its size limits and Sims Helper’s building rules.
+            </p>
+            <p className="text-sm text-muted-foreground">
+              For up to two checks, Sims Helper can send your request again with four views of the new object drawn on this PC.
+              To fix problems, Claude can also receive the code it wrote and feedback on what went wrong.
+            </p>
+            <p className="text-sm text-muted-foreground">Nothing from your game folder is sent.</p>
+            <p className="text-sm text-muted-foreground">
+              <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>, including checks and fixes.
+              Sims Helper limits spending to $4 per creation.
             </p>
           </section>
         )}
@@ -197,6 +215,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             className="motion-ai-shimmer motion-expand-enter flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
           >
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
+            {!makingHere && <span>You can edit your next idea while the previous one finishes.</span>}
             <StatusText text={job.step} className="text-foreground" />
             <Button variant="outline" size="sm" onClick={() => void stopDescribeJob(api)}>
               <X className="size-4" aria-hidden="true" /> Stop
