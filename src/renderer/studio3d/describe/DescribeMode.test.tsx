@@ -143,6 +143,8 @@ describe('DescribeMode', () => {
     await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
     expect(await screen.findByText(/safety box/)).toHaveTextContent('Nothing was sent or spent')
     expect(screen.queryByRole('button', { name: 'Create it' })).toBeNull()
+    expect(screen.getByTestId('describe-preview')).not.toHaveTextContent(/create it/i)
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled()
     expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
   })
 
@@ -200,6 +202,21 @@ describe('DescribeMode', () => {
     expect(await screen.findByText(/couldn’t use those words/)).toBeInTheDocument()
     expect(screen.queryByTestId('describe-preview')).toBeNull()
     expect(screen.queryByText('$0.00')).toBeNull()
+    expect(screen.getByLabelText('2. Describe it')).toHaveFocus()
+  })
+
+  it('returns focus to the description after a failed preview and lets her retry', async () => {
+    const user = userEvent.setup()
+    let attempts = 0
+    const { api } = renderMode({
+      'studio3d:create-preview': () => ++attempts === 1 ? Promise.reject(new Error('unavailable')) : preview()
+    }, 'A tall blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/didn’t go through/i)
+    expect(screen.getByLabelText('2. Describe it')).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    expect(await screen.findByTestId('describe-preview')).toHaveFocus()
+    expect(api.calls.map((c) => c.channel)).toEqual(['studio3d:create-preview', 'studio3d:create-preview'])
   })
 
   it('keeps going when she leaves the screen, and shows progress, Stop and the result when she comes back', async () => {

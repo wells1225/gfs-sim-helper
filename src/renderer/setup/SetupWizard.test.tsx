@@ -107,6 +107,15 @@ function tightLocalAddonStatus(): Studio3dAddonStatus {
 }
 
 describe('First-run setup wizard', () => {
+  const twoFolders: LocateView = {
+    folders: [
+      { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
+      { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
+    ],
+    game: null,
+    gameRunning: 'not-running'
+  }
+
   it('opens on fresh install ONLY after startup recovery resolves and never interrupts existing users', async () => {
     let resolveRecovery!: (value: StartupRecovery) => void
     const freshApi = fakeApi({
@@ -157,13 +166,8 @@ describe('First-run setup wizard', () => {
     ['reopen', 1, 'what-happened'],
     ['reopen', 2, 'pick-folder']
   ] as const)('opens Check-up once from %s with %i folder(s), without saving a folder', async (mode, count, destination) => {
-    const folders = [SIMS_FOLDER, ONEDRIVE_FOLDER].slice(0, count).map((path) => ({
-      path,
-      inOneDrive: path === ONEDRIVE_FOLDER,
-      newestFileAt: new Date('2026-12-01')
-    }))
     const { api } = renderWizard(
-      { 'locate:run': { folders, game: null, gameRunning: 'not-running' } },
+      { 'locate:run': { ...twoFolders, folders: twoFolders.folders.slice(0, count) } },
       { mode },
       { screen: mode === 'reopen' ? 'setup-wizard' : 'welcome' }
     )
@@ -174,9 +178,38 @@ describe('First-run setup wizard', () => {
     })
     expect(screen.getByTestId('current-route')).toHaveTextContent(destination)
     expect(api.calls.map((call) => call.channel)).toEqual(
-      mode === 'first-run' ? ['settings:update', 'locate:run'] : ['locate:run']
+      mode === 'first-run' ? ['settings:update', 'settings:get', 'locate:run'] : ['settings:get', 'locate:run']
     )
     if (mode === 'first-run') expect(api.calls[0]!.req).toEqual({ welcome: 'seen' })
+  })
+
+  it.each(["Let's take a look", 'Go to Check-up'])('keeps the saved folder on reopen via %s without a PC check', async (name) => {
+    const user = userEvent.setup()
+    const { api } = renderWizard(
+      { 'settings:get': { welcome: 'seen', folderPath: ONEDRIVE_FOLDER }, 'locate:run': twoFolders },
+      { mode: 'reopen' },
+      { screen: 'setup-wizard' },
+      scanOf(ONEDRIVE_FOLDER)
+    )
+    if (name === 'Go to Check-up') await user.click(screen.getByRole('button', { name: /first object/i }))
+    screen.getByRole('button', { name }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('current-route')).toHaveTextContent('what-happened')
+    expect(screen.getByTestId('session-scan-folder')).toHaveTextContent(ONEDRIVE_FOLDER)
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:get'])
+  })
+
+  it('asks which folder to use when settings are unavailable, without saving either one', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard(
+      { 'settings:get': () => Promise.reject(new Error('permission denied')), 'locate:run': twoFolders },
+      { mode: 'reopen' },
+      { screen: 'setup-wizard' }
+    )
+    screen.getByRole('button', { name: "Let's take a look" }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('current-route')).toHaveTextContent('pick-folder')
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:get', 'locate:run'])
   })
 
   it('keeps a rapid second pointer click on the shortcut from reaching the next screen', async () => {
@@ -185,7 +218,7 @@ describe('First-run setup wizard', () => {
     await user.dblClick(screen.getByRole('button', { name: "Let's take a look" }))
     expect(screen.getByTestId('current-route')).toHaveTextContent('welcome')
     await waitFor(() => expect(screen.getByTestId('current-route')).toHaveTextContent('what-happened'))
-    expect(api.calls.map((c) => c.channel)).toEqual(['settings:update', 'locate:run'])
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:update', 'settings:get', 'locate:run'])
   })
 
   it('does not start a folder lookup or navigate again after leaving during the welcome save', async () => {
@@ -684,14 +717,6 @@ describe('First-run setup wizard', () => {
   })
 
   describe('regressions found in review (PR 134)', () => {
-    const twoFolders: LocateView = {
-      folders: [
-        { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
-        { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
-      ],
-      game: null,
-      gameRunning: 'not-running'
-    }
     const oneFolder: LocateView = {
       folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
       game: null,
@@ -865,7 +890,7 @@ describe('First-run setup wizard', () => {
       expect(notice).toHaveTextContent(/saves the result on this PC/i)
       expect(notice).toHaveTextContent(/Sims Helper Mods/i)
       expect(notice).toHaveTextContent(/Tyler/i)
-      expect(notice).toHaveTextContent(/anyone.*access.*email.*Tyler/i)
+      expect(notice).toHaveTextContent(/anyone.*access.*Tyler may get it by email/i)
       expect(notice).toHaveTextContent(/never your name, files, mods or saves/i)
 
       // Nothing on Step 2 promises the check is read-only or changes nothing.

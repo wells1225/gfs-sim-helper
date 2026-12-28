@@ -285,9 +285,13 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
         }
 
         let located = detection.kind === 'done' ? detection.located : null
-        const needsFolder = selectedFolder === null && savedFolder === null
-        if (action === 'check-up' && needsFolder && !located) {
-          located = await api.invoke('locate:run').catch(() => null)
+        let needsFolder = selectedFolder === null && savedFolder === null
+        if (action === 'check-up' && needsFolder) {
+          // She can reach either Check-up shortcut without visiting the PC step that loads her choice.
+          const settings = await api.invoke('settings:get').catch(() => null)
+          if (!mountedRef.current) return
+          needsFolder = !settings?.folderPath?.trim()
+          if (needsFolder && !located) located = await api.invoke('locate:run').catch(() => null)
         }
         if (clickSettled) await clickSettled
         if (!mountedRef.current) return
@@ -655,7 +659,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 <p>
                   <span className="font-medium text-foreground">Sims Helper saves the result on this PC.</span> If your{' '}
                   <strong>Sims Helper Mods</strong> folder is connected, anyone with access can see the
-                  summary and the service may email it to Tyler. It’s shared on the first check and when results change.
+                  summary. Tyler may get it by email. It’s shared on the first check and when results change.
                   It lists your graphics card and driver, memory, processor, free space and suggested 3D tools,
                   never your name, files, mods or saves.
                 </p>

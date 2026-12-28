@@ -480,8 +480,9 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
                 data-testid="autofix-ai-consent"
               >
                 <p id={consentId} className="text-sm">
-                  If you send this text to Claude, it can include your chosen issue, crash summary, mod names and
-                  check-up findings. Anthropic bills this API request separately, even with ChatGPT connected.
+                  If you send this text to Claude, it can include your chosen issue, crash summary, game version,
+                  error log details, mod names, mod file names and check-up findings. Anthropic bills this API
+                  request separately, even with ChatGPT connected.
                 </p>
                 <pre
                   ref={reviewText}

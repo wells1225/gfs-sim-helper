@@ -725,6 +725,9 @@ describe('AutoFixPanel: re-check 22, the plan is asked for the check-up on scree
     fireEvent.click(await screen.findByRole('button', { name: /Review AI diagnosis/i }))
     const consent = screen.getByTestId('autofix-ai-consent')
     expect(consent).toHaveTextContent(/issue.*crash summary.*mod names.*check-up findings/i)
+    expect(consent).toHaveTextContent(/game version/i)
+    expect(consent).toHaveTextContent(/error log details/i)
+    expect(consent).toHaveTextContent(/file names/i)
     expect(consent.querySelector('pre')?.textContent).toBe(aiPreviewText)
     expect(screen.getByRole('region', { name: /text to review/i })).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Send to AI diagnosis' })).toHaveAccessibleDescription(

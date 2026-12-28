@@ -97,8 +97,13 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const fieldsBusy = making || previewing
 
   useEffect(() => {
-    if (preview) review.current?.focus()
-  }, [preview])
+    if (previewing) return
+    if (problem === DID_NOT_GO_THROUGH || (preview && !showSent)) {
+      wordsInput.current?.focus()
+    } else if (preview) {
+      review.current?.focus()
+    }
+  }, [preview, previewing, problem, showSent])
 
   return (
     <Card>
@@ -184,10 +189,12 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             </h3>
             <p className="whitespace-pre-wrap wrap-anywhere rounded-md border bg-background p-3 text-sm">{preview.text}</p>
             <div id={consentId} className="space-y-2 text-sm text-muted-foreground">
-              <p>
-                Choose <strong>Create it</strong> to send Claude this description, the object kind and building rules.
-                Your game files stay on this PC.
-              </p>
+              {blocked === null && !making && (
+                <p>
+                  Choose <strong>Create it</strong> to send Claude this description, the object kind and building rules.
+                  Your game files stay on this PC.
+                </p>
+              )}
               <p>
                 Without another preview, Claude may get your request again with pictures of the new object for up to
                 two checks. Claude may also get the code it wrote and a list of problems to guide revisions.
