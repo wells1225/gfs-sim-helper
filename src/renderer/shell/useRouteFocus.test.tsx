@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,22 +12,29 @@ afterEach(() => {
   cleanup()
 })
 
-function LoadingScreen() {
+function LoadingScreen({ duration }: { duration: number }) {
   const [loaded, setLoaded] = useState(false)
   useEffect(() => {
-    const id = setTimeout(() => setLoaded(true), 20)
+    const id = setTimeout(() => setLoaded(true), duration)
     return () => clearTimeout(id)
-  }, [])
+  }, [duration])
   return loaded ? <h1>Results</h1> : <div data-slot="card-title">Checking your Sims 4 folder</div>
 }
 
-function openLoadingScreen() {
+function openLoadingScreen(duration = 20) {
   vi.useFakeTimers()
-  const { getNav } = renderHubShell(render, {
-    renderScreen: route => route.screen === 'check-up' ? <LoadingScreen /> : <h1>Home</h1>
+  const { getNav, unmount } = renderHubShell(render, {
+    renderScreen: route => route.screen === 'check-up' ? <LoadingScreen duration={duration} /> : <h1>Home</h1>
   })
+  const observe = vi.spyOn(MutationObserver.prototype, 'observe')
   act(() => getNav().go({ screen: 'check-up' }))
   expect(screen.getByText('Checking your Sims 4 folder')).toHaveFocus()
+  const root = screen.getByTestId('screen-stage')
+  const index = observe.mock.calls.findIndex(([target]) => target === root)
+  const observer = observe.mock.contexts[index]
+  if (!(observer instanceof MutationObserver)) throw new Error('Expected an observer on #screen')
+  const disconnect = vi.spyOn(observer, 'disconnect')
+  return { getNav, unmount, disconnect }
 }
 
 describe('findScreenHeading and useRouteFocus', () => {
@@ -76,6 +83,80 @@ describe('findScreenHeading and useRouteFocus', () => {
     openLoadingScreen()
     await act(async () => { vi.advanceTimersByTime(20) })
     expect(screen.getByRole('heading', { name: 'Results' })).toHaveFocus()
+  })
+
+  it('follows the focused loading title through a slow scan', async () => {
+    const { disconnect } = openLoadingScreen(5000)
+    await act(async () => { vi.advanceTimersByTime(4999) })
+    expect(disconnect).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('heading', { name: 'Results' })).toHaveFocus()
+    expect(disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['focusin', 'keydown', 'pointerdown'])('gives up focus immediately on %s during a slow scan', async event => {
+    const { disconnect } = openLoadingScreen(5000)
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(disconnect).not.toHaveBeenCalled()
+    const title = screen.getByText('Checking your Sims 4 folder')
+    if (event === 'focusin') {
+      const about = screen.getByRole('button', { name: 'About' })
+      about.focus()
+      about.blur()
+    } else if (event === 'keydown') {
+      fireEvent.keyDown(title, { key: 'ArrowDown' })
+    } else {
+      fireEvent.pointerDown(document.body)
+      title.blur()
+    }
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(3000) })
+    expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it.each(['navigation', 'unmount'])('disconnects the loading title observer on %s', action => {
+    const { getNav, unmount, disconnect } = openLoadingScreen(5000)
+    if (action === 'navigation') act(() => getNav().go({ screen: 'history' }))
+    else unmount()
+    expect(disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops watching an untouched loading title after one minute', async () => {
+    const { disconnect } = openLoadingScreen(60_001)
+    await act(async () => { vi.advanceTimersByTime(59_999) })
+    expect(disconnect).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it.each([
+    { afterTitle: false, gap: LATE_HEADING_MS, upgrade: false },
+    { afterTitle: true, gap: LATE_HEADING_MS - 1, upgrade: true },
+    { afterTitle: true, gap: LATE_HEADING_MS, upgrade: false }
+  ])('limits the empty screen watch to 1500 ms (gap $gap ms, after title $afterTitle)', async ({ afterTitle, gap, upgrade }) => {
+    vi.useFakeTimers()
+    let content = afterTitle ? <div data-slot="card-title">Checking</div> : <p>Loading</p>
+    const { getNav, rerenderShell } = renderHubShell(render, {
+      renderScreen: route => route.screen === 'check-up' ? content : <h1>Home</h1>
+    })
+    act(() => getNav().go({ screen: 'check-up' }))
+    if (afterTitle) {
+      expect(screen.getByText('Checking')).toHaveFocus()
+      await act(async () => { vi.advanceTimersByTime(5000) })
+      content = <p>Loading</p>
+      await act(async () => { rerenderShell({}) })
+    }
+    const root = screen.getByTestId('screen-stage')
+    expect(root).toHaveFocus()
+    await act(async () => { vi.advanceTimersByTime(gap) })
+    content = <h1>Results</h1>
+    await act(async () => { rerenderShell({}) })
+    const heading = screen.getByRole('heading', { name: 'Results' })
+    expect(upgrade ? heading : root).toHaveFocus()
   })
 
   it('stops following the loading title when the user moves focus elsewhere', async () => {
