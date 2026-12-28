@@ -420,9 +420,18 @@ test.describe('v0.11.0 hub shell', () => {
       await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Hide extra notices', exact: true })).toBeVisible()
 
-      // Navigating resets expanded back to collapsed.
+      // Patch Day removes the duplicate game notice, leaving room for the app update.
       await primaryNav(page).getByRole('button', { name: HUB.patchDay, exact: true }).click()
-      await expect(page.getByRole('button', { name: 'Show 1 more notice', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: HUB.patchDay, exact: true })).toBeVisible()
+      await expect(page.getByRole('status', { name: 'Game update' })).toHaveCount(0)
+      await expect(page.getByRole('status', { name: 'Mods switched off' })).toBeVisible()
+      await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeVisible()
+      await expect(toggle).toHaveCount(0)
+
+      // Returning to three notices must restore the game notice and reset expansion.
+      await primaryNav(page).getByRole('button', { name: HUB.home, exact: true }).click()
+      await expect(page.getByRole('status', { name: 'Game update' })).toBeVisible()
+      await expect(toggle).toBeVisible()
       await expect(page.getByRole('status', { name: 'Update', exact: true })).toBeHidden()
 
       // Finished recovery with a put-back entry shows RecoveryNotice first on every hub.

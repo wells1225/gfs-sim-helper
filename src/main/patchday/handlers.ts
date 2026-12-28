@@ -1,5 +1,5 @@
 // v0.11.0 Patch Day channels (docs/plan/v0.11.0-patch-day.md).
-// While PATCH_DAY_READY is false (default), every channel answers not-ready and touches no port (contract test C10).
+// When Patch Day is disabled, every channel answers not-ready and touches no port (contract test C10).
 import type { Handlers } from '../../shared/ipc.ts'
 import type { IsoTime, ModStatusReport, Scan } from '../../shared/model.ts'
 import {
