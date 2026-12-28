@@ -49,6 +49,12 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
     const rail = (id: PatchDayStepId) => page.getByTestId(`patch-day-rail-${id}`)
     const done = (id: PatchDayStepId) =>
       expect(rail(id).getByText('Done', { exact: true })).toBeVisible({ timeout: 30_000 })
+    const expectOptionalReview = async () => {
+      const review = rail('set-aside')
+      await expect(review.getByText('Optional', { exact: true })).toBeVisible()
+      await expect(review).not.toContainText(/Next|To do/)
+      await expect(page.getByRole('button', { name: /^Jump to step 2\b/ })).toHaveCount(0)
+    }
 
     // Undo invalidates the scan. Save the fixture folder choice so the next read still knows where to look.
     await page.getByRole('button', { name: "Let's take a look" }).click()
@@ -128,6 +134,8 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
     await expect(aside.getByText('Put your mods back', { exact: true })).toBeVisible()
     await expect(waiting).toHaveCount(0)
     await expect(page.getByTestId('patch-day-step-put-back')).toContainText('Nothing is waiting.')
+    await expectOptionalReview()
+    await expect(aside.getByText('Next', { exact: true })).toHaveCount(0)
     expect(await snapshot(sims)).toEqual(before)
 
     await page.getByRole('button', { name: "All good, I'm done", exact: true }).click()
@@ -135,6 +143,7 @@ test('live: complete Patch Day and restore both selected mod groups with one Und
       'Patch Day is done for game version 1.131.15.1020',
       { timeout: 30_000 }
     )
+    await expectOptionalReview()
     expect(await snapshot(sims)).toEqual(before)
     expect(running.consoleErrors).toEqual([])
   } finally {
