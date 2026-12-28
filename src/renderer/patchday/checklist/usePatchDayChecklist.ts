@@ -319,8 +319,8 @@ export function usePatchDayChecklist(enabled: boolean) {
         }
         if (undone.status === 'done') {
           setSetAsideResult(null)
-          setUndoNotice({ kind: 'done' })
-          await loadAll()
+          const refreshed = await loadAll()
+          if (refreshed) setUndoNotice({ kind: 'done' })
         } else if (undone.status === 'refused') {
           setUndoNotice({ kind: 'refused', refusal: undone.refusal })
         } else {

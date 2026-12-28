@@ -45,6 +45,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     setAsideStep,
     cacheStep,
     playStep,
+    putBackStep,
     nextStepId,
     waitForEa,
     waiting,
@@ -175,6 +176,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   // Discard pending confirmations if the check-up, episode or cache finding changes.
   const cacheContext = `${scan?.id}:${effectiveState.gameVersion}:${episodeOpen}:${cacheFindingId}:${cacheStep.state}:${loadFailed}`
   const nothingToCopy = savesStep.state === 'not-needed'
+  const interruptedSetAside = putBackStep.blockedBy === 'set-aside'
   const savesDone = savesStep.state === 'done' || nothingToCopy
   // Patch Guard's session state can outlive the folder that made the copy.
   const copy = guardState.autoSaveCopy
@@ -307,6 +309,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <SetAsideStep
+                interrupted={interruptedSetAside}
                 hasWaitingMods={waiting.length > 0}
                 episodeOpen={episodeOpen}
                 skipRefused={skipRefused === 'skip-set-aside'}
@@ -372,6 +375,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <PutBackStep
+                interrupted={interruptedSetAside}
                 waiting={waiting}
                 waitingFailed={waitingFailed}
                 notice={waitingNotice}

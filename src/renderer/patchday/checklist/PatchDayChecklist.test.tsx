@@ -253,6 +253,72 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(api.calls.filter((c) => c.channel === 'autofix:undo-run' || c.channel === 'journal:undo')).toHaveLength(0)
   })
 
+  it('shows direct Undo for an individual change as well as Show details for groups', async () => {
+    renderChecklist(null, {
+      'patchday:state': pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done' }, 'put-back': { state: 'not-yet' }
+      }) }),
+      'patchguard:waiting': [{
+        groupId: 'dir:ui', label: 'UI Cheats', entryId: 'one', setAsideAt: '2026-12-08T10:05:00.000Z',
+        state: 'not-curseforge', updatedAt: null
+      }]
+    })
+    const card = await screen.findByTestId('patch-day-step-set-aside')
+    expect(card).toHaveTextContent('For a single mod, choose Undo')
+    expect(card).toHaveTextContent('Show details')
+  })
+
+  it('guides a restart with only an unfinished move to History even when the waiting list is empty', async () => {
+    const user = userEvent.setup()
+    const api = renderChecklist(null, {
+      'patchday:state': pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done' },
+        'put-back': { state: 'blocked', blockedBy: 'set-aside' }
+      }) })
+    })
+    const card = await screen.findByTestId('patch-day-step-set-aside')
+    expect(card).toHaveTextContent('Needs attention')
+    expect(card).toHaveTextContent('Show details')
+    expect(card).not.toHaveTextContent(PATCH_DAY_COPY.undoAllButton)
+    expect(screen.getByTestId('patch-day-rail-put-back')).toHaveTextContent('History')
+    expect(screen.getByTestId('patch-day-rail-put-back')).not.toHaveTextContent('Waiting on step 1')
+    expect(screen.getByTestId('patch-day-step-put-back')).not.toHaveTextContent(PATCH_DAY_COPY.putBackNothing)
+    await user.click(within(card).getByRole('button', { name: 'Open History' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('history')
+    expect(api.calls.filter((c) => c.channel === 'autofix:undo-run' || c.channel === 'journal:undo')).toHaveLength(0)
+  })
+
+  it('explains the scope of Undo and keeps the previous group available until a second click', async () => {
+    const user = userEvent.setup()
+    const remaining = ['new', 'old']
+    const api = renderChecklist(null, {
+      'patchday:state': () => pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done' },
+        'set-aside': { state: remaining.length ? 'done' : 'not-yet', runId: remaining[0] ?? null },
+        'put-back': { state: remaining.length ? 'not-yet' : 'not-needed' }
+      }) }),
+      'patchguard:waiting': () => remaining.map((id) => ({
+        groupId: 'dir:' + id, label: id, entryId: id, setAsideAt: '2026-12-08T10:05:00.000Z',
+        state: 'not-curseforge' as const, updatedAt: null
+      })),
+      'autofix:undo-run': () => ({ status: 'done', entries: [sampleJournalEntry({ id: remaining.shift()! })] })
+    })
+    const card = await screen.findByTestId('patch-day-step-set-aside')
+    const undo = () => within(card).getByRole('button', { name: PATCH_DAY_COPY.undoAllButton })
+    expect(undo()).toHaveAccessibleDescription(/most recent group/)
+    await user.dblClick(undo())
+    expect(card).toHaveTextContent('An earlier group is still set aside')
+    expect(card).not.toHaveTextContent(PATCH_DAY_COPY.undoAllDoneDetail)
+    expect(api.calls.filter((c) => c.channel === 'autofix:undo-run')).toHaveLength(1)
+    undo().focus()
+    await user.keyboard('{Enter}')
+    expect(card).toHaveTextContent(PATCH_DAY_COPY.undoAllDoneTitle)
+    expect(card).not.toHaveTextContent('An earlier group is still set aside')
+    expect(api.calls.filter((c) => c.channel === 'autofix:undo-run').map((c) => c.req)).toEqual([
+      { runId: 'new' }, { runId: 'old' }
+    ])
+  })
+
   it('checks the displayed run again before undoing if a replacement arrived without a focus change', async () => {
     const user = userEvent.setup()
     let replaced = false

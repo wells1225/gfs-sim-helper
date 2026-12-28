@@ -429,13 +429,17 @@ async function findUndoRun(
   waiting: readonly WaitingOnMod[]
 ): Promise<string | null> {
   if (!selectedFolder) return null
-  const eligible = entries.filter((entry) =>
-    entry.undo === 'can-undo' && (entry.status === 'done' || entry.status === 'needs-attention')
+  // History is newest first. Select the group before excluding interrupted moves,
+  // or a crash on its first move would silently retarget Undo to an earlier group.
+  const active = entries.filter((entry) =>
+    entry.status === 'in-progress' ||
+    (entry.undo === 'can-undo' && (entry.status === 'done' || entry.status === 'needs-attention'))
   )
-  const origin = eligible[0]?.origin
+  const origin = active[0]?.origin
   if (origin?.by !== 'auto-fix') return null
-  // Never substitute a different, older run if the latest one is blocked.
-  const run = eligible.filter((entry) => entry.origin.by === 'auto-fix' && entry.origin.runId === origin.runId)
+  const run = active.filter((entry) => entry.origin.by === 'auto-fix' && entry.origin.runId === origin.runId)
+  // Grouped Undo skips in-progress entries. Individual History Undo can settle them.
+  if (run.some((entry) => entry.status === 'in-progress')) return null
   const back = new Set(waiting.filter((row) => row.state === 'back-in-mods').map((row) => row.entryId))
 
   try {
@@ -539,6 +543,7 @@ async function deriveSteps(input: {
       inFolder(entry) &&
       Date.parse(entry.at) >= sinceMs
   )
+  const interrupted = afterUpdateEntries.some((entry) => entry.status === 'in-progress')
   const completed = afterUpdateEntries.find(
     (entry) => entry.status === 'done' || (entry.status === 'undone' && entry.undo === 'cannot-undo')
   )
@@ -548,7 +553,7 @@ async function deriveSteps(input: {
     return Number.isFinite(ms) && ms > max ? ms : max
   }, -Infinity)
   let step2: PatchDayStep
-  if (completed) {
+  if (completed && !interrupted) {
     step2 = {
       id: STEP_SET_ASIDE,
       state: 'done',
@@ -558,7 +563,7 @@ async function deriveSteps(input: {
     }
   } else if (acks.skipSetAsideAt && Date.parse(acks.skipSetAsideAt) >= latestAfterUpdateMs) {
     step2 = { id: STEP_SET_ASIDE, state: 'skipped', at: acks.skipSetAsideAt, runId, blockedBy: null }
-  } else if (runId !== null) {
+  } else if (interrupted || runId !== null) {
     step2 = { id: STEP_SET_ASIDE, state: 'not-yet', at: null, runId, blockedBy: null }
   } else if (scan !== null && report !== null && collectCandidates(scan, report).length === 0) {
     step2 = { id: STEP_SET_ASIDE, state: 'not-needed', at: null, runId: null, blockedBy: null }
@@ -631,7 +636,11 @@ async function deriveSteps(input: {
   const hasActiveDisable = episodeDisables.some((entry) => entry.status === 'done')
 
   let step5: PatchDayStep
-  if (waiting.some((row) => row.state !== 'back-in-mods')) {
+  // Waiting lists only finished changes. An interrupted move still needs History
+  // even when it was the first move and the waiting list is empty.
+  if (interrupted) {
+    step5 = { id: STEP_PUT_BACK, state: 'blocked', at: null, runId: null, blockedBy: STEP_SET_ASIDE }
+  } else if (waiting.some((row) => row.state !== 'back-in-mods')) {
     step5 = { id: STEP_PUT_BACK, state: 'not-yet', at: null, runId: null, blockedBy: null }
   } else if (waiting.length > 0) {
     const backAt = newestIsoOf(waiting.map((row) => row.updatedAt ?? row.setAsideAt))

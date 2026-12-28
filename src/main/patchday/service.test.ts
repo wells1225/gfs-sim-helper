@@ -16,6 +16,7 @@ import { PATCH_DAY_CAPS, PATCH_DAY_STEPS } from '../../shared/patchday.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
 import { autoFixHandlers } from '../autofix/handlers.ts'
+import { fixHandlers } from '../fixes/handlers.ts'
 import * as fileReads from '../fs-read.ts'
 import { sha256File } from '../fs-read.ts'
 import { createFixtureHost } from '../locate/fixture-host.ts'
@@ -427,15 +428,30 @@ async function patchDayFixture() {
   await writeFile(join(paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: folder }))
   // Multiple real backups in a grouped Undo must have distinct timestamps, even in fast tests.
   let time = Date.parse('2026-12-02T19:00:00.000Z')
-  const ctx = createContext({
-    host: createFixtureHost(root),
+  const start = (processes: string[] = []) => createContext({
+    host: createFixtureHost(root, { listProcesses: async () => [...processes] }),
     paths,
     clock: { now: () => new Date(time++) },
     safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
     emit: () => {},
     reveal: () => {}
   })
-  return { ctx, folder, paths, root }
+  return { ctx: start(), folder, paths, root, start }
+}
+
+async function setAsideGroup(ctx: AppContext, folder: string, count: number) {
+  const check = await scanHandlers(ctx)['scan:run']({ folderPath: folder, symptom: 'broken-ui' })
+  if (check.status !== 'done') throw new Error('Fixture check-up failed')
+  const h = patchDayHandlers(ctx, { ready: true })
+  const scanId = check.scan.id
+  const preview = await h['patchday:set-aside-preview']({ scanId })
+  if (!preview.ok) throw new Error('Fixture preview refused')
+  const stepIds = preview.value.rows.slice(0, count).map((row) => row.stepId)
+  expect(stepIds).toHaveLength(count)
+  const result = await h['patchday:set-aside']({ scanId, planId: preview.value.planId, stepIds })
+  if (!result.ok || result.run.status !== 'done') throw new Error('Fixture set-aside failed')
+  expect(result.run.entries).toHaveLength(count)
+  return result.run
 }
 
 describe('derivePatchDayState', () => {
@@ -692,6 +708,70 @@ describe('derivePatchDayState', () => {
     expect((await derivePatchDayState(ctx)).steps[1]).toMatchObject({
       state: 'skipped', at: skipSetAsideAt, runId: 'run-1'
     })
+  })
+
+  it.each([1, 2, 4])('routes an interrupted move %i to individual Undo when recovery found the game open', async (count) => {
+    const { ctx, folder, paths, start } = await patchDayFixture()
+    const run = await setAsideGroup(ctx, folder, count)
+    // Recreate the journal left just after the move, before the final History write.
+    const interrupted = run.entries.at(-1)!
+    interrupted.status = 'in-progress'
+    for (const step of interrupted.steps) step.state = 'pending'
+    await writeFile(join(paths.journalDir, interrupted.id + '.json'), JSON.stringify(interrupted))
+
+    const processes = ['TS4_x64.exe']
+    const reopened = start(processes)
+    expect(await reopened.startupRecovery()).toEqual({ status: 'finished', touched: [] })
+    processes.pop()
+    const state = () => derivePatchDayState(reopened, { ready: true })
+    const pending = await state()
+    expect(pending.steps[1]).toMatchObject({ runId: null, state: 'not-yet' })
+    expect(pending.steps[4]).toMatchObject({ state: 'blocked', blockedBy: 'set-aside' })
+    expect((await reopened.safety.listJournal()).filter((entry) => entry.status === 'done')).toHaveLength(count - 1)
+    expect((await fixHandlers(reopened)['journal:undo']({ entryId: interrupted.id })).status).toBe('done')
+    const after = await state()
+    expect(after.steps[1]!.runId).toBe(count > 1 ? run.runId : null)
+    expect(after.steps[4]!.state).toBe(count > 1 ? 'not-yet' : 'not-needed')
+    if (count > 1) {
+      expect((await autoFixHandlers(reopened)['autofix:undo-run']({ runId: run.runId })).status).toBe('done')
+    }
+    for (const entry of run.entries) {
+      for (const step of entry.steps) {
+        if (step.kind === 'move') expect(await sha256File(step.from)).toBe(step.sha256)
+      }
+    }
+  })
+
+  it('restores two real set-aside groups one at a time, newest first', async () => {
+    const { ctx, folder } = await patchDayFixture()
+    const earlier = await setAsideGroup(ctx, folder, 2)
+    const later = await setAsideGroup(ctx, folder, 1)
+    const state = () => derivePatchDayState(ctx, { ready: true })
+    expect((await state()).steps[1]!.runId).toBe(later.runId)
+    const undo = autoFixHandlers(ctx)['autofix:undo-run']
+    expect((await undo({ runId: later.runId })).status).toBe('done')
+    expect((await state()).steps[1]!.runId).toBe(earlier.runId)
+    expect(await listWaitingOnMods(ctx)).toHaveLength(2)
+    expect((await undo({ runId: earlier.runId })).status).toBe('done')
+    expect((await state()).steps[1]!.runId).toBeNull()
+    expect(await listWaitingOnMods(ctx)).toHaveLength(0)
+  })
+
+  it('keeps the older group hidden while the only entry in the newest run is in progress', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, simsDir } = await makeDiskFixture({ journal, exeMtime: new Date('2026-12-02T18:00:00Z') })
+    journal.push(makeJournalEntry({
+      id: 'new', folderPath: simsDir, action: 'disable-group', at: '2026-12-02T19:10:00.000Z',
+      status: 'in-progress', origin: { by: 'auto-fix', issue: 'after-update', runId: 'latest' }
+    }), makeJournalEntry({
+      id: 'older', folderPath: simsDir, action: 'disable-group', at: '2026-12-02T18:40:00.000Z'
+    }))
+    const step = async () => (await derivePatchDayState(ctx)).steps[1]!
+    expect((await step()).runId).toBeNull()
+    journal[0]!.status = 'needs-attention'
+    expect((await step()).runId).toBe('latest')
+    journal[0]!.status = 'undone'
+    expect((await step()).runId).toBe('run-1')
   })
 
   it.each([1, 2])('checks manual replacements in a real %i-mod run, including after an interrupted Undo', async (count) => {

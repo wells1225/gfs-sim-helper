@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   PATCH_DAY_COPY,
   STEP_STATUS_CHIP,
@@ -44,6 +44,7 @@ export type UndoSetAsideNotice =
 export interface SetAsideStepProps {
   step: PatchDayStep
   episodeOpen: boolean
+  interrupted: boolean
   hasWaitingMods: boolean
   skipRefused: boolean
   isNext: boolean
@@ -75,6 +76,7 @@ export interface SetAsideStepProps {
 export function SetAsideStep({
   step,
   episodeOpen,
+  interrupted,
   hasWaitingMods,
   skipRefused,
   isNext,
@@ -111,6 +113,40 @@ export function SetAsideStep({
   const undoRunId = step.runId
   const showSuccess = result?.kind === 'done' && result.runId === undoRunId
   const prog = progressCopy(progress)
+  const undoScopeId = useId()
+  const otherChanges = Boolean(undoRunId || interrupted || hasWaitingMods)
+  const showHistory = interrupted || (
+    !undoRunId && (hasWaitingMods || undoNotice?.kind === 'stopped' || result?.kind === 'stopped')
+  )
+  const undoDetail = undoRunId
+    ? 'An earlier group is still set aside. Choose Undo all again to put that group back.'
+    : otherChanges
+      ? 'Check step 5 for the other mods.'
+      : 'The mods in that group are back in your Mods folder.'
+  const groupUndo = undoRunId && (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span id={undoScopeId} className="min-w-0 flex-1 basis-48 text-sm text-muted-foreground">
+        Undo all puts back only the most recent group still set aside.
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        aria-describedby={undoScopeId}
+        disabled={isBusy || loadFailed}
+        onClick={(event) => {
+          // A fast reply can put the previous group under the second click of a double-click.
+          if (event.detail <= 1) void onUndoAll(undoRunId)
+        }}
+      >
+        {undoBusy ? (
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        ) : (
+          <RotateCcw className="size-4" aria-hidden="true" />
+        )}
+        {PATCH_DAY_COPY.undoAllButton}
+      </Button>
+    </div>
+  )
 
   const handleConfirm = async () => {
     const ids = selectedRows.map((r) => r.stepId)
@@ -148,7 +184,7 @@ export function SetAsideStep({
               <div className="flex flex-1 flex-col gap-1">
                 <AlertTitle>
                   {undoNotice.kind === 'done'
-                    ? PATCH_DAY_COPY.undoAllDoneTitle
+                    ? (otherChanges ? 'One group is back' : PATCH_DAY_COPY.undoAllDoneTitle)
                     : undoNotice.kind === 'refused'
                       ? refusalMessage(undoNotice.refusal).title
                       : undoNotice.kind === 'stopped'
@@ -157,7 +193,7 @@ export function SetAsideStep({
                 </AlertTitle>
                 <AlertDescription>
                   {undoNotice.kind === 'done'
-                    ? PATCH_DAY_COPY.undoAllDoneDetail
+                    ? undoDetail
                     : undoNotice.kind === 'refused'
                       ? refusalMessage(undoNotice.refusal).detail
                       : undoNotice.kind === 'stopped'
@@ -176,23 +212,7 @@ export function SetAsideStep({
               <div className="flex flex-1 flex-col gap-2">
                 <AlertTitle>{setAsideDoneTitle(result.count)}</AlertTitle>
                 <AlertDescription>{PATCH_DAY_COPY.setAsideDoneDetail}</AlertDescription>
-                {undoRunId && (
-                  <div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy || loadFailed}
-                      onClick={() => void onUndoAll(undoRunId)}
-                    >
-                      {undoBusy ? (
-                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <RotateCcw className="size-4" aria-hidden="true" />
-                      )}
-                      {PATCH_DAY_COPY.undoAllButton}
-                    </Button>
-                  </div>
-                )}
+                {groupUndo}
               </div>
             </div>
           </Alert>
@@ -246,17 +266,7 @@ export function SetAsideStep({
                   <Button size="sm" variant="outline" onClick={() => go({ screen: 'history' })}>
                     Go to History
                   </Button>
-                  {undoRunId && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy || loadFailed}
-                      onClick={() => void onUndoAll(undoRunId)}
-                    >
-                      <RotateCcw className="size-4" aria-hidden="true" />
-                      {PATCH_DAY_COPY.undoAllButton}
-                    </Button>
-                  )}
+                  {groupUndo}
                 </div>
               </div>
             </div>
@@ -275,11 +285,12 @@ export function SetAsideStep({
           </Alert>
         )}
 
-        {!undoRunId && (hasWaitingMods || undoNotice?.kind === 'stopped' || result?.kind === 'stopped') && (
+        {showHistory && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-sm">
             <p className="min-w-0 flex-1 basis-60 text-muted-foreground">
-              Leave any new copies in Mods. To put other mods back one at a time, open History, choose
-              Show details under Guided auto-fix, then Undo beside the mod you want.
+              {interrupted
+                ? 'A change stopped partway through. Close the game, then open History. Under Guided auto-fix, choose Show details, then Undo beside the mod marked Needs attention.'
+                : 'Leave any new copies in Mods. For a single mod, choose Undo beside its name in History. If it’s under Guided auto-fix, choose Show details first.'}
             </p>
             <Button size="sm" variant="outline" onClick={() => go({ screen: 'history' })}>
               Open History
@@ -287,22 +298,9 @@ export function SetAsideStep({
           </div>
         )}
 
-        {!showSuccess && result?.kind !== 'stopped' && undoRunId && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-sm">
-            <span className="text-muted-foreground">You set mods aside in this step.</span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isBusy || loadFailed}
-              onClick={() => void onUndoAll(undoRunId)}
-            >
-              {undoBusy ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <RotateCcw className="size-4" aria-hidden="true" />
-              )}
-              {PATCH_DAY_COPY.undoAllButton}
-            </Button>
+        {!showSuccess && result?.kind !== 'stopped' && groupUndo && (
+          <div className="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+            {groupUndo}
           </div>
         )}
 
