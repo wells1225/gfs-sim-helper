@@ -64,6 +64,39 @@ const noFolder = makeState({ folderPath: null, sets: [] })
 const unsaved = { welcome: 'seen', folderPath: null } as const
 
 describe('Play sets folder recovery', () => {
+  it.each(['Save', 'Turn mods off'])('reveals the folder with its focused button after early %s', async (action) => {
+    const user = userEvent.setup()
+    const api = fakeApi({ 'playsets:state': noFolder })
+    renderWithProviders(<PlaySetsScreen enabled />, api)
+    const confirm = await screen.findByRole('button', { name: useFolderLabel })
+    const card = screen.getByRole('status')
+    // In the compact window, native focus reveals the button but clips the path above it.
+    card.getBoundingClientRect = () => new DOMRect(12, -108, 476, 179)
+    const reveal = vi.fn(() => document.activeElement)
+    card.scrollIntoView = reveal
+
+    if (action === 'Save') await user.type(screen.getByLabelText('Play set name'), 'Cabin{Enter}')
+    else await user.click(screen.getByRole('button', { name: PLAY_SETS_COPY.playWithoutModsButton }))
+
+    expect(reveal).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    expect(reveal).toHaveReturnedWith(confirm)
+    expect(confirm).toHaveFocus()
+    expect(api.calls.map((c) => c.channel)).toEqual(['playsets:state'])
+  })
+
+  it('keeps focus on the button without scrolling a taller-than-viewport folder card over it', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<PlaySetsScreen enabled />, fakeApi({ 'playsets:state': noFolder }))
+    const confirm = await screen.findByRole('button', { name: useFolderLabel })
+    const card = screen.getByRole('status')
+    card.getBoundingClientRect = () => new DOMRect(12, -108, 476, window.innerHeight + 100)
+    card.scrollIntoView = vi.fn()
+
+    await user.type(screen.getByLabelText('Play set name'), 'Cabin{Enter}')
+    expect(confirm).toHaveFocus()
+    expect(card.scrollIntoView).not.toHaveBeenCalled()
+  })
+
   it('keeps an early name, confirms the scanned folder explicitly, then waits for Save', async () => {
     const user = userEvent.setup()
     let current = noFolder
