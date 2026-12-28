@@ -29,7 +29,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null)
-  const pendingId = useRef<string | null>(null)
+  const pendingCreation = useRef<{ id: string; deferReveal: boolean } | null>(null)
   const [deferredId, setDeferredId] = useState<string | null>(null)
   const deferred = deferredId && Array.isArray(projects) && projects.find((project) => project.id === deferredId)
   const [missingCreation, setMissingCreation] = useState(false)
@@ -52,38 +52,39 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
     const list = await api.invoke('studio3d:projects').catch(() => null)
     if (ticket !== asked.current) return
     setRefreshing(false)
-    const id = pendingId.current
+    const pending = pendingCreation.current
     if (list === null) {
       // Keep any swatch editor mounted while she's typing.
-      const keepEditor = id !== null && editing()
+      const keepEditor = pending !== null && editing()
       setProjects((current) => keepEditor && Array.isArray(current) ? current : 'failed')
-      setMissingCreation(id !== null)
+      setMissingCreation(pending !== null)
       return
     }
     setProjects(list)
-    if (id === null) {
-      if (document.activeElement?.id === 'studio3d-retry') jumpTo('studio3d-creations')
+    const retryFocused = document.activeElement?.id === 'studio3d-retry'
+    if (pending === null) {
+      if (retryFocused) jumpTo('studio3d-creations')
       return
     }
     // A successful build can precede its entry in the list. Keep the request across retries.
-    if (!list.some((project) => project.id === id)) {
+    if (!list.some((project) => project.id === pending.id)) {
       setMissingCreation(true)
       return
     }
-    pendingId.current = null
+    pendingCreation.current = null
     setMissingCreation(false)
-    // A background job may finish while she's already typing her next idea.
-    if (editing()) setDeferredId(id)
-    else reveal(id)
+    // Keep a draft or a warning in view unless she explicitly returned to refresh the list.
+    if (editing() || (pending.deferReveal && !retryFocused)) setDeferredId(pending.id)
+    else reveal(pending.id)
   }, [api, reveal])
 
   useLayoutEffect(() => {
-    if (missingCreation && !editing()) jumpTo('studio3d-retry', 'center')
+    if (missingCreation && !pendingCreation.current?.deferReveal && !editing()) jumpTo('studio3d-retry', 'center')
   }, [missingCreation])
 
   const handleCreated = useCallback(
-    (projectId: string) => {
-      pendingId.current = projectId
+    (projectId: string, deferReveal = false) => {
+      pendingCreation.current = { id: projectId, deferReveal }
       setDeferredId(null)
       setMissingCreation(false)
       void refresh()
@@ -150,7 +151,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
       <section id="studio3d-build" aria-label="Build your own" tabIndex={-1} className="scroll-mt-4 rounded-2xl">
         <ModularBuilder draft={builderDraft} onCreated={(project) => handleCreated(project.id)} />
       </section>
-      <DescribeMode initialPrompt={initialPrompt} onCreated={(projectId) => handleCreated(projectId)} />
+      <DescribeMode initialPrompt={initialPrompt} onCreated={handleCreated} />
       <Creations
         projects={projects}
         openId={openId}
