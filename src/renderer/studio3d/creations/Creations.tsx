@@ -361,12 +361,39 @@ function CreationCard({
   )
 }
 
+function RefreshCreations({ busy, failed, onRefresh }: { busy: boolean; failed: boolean; onRefresh: () => void }) {
+  const noteId = useId()
+  const [tried, setTried] = useState(false)
+  let note = tried ? 'Your new creation still isn’t on the list.' : 'Your new creation isn’t on the list yet.'
+  if (failed) note = tried ? 'Still couldn’t load your creations. Try again in a moment.' : 'Couldn’t load your creations right now.'
+  if (busy) note = 'Refreshing your creations…'
+  return (
+    <div className="space-y-2">
+      <p id={noteId} role="status" className="text-sm text-muted-foreground">{note}</p>
+      <Button
+        id="studio3d-retry"
+        aria-describedby={noteId}
+        aria-busy={busy}
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          setTried(true)
+          onRefresh()
+        }}
+      >
+        Refresh creations
+      </Button>
+    </div>
+  )
+}
+
 /** Her creations, newest first. The newest one opens in 3D right after she makes it. */
 export function Creations({
   projects,
   openId,
   justCreatedId = null,
   missingCreation = false,
+  refreshing = false,
   showFirstConfetti = false,
   onConfettiDone = () => {},
   onOpen,
@@ -376,6 +403,7 @@ export function Creations({
   openId: string | null
   justCreatedId?: string | null
   missingCreation?: boolean
+  refreshing?: boolean
   showFirstConfetti?: boolean
   onConfettiDone?: () => void
   onOpen: (id: string | null) => void
@@ -385,14 +413,8 @@ export function Creations({
   const [sort, setSort] = useState<CreationsSort>('newest')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const favCheckboxId = useId()
-  const retryNoteId = useId()
-  const retryButton = useRef<HTMLButtonElement>(null)
   const newTitle = useRef<HTMLHeadingElement>(null)
   const revealedId = useRef<string | null>(null)
-
-  useLayoutEffect(() => {
-    if (missingCreation) retryButton.current?.focus()
-  }, [missingCreation])
 
   // Only the first reveal may clear a filter. Re-sorting or showing all again must not steal focus.
   useLayoutEffect(() => {
@@ -510,14 +532,7 @@ export function Creations({
         </div>
       )}
       {(missingCreation || projects === 'failed') && (
-        <div className="space-y-2">
-          <p id={retryNoteId} role="status" className="text-sm text-muted-foreground">
-            {projects === 'failed' ? 'Couldn’t load your creations right now.' : 'Your new creation isn’t on the list yet.'}
-          </p>
-          <Button ref={retryButton} aria-describedby={retryNoteId} variant="outline" size="sm" onClick={onChanged}>
-            Refresh creations
-          </Button>
-        </div>
+        <RefreshCreations busy={refreshing} failed={projects === 'failed'} onRefresh={onChanged} />
       )}
       {!missingCreation && Array.isArray(projects) && projects.length === 0 && (
         <p className="text-sm text-muted-foreground">Nothing here yet. Things you make show up here.</p>

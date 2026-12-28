@@ -122,3 +122,58 @@ for (const scheme of ['light', 'dark'] as const) {
     }
   })
 }
+
+test('finishing Describe leaves a new draft and its scroll position alone', async () => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    const { app, page } = running
+    const vase: Studio3dProject = { ...lamp, mode: 'describe', archetype: 'tabletop-decor', title: 'Blue vase' }
+    await stubIpc(app, {
+      'studio3d:projects': inOrder([[], [vase]]),
+      'studio3d:create-preview': {
+        id: 'preview', projectId: vase.id, text: '', sendsToClaude: false, eligibility: { kind: 'ok' }, estimatedMaxCents: 0
+      },
+      'studio3d:preview-mesh': null
+    })
+    // Complete the synthetic job only after she has started typing elsewhere.
+    const finish = await app.evaluateHandle(({ ipcMain }, project) => {
+      let complete!: () => void
+      const ready = new Promise<void>((resolve) => { complete = resolve })
+      ipcMain.removeHandler('studio3d:create')
+      ipcMain.handle('studio3d:create', async () => {
+        await ready
+        return { status: 'ready', project }
+      })
+      return complete
+    }, vase)
+    await page.setViewportSize({ width: 500, height: 520 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await button('Skip setup for now').click()
+    await page.getByRole('button', { name: /Frame a family screenshot/ }).click()
+    await page.getByLabel('2. Describe it').fill('Blue vase')
+    await button('See what will be sent').click()
+    await button('Create it').click()
+    await expect(button('Stop')).toBeVisible()
+    await button('Start building').click()
+    const draft = page.getByTestId('studio3d-builder').getByRole('textbox')
+    await draft.fill('Desk')
+    const scroll = () => page.locator('html').evaluate((root) => root.scrollTop)
+    const before = await scroll()
+    await finish.evaluate((complete) => complete())
+    await expect(page.getByRole('heading', { name: vase.title })).toBeAttached()
+    await expect(draft).toBeFocused()
+    expect(await scroll()).toBe(before)
+    await page.keyboard.type(' lamp')
+    await expect(draft).toHaveValue('Desk lamp')
+    await expectFits(page)
+    await button('View new creation').press('Enter')
+    const title = page.getByRole('heading', { name: vase.title })
+    await expect(title).toBeFocused()
+    await expect(title).toBeInViewport({ ratio: 1 })
+    await expect(draft).toHaveValue('Desk lamp')
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})

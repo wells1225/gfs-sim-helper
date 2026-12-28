@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Studio3dProject } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
 import { claimFirstCreationCelebration } from '../lib/preferences.ts'
@@ -11,6 +11,11 @@ import { PictureMode } from './picture/PictureMode.tsx'
 import { AddonSetup } from './setup/AddonSetup.tsx'
 
 const jumpStyle = 'min-h-8 cursor-pointer text-sm font-medium text-primary underline underline-offset-4'
+
+function editing() {
+  const active = document.activeElement
+  return active instanceof HTMLElement && (active.matches('input, textarea, select') || active.isContentEditable)
+}
 
 function jumpTo(id: string, block: ScrollLogicalPosition = 'start') {
   const target = document.getElementById(id)
@@ -25,40 +30,61 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const [openId, setOpenId] = useState<string | null>(null)
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null)
   const pendingId = useRef<string | null>(null)
+  const [deferredId, setDeferredId] = useState<string | null>(null)
+  const deferred = deferredId && Array.isArray(projects) && projects.find((project) => project.id === deferredId)
   const [missingCreation, setMissingCreation] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [showFirstConfetti, setShowFirstConfetti] = useState(false)
   const [lowMemory, setLowMemory] = useState(false)
   const [builderDraft, setBuilderDraft] = useState<ChairDraft | null>(null)
   const asked = useRef(0)
 
+  const reveal = useCallback((id: string) => {
+    setDeferredId(null)
+    setOpenId(id)
+    setJustCreatedId(id)
+    if (claimFirstCreationCelebration()) setShowFirstConfetti(true)
+  }, [])
+
   const refresh = useCallback(async () => {
     const ticket = ++asked.current
-    try {
-      const list = await api.invoke('studio3d:projects')
-      if (ticket !== asked.current) return
-      setProjects(list)
-      // A successful build can precede its entry in the list. Keep the request across retries.
-      const id = pendingId.current
-      if (id === null) return
-      if (!list.some((project) => project.id === id)) {
-        setMissingCreation(true)
-        return
-      }
-      pendingId.current = null
-      setMissingCreation(false)
-      setOpenId(id)
-      setJustCreatedId(id)
-      if (claimFirstCreationCelebration()) setShowFirstConfetti(true)
-    } catch {
-      if (ticket !== asked.current) return
-      setProjects('failed')
-      setMissingCreation(pendingId.current !== null)
+    setRefreshing(true)
+    const list = await api.invoke('studio3d:projects').catch(() => null)
+    if (ticket !== asked.current) return
+    setRefreshing(false)
+    const id = pendingId.current
+    if (list === null) {
+      // Keep any swatch editor mounted while she's typing.
+      const keepEditor = id !== null && editing()
+      setProjects((current) => keepEditor && Array.isArray(current) ? current : 'failed')
+      setMissingCreation(id !== null)
+      return
     }
-  }, [api])
+    setProjects(list)
+    if (id === null) {
+      if (document.activeElement?.id === 'studio3d-retry') jumpTo('studio3d-creations')
+      return
+    }
+    // A successful build can precede its entry in the list. Keep the request across retries.
+    if (!list.some((project) => project.id === id)) {
+      setMissingCreation(true)
+      return
+    }
+    pendingId.current = null
+    setMissingCreation(false)
+    // A background job may finish while she's already typing her next idea.
+    if (editing()) setDeferredId(id)
+    else reveal(id)
+  }, [api, reveal])
+
+  useLayoutEffect(() => {
+    if (missingCreation && !editing()) jumpTo('studio3d-retry', 'center')
+  }, [missingCreation])
 
   const handleCreated = useCallback(
     (projectId: string) => {
       pendingId.current = projectId
+      setDeferredId(null)
       setMissingCreation(false)
       void refresh()
     },
@@ -98,8 +124,13 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
           <button type="button" className={jumpStyle} onClick={() => jumpTo('studio3d-build')}>
             Build your own
           </button>
-          <button type="button" className={jumpStyle} onClick={() => jumpTo('studio3d-creations')}>
-            Your creations
+          <button
+            type="button"
+            className={jumpStyle}
+            aria-describedby={deferred ? 'studio3d-update' : undefined}
+            onClick={() => deferred ? reveal(deferred.id) : jumpTo('studio3d-creations')}
+          >
+            {deferred ? 'View new creation' : 'Your creations'}
           </button>
           <button
             type="button"
@@ -110,6 +141,10 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
             Picture from words on this PC
           </button>
         </div>
+        <span id="studio3d-update" role="status" className="sr-only">
+          {deferred && `${deferred.title} is in Your creations. Choose View new creation when you’re ready.`}
+          {missingCreation && 'Choose Refresh creations in Your creations to check for your new item.'}
+        </span>
       </header>
       <PictureMode onCreated={(project) => handleCreated(project.id)} />
       <section id="studio3d-build" aria-label="Build your own" tabIndex={-1} className="scroll-mt-4 rounded-2xl">
@@ -121,9 +156,11 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
         openId={openId}
         justCreatedId={justCreatedId}
         missingCreation={missingCreation}
+        refreshing={refreshing}
         showFirstConfetti={showFirstConfetti}
         onConfettiDone={() => setShowFirstConfetti(false)}
         onOpen={(id) => {
+          if (id === deferredId) setDeferredId(null)
           setOpenId(id)
           if (id !== justCreatedId) setJustCreatedId(null)
         }}
