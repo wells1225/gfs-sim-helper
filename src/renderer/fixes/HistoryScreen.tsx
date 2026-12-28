@@ -22,6 +22,7 @@ import { Separator } from '../components/ui/separator.tsx'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { groupHistoryEntries, type HistoryRow } from './history-groups.ts'
+import { HISTORY_UNAVAILABLE, splitHistory } from './history-readability.ts'
 import { useOptionalApi } from './optional-api.ts'
 import { SafetyCopiesCard } from './SafetyCopiesCard.tsx'
 import {
@@ -125,7 +126,8 @@ export function HistoryScreen() {
     })
   }, [api, undoingId])
 
-  const rows = useMemo<HistoryRow[]>(() => groupHistoryEntries(entries), [entries])
+  const { readable, unavailable } = useMemo(() => splitHistory(entries), [entries])
+  const rows = useMemo<HistoryRow[]>(() => groupHistoryEntries(readable), [readable])
 
   // The Undo button turns into a label or its row is dropped, so keep keyboard focus on the page.
   useEffect(() => {
@@ -295,14 +297,25 @@ export function HistoryScreen() {
         <h1
           ref={headingRef}
           tabIndex={-1}
-          className="text-2xl font-semibold tracking-tight text-foreground outline-none"
+          className="text-2xl font-semibold tracking-tight text-foreground"
         >
           History
         </h1>
-        <p className="text-[0.9375rem] text-muted-foreground">
-          Every change made to your Mods folder or settings is saved here so you can put things back in one click.
-        </p>
+        {unavailable.length === 0 && (
+          <p className="text-[0.9375rem] text-muted-foreground">
+            Every change made to your Mods folder or settings is saved here so you can put things back in one click.
+          </p>
+        )}
       </div>
+
+      {unavailable.length > 0 && (
+        <Alert variant="warn">
+          <AlertTitle>{HISTORY_UNAVAILABLE}</AlertTitle>
+          <AlertDescription>
+            We couldn’t read some changes, so we can’t show them or offer Undo for them.
+          </AlertDescription>
+        </Alert>
+      )}
 
       <SafetyCopiesCard
         busy={undoingId !== null}
@@ -332,7 +345,7 @@ export function HistoryScreen() {
           copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
         const Icon =
           copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
-        const targetEntry = entries.find((e) => e.id === errorState.entryId)
+        const targetEntry = readable.find((e) => e.id === errorState.entryId)
         return (
           <Alert variant={variant}>
             <div className="flex items-start gap-2.5">
@@ -408,7 +421,7 @@ export function HistoryScreen() {
         </div>
       )}
 
-      {!loading && !loadFailed && rows.length === 0 && (
+      {!loading && !loadFailed && entries.length === 0 && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
