@@ -138,6 +138,23 @@ function collectAllStrings(): string[] {
 }
 
 describe('Patch Day copy (src/shared/copy/patchday.ts)', () => {
+  it('compares numeric parts only through the precision of the last check', () => {
+    expect(listFreshnessLine('1.130.84.1020', '1.130')).toBeNull()
+    expect(listFreshnessLine('1.130.84.1020', '1.130.084')).toBeNull()
+    expect(listFreshnessLine('1.130', '1.130.0')).toBeNull()
+    expect(listFreshnessLine('1.130.84.1020', '1.130.84.1020')).toBeNull()
+    for (const prefix of ['1.13', '1.130.8', '1.130.83', '1.130.84.1019', '1.131']) {
+      expect(listFreshnessLine('1.130.84.1020', prefix)).toContain(`last checked for game version ${prefix}.`)
+    }
+  })
+
+  it('never asserts a version difference for missing or unreadable versions', () => {
+    for (const value of [null, '', '1', '1.130x', '1.130.', '1.130.0.0.1', '1000.2', '1.1234567']) {
+      expect(listFreshnessLine(value, '1.130')).toBeNull()
+      expect(listFreshnessLine('1.130.84.1020', value)).toBeNull()
+    }
+  })
+
   it('uses plain words with no developer jargon', () => {
     for (const text of collectAllStrings()) {
       expect(text, text).not.toMatch(FORBIDDEN_JARGON)
