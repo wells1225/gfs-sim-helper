@@ -45,6 +45,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     steps,
     savesStep,
     setAsideStep,
+    setAsideOptional,
     cacheStep,
     playStep,
     putBackStep,
@@ -195,7 +196,9 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
         {nextStepId && <NextStepButton prefix={stepPrefix} step={nextStepId} />}
         <p className="basis-full text-[0.9375rem] text-muted-foreground" data-testid="patch-day-phase-line">
-          {phaseLine(effectiveState)}
+          {episodeOpen && setAsideOptional && !nextStepId
+            ? `If the game went well, choose “${PATCH_DAY_COPY.allDoneButton}” in step 4.`
+            : phaseLine(effectiveState)}
         </p>
       </div>
 
@@ -266,6 +269,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
         targetPrefix={canJump ? stepPrefix : undefined}
         steps={steps}
         nextStepId={nextStepId}
+        setAsideOptional={setAsideOptional}
         setAsideCount={preview?.rows.length}
         waitingCount={waiting.length}
       />
@@ -324,6 +328,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
                   episodeOpen={episodeOpen}
                   skipRefused={skipRefused === 'skip-set-aside'}
                   step={setAsideStep}
+                  optional={setAsideOptional}
                   isNext={nextStepId === 'set-aside'}
                   hasScan={scan !== null}
                   gameVersion={effectiveState.gameVersion}

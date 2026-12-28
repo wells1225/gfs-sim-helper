@@ -38,12 +38,14 @@ export function ChecklistRail({
   targetPrefix,
   steps,
   nextStepId,
+  setAsideOptional,
   setAsideCount,
   waitingCount
 }: {
   targetPrefix?: string
   steps: PatchDayStep[]
   nextStepId: PatchDayStepId | null
+  setAsideOptional: boolean
   setAsideCount?: number
   waitingCount?: number
 }) {
@@ -53,6 +55,7 @@ export function ChecklistRail({
       <CardContent className="flex flex-col divide-y divide-border px-4">
         {steps.map((step, index) => {
           const isNext = step.id === nextStepId
+          const optional = step.id === 'set-aside' && setAsideOptional
           const interrupted = step.id === 'put-back' && step.blockedBy === 'set-aside'
           const count = step.id === 'set-aside' ? setAsideCount : step.id === 'put-back' ? waitingCount : undefined
           return (
@@ -77,12 +80,16 @@ export function ChecklistRail({
                     {isNext && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {interrupted ? 'Check History for the unfinished change.' : stepSummaryLine(step.id, step.state, count)}
+                    {optional
+                      ? 'You can review your mods again if you like.'
+                      : interrupted ? 'Check History for the unfinished change.' : stepSummaryLine(step.id, step.state, count)}
                   </span>
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-2">
-                <Badge variant={badgeVariant(step.state)}>{interrupted ? 'Needs attention' : STEP_STATUS_CHIP[step.state]}</Badge>
+                <Badge variant={optional ? 'secondary' : badgeVariant(step.state)}>
+                  {optional ? 'Optional' : interrupted ? 'Needs attention' : STEP_STATUS_CHIP[step.state]}
+                </Badge>
                 {targetPrefix && <ArrowDown className="size-4 text-primary" aria-hidden="true" />}
               </span>
             </Row>

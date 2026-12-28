@@ -43,6 +43,7 @@ export type UndoSetAsideNotice =
 
 export interface SetAsideStepProps {
   step: PatchDayStep
+  optional: boolean
   episodeOpen: boolean
   interrupted: boolean
   hasWaitingMods: boolean
@@ -75,6 +76,7 @@ export interface SetAsideStepProps {
 
 export function SetAsideStep({
   step,
+  optional,
   episodeOpen,
   interrupted,
   hasWaitingMods,
@@ -160,8 +162,8 @@ export function SetAsideStep({
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <span>{stepTitle('set-aside', step.state)}</span>
           {isNext && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
-          <Badge variant={step.state === 'done' ? 'ok' : step.state === 'not-yet' ? 'info' : 'secondary'}>
-            {STEP_STATUS_CHIP[step.state]}
+          <Badge variant={step.state === 'done' ? 'ok' : step.state === 'not-yet' && !optional ? 'info' : 'secondary'}>
+            {optional ? 'Optional' : STEP_STATUS_CHIP[step.state]}
           </Badge>
         </CardTitle>
         <CardDescription>{PATCH_DAY_COPY.scopeWhatBreaks}</CardDescription>
@@ -334,8 +336,10 @@ export function SetAsideStep({
           <NeedsCheckUpCard
             showStep={false}
             showBack={false}
-            title={PATCH_DAY_COPY.checkUpFirstTitle}
-            description={PATCH_DAY_COPY.checkUpFirstDetail}
+            title={optional ? 'Want to review your mods again?' : PATCH_DAY_COPY.checkUpFirstTitle}
+            description={optional
+              ? 'A check-up shows your current mods without changing any files.'
+              : PATCH_DAY_COPY.checkUpFirstDetail}
           />
         ) : previewLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
