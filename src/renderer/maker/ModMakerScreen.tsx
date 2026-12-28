@@ -25,6 +25,7 @@ import { Progress as ProgressBar } from '../components/ui/progress.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { LOAD_FAILED_COPY, UNEXPECTED_COPY, progressCopy, refusalMessage } from '../fixes/words.ts'
 import { useNav } from '../nav.tsx'
+import { InstallFolderPrompt, needsGameFolder } from '../screens/InstallFolderPrompt.tsx'
 import { useSession } from '../session.tsx'
 import {
   activePaidCall,
@@ -789,6 +790,9 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       )}
 
       {installError && (() => {
+        if (needsGameFolder(installError.refusal)) {
+          return <InstallFolderPrompt action="Install" onSaved={() => { if (api) notifyProjectsChanged(api) }} />
+        }
         const copy =
           installError.refusal === 'unexpected' ? UNEXPECTED_COPY : refusalMessage(installError.refusal)
         const variant = copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'

@@ -2,7 +2,7 @@
 // Real integration: the real gate, safety, journal and recovery, against a temp Sims folder. A built Theme Pack goes
 // into Mods as one install-mod action, comes out with one Undo, upgrades with the old version set aside in the same
 // action, and is deleted only once it is out of her game.
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -115,6 +115,28 @@ const savesAndTray = async (w: World): Promise<string[]> => [
 const NOTHING_TO_DO = { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
 
 describe('installThemePack', () => {
+  it('never treats damaged settings as permission to use the only folder, but accepts an unset preference', async () => {
+    const w = await makeWorld()
+    await buildAndSave(w)
+    const settings = join(w.stateDir, 'settings.json')
+    const install = () => installThemePack(w.ctx, w.store, { packId: PACK })
+    await mkdir(settings)
+    expect(await install()).toEqual({ status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } })
+    await rename(settings, settings + '.unreadable')
+    for (const raw of ['{', 'null', '[]', '{"folderPath":123}', '{"folderPath":""}', '{"folderPath":"  "}', '{"welcome":false}']) {
+      await writeFile(settings, raw)
+      expect(await install(), raw).toEqual({ status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } })
+    }
+    expect(await mods(w)).toEqual([])
+    expect(await w.ctx.safety.listJournal()).toEqual([])
+    await writeFile(settings, JSON.stringify({ welcome: 'seen', folderPath: null }))
+    const added = await install()
+    if (added.status !== 'done') throw new Error(JSON.stringify(added))
+    expect((await w.ctx.safety.undo(added.entry.id, () => {})).status).toBe('done')
+    await writeFile(settings, JSON.stringify({ welcome: 'seen' }))
+    expect((await install()).status).toBe('done')
+  })
+
   it('installs the .package and .ts4script into one folder as one action, and one Undo takes the whole pack out', async () => {
     const w = await makeWorld()
     await buildAndSave(w)

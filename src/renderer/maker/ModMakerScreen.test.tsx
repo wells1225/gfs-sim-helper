@@ -424,6 +424,40 @@ describe('ModMakerScreen', () => {
     expect(screen.getByText("This month's mod-making budget is used up. You can send this idea to Tyler instead.")).toBeInTheDocument()
   })
 
+  it('saves an older game folder in place, even after a failed save, without retrying the install', async () => {
+    const user = userEvent.setup()
+    const older = 'C:/OneDrive/Documents/Electronic Arts/The Sims 4'
+    let attempts = 0
+    const { api } = renderMaker({
+      'maker:list': [sampleMakerProject()],
+      'maker:install': { status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } },
+      'locate:run': {
+        game: null, gameRunning: 'not-running',
+        folders: [
+          { path: older, inOneDrive: true, newestFileAt: new Date('2026-09-01') },
+          { path: 'C:/Documents/Electronic Arts/The Sims 4', inOneDrive: false, newestFileAt: new Date('2026-11-01') }
+        ]
+      },
+      'settings:update': () => {
+        if (++attempts === 1) throw new Error('unavailable')
+        return { welcome: 'seen', folderPath: older }
+      }
+    }, {}, { screen: 'mod-maker' }, sampleScan())
+    const install = await screen.findByRole('button', { name: 'Install into Sims 4' })
+    await user.click(install)
+    await user.click(await screen.findByRole('button', { name: 'Choose your game folder' }))
+    const chooseOlder = await screen.findByRole('button', { name: /Use this folder.*2 of 2/ })
+    await user.click(chooseOlder)
+    expect((await screen.findByText(/couldn't pick that folder/i)).closest('[role="alert"]')).toHaveFocus()
+    expect(screen.getByTestId('scan-id')).not.toHaveTextContent('none')
+    await user.click(chooseOlder)
+    expect(await screen.findByText('Folder saved')).toBeInTheDocument()
+    expect(api.calls.filter(c => c.channel === 'settings:update').map(c => c.req)).toEqual([{ folderPath: older }, { folderPath: older }])
+    expect(screen.getByTestId('scan-id')).toHaveTextContent('none')
+    expect(install).toBeEnabled()
+    expect(api.calls.filter(c => c.channel === 'maker:install')).toHaveLength(1)
+  })
+
   it('handles install refusal (reusing fixes/words.ts) and stopped-part-way outcome', async () => {
     const user = userEvent.setup()
     const readyMod = sampleMakerProject({ status: 'ready', version: 2 })

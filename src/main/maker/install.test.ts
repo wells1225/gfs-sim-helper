@@ -1117,6 +1117,23 @@ describe('maker:install after the rebase onto auto-fix', FILE_IO_TEST, () => {
   function scanOf(path: string): Scan {
     return { folder: { path } } as unknown as Scan
   }
+
+  it('ignores a defunct scan only for a valid saved folder, never a different auto-detected folder', async () => {
+    const w = await makeWorld()
+    const project = await buildMixed(w)
+    const stale = join(w.root, 'Old game')
+    await mkdir(join(stale, 'Options.ini'), { recursive: true }) // a directory is not the game's settings file
+    w.ctx.session.scan = scanOf(stale)
+    const install = () => w.handlers['maker:install']({ projectId: project.id })
+    expect(await install()).toEqual({ status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } })
+    expect(await w.ctx.safety.listJournal()).toEqual([])
+    expect(await readdir(stale)).toEqual(['Options.ini'])
+    expect(await readdir(join(w.simsFolder, 'Mods'))).toEqual([])
+    await writeFile(join(w.stateDir, 'settings.json'), JSON.stringify({ folderPath: w.simsFolder }))
+    expectDone(await install())
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toHaveLength(2)
+  })
+
   const writes = (w: World): number =>
     [...(w.ctx.session.activeFolderWrites?.values() ?? [])].reduce((sum, slot) => sum + slot.count, 0)
   const epoch = (w: World): number => [...(w.ctx.session.folderWriteEpochs?.values() ?? [])].reduce((a, b) => a + b, 0)

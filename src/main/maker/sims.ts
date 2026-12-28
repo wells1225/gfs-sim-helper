@@ -1,10 +1,8 @@
-// What the Mod Maker reads about her game and Sims folder. The same answers requests/handlers.ts gives, kept
-// here because that file's helpers are its own.
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { locate } from '../locate/index.ts'
+// Game facts for Mod Maker and the shared install destination for creations and delivered mods.
+import { readFile, stat } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+import { findUserFolders, locate } from '../locate/index.ts'
 import type { AppContext } from '../ports.ts'
-import { exists } from '../safety/where.ts'
 import { MAX_PACKS, MAX_PACK_CHARS, MAX_VERSION_CHARS, collectUserNames, sanitizeMetadataLabel, truncateUtf16 } from '../requests/names.ts'
 
 /** True unless the 50/50 file is plainly absent or finished: a file that cannot be read counts as running. */
@@ -25,31 +23,50 @@ export async function isFiftyFiftyRunning(stateDir: string): Promise<boolean> {
   }
 }
 
-async function readSavedSimsFolder(stateDir: string): Promise<string | null> {
+async function isSimsFolder(path: string): Promise<boolean> {
+  if (!isAbsolute(path)) return false
   try {
-    const parsed: unknown = JSON.parse(await readFile(join(stateDir, 'settings.json'), 'utf8'))
-    if (parsed && typeof parsed === 'object' && 'folderPath' in parsed) {
-      const value = (parsed as { folderPath?: unknown }).folderPath
-      if (typeof value === 'string' && value.trim() !== '') return value
-    }
-    return null
+    return (await stat(join(path, 'Options.ini'))).isFile()
   } catch {
-    return null
+    return false
   }
 }
 
-/** The last scan's Sims folder, else the saved one, else the first one locate finds. */
-export async function resolveSimsFolder(ctx: AppContext): Promise<string | null> {
-  if (ctx.session.scan?.folder.path) return ctx.session.scan.folder.path
-  const saved = await readSavedSimsFolder(ctx.paths.stateDir)
-  if (saved && (await exists(join(saved, 'Options.ini')))) return saved
+/** Only a missing preference (including an explicit null) allows first-use detection. */
+async function readSavedSimsFolder(stateDir: string): Promise<string | null> {
+  let raw: string
   try {
-    const located = await locate(ctx.host)
-    if (located.userFolders.length > 0) return located.userFolders[0]!.path
-  } catch {
-    // no folder
+    raw = await readFile(join(stateDir, 'settings.json'), 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw err
   }
-  return null
+  const settings: unknown = JSON.parse(raw)
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Invalid settings')
+  if ('welcome' in settings && settings.welcome !== 'seen' && settings.welcome !== 'not-seen') {
+    throw new Error('Invalid settings')
+  }
+  if (!('folderPath' in settings) || settings.folderPath === null) return null
+  if (typeof settings.folderPath !== 'string') throw new Error('Invalid folder choice')
+  return settings.folderPath
+}
+
+/** Saving a different folder clears the current scan. Never replace a lost choice with the newest folder. */
+export async function resolveSimsFolder(ctx: AppContext): Promise<string | null> {
+  const scan = ctx.session.scan
+  try {
+    if (scan && (await isSimsFolder(scan.folder.path))) {
+      return ctx.session.scan === scan ? scan.folder.path : null
+    }
+    const saved = await readSavedSimsFolder(ctx.paths.stateDir)
+    if (saved !== null) return (await isSimsFolder(saved)) ? saved : null
+    if (scan) return null
+    const folders = await findUserFolders(ctx.host)
+    return folders.length === 1 ? folders[0]!.path : null
+  } catch {
+    // Unreadable settings or discovery errors need a fresh choice too.
+    return null
+  }
 }
 
 export function userNamesOf(ctx: AppContext): string[] {
