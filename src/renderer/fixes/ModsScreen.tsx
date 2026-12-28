@@ -531,7 +531,20 @@ export function ModsScreen() {
             <div className="flex flex-1 flex-col gap-2">
               <AlertTitle>{LOAD_FAILED_COPY.title}</AlertTitle>
               <AlertDescription>
-                We could not check which mods are set aside. {LOAD_FAILED_COPY.detail}
+                We could not check which mods are set aside.{' '}
+                {rows.some(({ item }) => item.needsAttention) ? (
+                  'Open History'
+                ) : (
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="min-h-6 px-0 underline"
+                    onClick={() => go({ screen: 'history' })}
+                  >
+                    Open History
+                  </Button>
+                )}{' '}
+                to check the changes we could read.
               </AlertDescription>
               <div>
                 <Button

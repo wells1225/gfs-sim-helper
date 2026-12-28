@@ -43,6 +43,11 @@ export function sameFolder(a: string, b: string): boolean {
   return normalizeFolderPath(a) === normalizeFolderPath(b)
 }
 
+type UndoFailure = FixRefusal | 'unexpected'
+type UndoError =
+  | { entryId: string; refusal: UndoFailure }
+  | { runId: string; refusal: UndoFailure; showSteps: boolean }
+
 export function HistoryScreen() {
   const api = useOptionalApi()
   const { go } = useNav()
@@ -58,11 +63,8 @@ export function HistoryScreen() {
   const [backupRefreshKey, setBackupRefreshKey] = useState(0)
   const [progress, setProgress] = useState<Progress | null>(null)
   const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
-  const [errorState, setErrorState] = useState<{
-    entryId: string
-    summary: string
-    refusal: FixRefusal | 'unexpected' // 'unexpected': the call failed with an error
-  } | null>(null)
+  const [errorState, setErrorState] = useState<UndoError | null>(null)
+  const failedRun = errorState && 'runId' in errorState ? errorState : null
   const [partWayMessage, setPartWayMessage] = useState<string | null>(null)
   const [focusEntryId, setFocusEntryId] = useState<string | null>(null)
 
@@ -155,7 +157,7 @@ export function HistoryScreen() {
           outcome = await api.invoke('journal:undo', { entryId: entry.id })
         } catch {
           if (mountedRef.current) {
-            setErrorState({ entryId: entry.id, summary: entry.summary, refusal: 'unexpected' })
+            setErrorState({ entryId: entry.id, refusal: 'unexpected' })
           }
           return
         }
@@ -185,7 +187,7 @@ export function HistoryScreen() {
             setFocusEntryId(entry.id)
             return
           }
-          setErrorState({ entryId: entry.id, summary: entry.summary, refusal: outcome.refusal })
+          setErrorState({ entryId: entry.id, refusal: outcome.refusal })
           return
         }
 
@@ -203,10 +205,16 @@ export function HistoryScreen() {
   )
 
   const handleUndoAutoFixRun = useCallback(
-    async ({ runId, interruptedCount }: Extract<HistoryRow, { kind: 'auto-fix' }>) => {
+    async ({ runId, interruptedCount, canUndoCount }: Extract<HistoryRow, { kind: 'auto-fix' }>) => {
       if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
       undoBusyRef.current = true
       const runKey = `run:${runId}`
+      const reportFailure = (refusal: UndoFailure) => {
+        // Only reveal the existing controls. Each step still needs its own click and safety checks.
+        const showSteps = canUndoCount > 0 && (refusal === 'unexpected' || refusal.why === 'not-started')
+        if (showSteps) setExpandedSessions((prev) => ({ ...prev, [`af:${runId}`]: true }))
+        setErrorState({ runId, refusal, showSteps })
+      }
       setErrorState(null)
       setPartWayMessage(null)
       setProgress(null)
@@ -233,7 +241,7 @@ export function HistoryScreen() {
           return
         }
         if (outcome.status === 'refused') {
-          setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: outcome.refusal })
+          reportFailure(outcome.refusal)
           return
         }
         const updatedById = new Map(outcome.entries.map((e) => [e.id, e]))
@@ -241,9 +249,7 @@ export function HistoryScreen() {
         setBackupRefreshKey((n) => n + 1)
         setPartWayMessage(outcome.detail || 'Undo stopped partway through.')
       } catch {
-        if (mountedRef.current) {
-          setErrorState({ entryId: runId, summary: 'Guided auto-fix', refusal: 'unexpected' })
-        }
+        if (mountedRef.current) reportFailure('unexpected')
       } finally {
         undoBusyRef.current = false
         if (mountedRef.current) setUndoingId((current) => (current === runKey ? null : current))
@@ -345,14 +351,18 @@ export function HistoryScreen() {
           copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
         const Icon =
           copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
-        const targetEntry = readable.find((e) => e.id === errorState.entryId)
+        const targetEntry = 'entryId' in errorState ? readable.find((e) => e.id === errorState.entryId) : undefined
         return (
           <Alert variant={variant}>
             <div className="flex items-start gap-2.5">
               <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <div className="flex flex-1 flex-col gap-2">
-                <AlertTitle>{copy.title}</AlertTitle>
-                <AlertDescription>{copy.detail}</AlertDescription>
+                <AlertTitle>{failedRun?.showSteps ? 'We couldn’t undo all the steps at once' : copy.title}</AlertTitle>
+                <AlertDescription>
+                  {failedRun?.showSteps
+                    ? 'Check the details of this fix. Where available, choose Undo beside a step to try it separately.'
+                    : copy.detail}
+                </AlertDescription>
                 {copy.canRetry && targetEntry && (
                   <div>
                     <Button
@@ -482,6 +492,8 @@ export function HistoryScreen() {
 
             if (row.kind === 'auto-fix') {
               const expanded = Boolean(expandedSessions[`af:${row.runId}`])
+              const failure = failedRun?.runId === row.runId ? failedRun : null
+              const showSteps = failure?.showSteps ?? (unavailable.length > 0 && row.canUndoCount > 0)
               const stepLabel = row.entries.length === 1 ? '1 step' : `${row.entries.length} steps`
               return (
                 <Card key={`af-${row.runId}`} className="gap-3 px-4 py-3.5">
@@ -539,12 +551,13 @@ export function HistoryScreen() {
                     </div>
                   </div>
 
-                  {row.interruptedCount > 0 && (
+                  {(showSteps || (row.interruptedCount > 0 && !failure)) && (
                     <p className="text-sm text-foreground">
-                      {row.canUndoCount > 0 && 'Undo this fix skips interrupted steps. '}
+                      {row.interruptedCount > 0 && row.canUndoCount > 0 && 'Undo this fix skips interrupted steps. '}
                       {expanded
-                        ? 'Save and close The Sims 4, then choose Undo beside each step marked Needs attention.'
-                        : 'Save and close The Sims 4. Choose Show details, then Undo beside each step marked Needs attention.'}
+                        ? 'Save and close The Sims 4, then choose Undo beside '
+                        : 'Save and close The Sims 4. Choose Show details, then Undo beside '}
+                      {showSteps ? 'one step at a time, where available.' : 'each step marked Needs attention.'}
                     </p>
                   )}
 

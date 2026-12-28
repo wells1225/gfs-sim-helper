@@ -482,6 +482,24 @@ describe('incomplete History', () => {
     expect(await screen.findByRole('switch', { name: 'Turn Hair back on' })).toBeEnabled()
     expect(screen.getByRole('main')).not.toHaveTextContent(/private/i)
   })
+
+  it.each([false, true])('offers one way to open History if set-asides fail to load (existing link: %s)', async (hasLink) => {
+    const user = userEvent.setup()
+    const bad = unreadable(undefined, { action: 'disable-group', groupId: 'old' })
+    const stuck = sampleJournalEntry({
+      action: 'disable-group', groupId: 'hair', groupLabel: 'Hair', status: 'in-progress'
+    })
+    const api = fakeApi({
+      'journal:list': hasLink ? [bad, stuck] : [bad],
+      'groups:disabled': () => { throw new Error('C:/Private/old') }
+    })
+    render(<Harness api={api} initialRoute={{ screen: 'mods' }}><ModsScreen /><NavAndScanProbe /></Harness>)
+    await screen.findByText("Couldn't load this right now")
+    expect(screen.getByRole('main')).toHaveTextContent(/Open History to check the changes we could read/i)
+    expect(screen.getByRole('main')).not.toHaveTextContent(/private|No mods are currently set aside/i)
+    await user.click(screen.getByRole('button', { name: /Open History/i }))
+    expect(screen.getByTestId('probe')).toHaveTextContent('route=history')
+  })
 })
 
 describe('RecoveryNotice', () => {
