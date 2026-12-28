@@ -1,6 +1,6 @@
 import { AlertTriangle, Info, Sparkles } from 'lucide-react'
 import { useEffect } from 'react'
-import { HUBS_READY } from '../../shared/patchday.ts'
+import { HUBS_READY, PATCH_DAY_READY } from '../../shared/patchday.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { useOptionalApi } from '../fixes/optional-api.ts'
@@ -33,7 +33,7 @@ export function PlayNoticeAlert({ notice, onDismiss }: { notice: PlayNotice; onD
  */
 export function PatchGuardBanner({ hubsReady = HUBS_READY }: { hubsReady?: boolean } = {}) {
   const api = useOptionalApi()
-  const { go } = useNav()
+  const { go, route } = useNav()
   const { store, state } = usePatchGuardStore(api)
 
   useEffect(() => {
@@ -45,7 +45,10 @@ export function PatchGuardBanner({ hubsReady = HUBS_READY }: { hubsReady?: boole
 
   if (!store) return null
 
+  // The checklist already explains this update. Keep watching so the notice
+  // returns on other screens, and keep any reply from Play visible here too.
   const showUpdateBanner =
+    !(PATCH_DAY_READY && route.screen === 'patch-day') &&
     state.watch !== null &&
     state.watch.changed &&
     state.watch.lastSeen !== null &&
