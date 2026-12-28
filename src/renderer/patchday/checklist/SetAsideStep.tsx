@@ -44,6 +44,7 @@ export type UndoSetAsideNotice =
 export interface SetAsideStepProps {
   step: PatchDayStep
   episodeOpen: boolean
+  hasWaitingMods: boolean
   skipRefused: boolean
   isNext: boolean
   hasScan: boolean
@@ -74,6 +75,7 @@ export interface SetAsideStepProps {
 export function SetAsideStep({
   step,
   episodeOpen,
+  hasWaitingMods,
   skipRefused,
   isNext,
   hasScan,
@@ -271,6 +273,18 @@ export function SetAsideStep({
               </div>
             </div>
           </Alert>
+        )}
+
+        {!undoRunId && (hasWaitingMods || undoNotice?.kind === 'stopped' || result?.kind === 'stopped') && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-sm">
+            <p className="min-w-0 flex-1 basis-60 text-muted-foreground">
+              Leave any new copies in Mods. To put other mods back one at a time, open History, choose
+              Show details under Guided auto-fix, then Undo beside the mod you want.
+            </p>
+            <Button size="sm" variant="outline" onClick={() => go({ screen: 'history' })}>
+              Open History
+            </Button>
+          </div>
         )}
 
         {!showSuccess && result?.kind !== 'stopped' && undoRunId && (

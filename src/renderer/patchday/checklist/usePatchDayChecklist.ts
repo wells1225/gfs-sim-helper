@@ -301,6 +301,9 @@ export function usePatchDayChecklist(enabled: boolean) {
       setUndoNotice(null)
       const startedFolderPath = scan?.folder.path ?? null
       try {
+        // A manual update may have arrived while this page stayed in focus.
+        const fresh = await loadAll()
+        if (!fresh?.ready || stepOf(fresh, 'set-aside').runId !== runId) return
         const undone = await actions.undoSetAside(runId)
         if (!mountedRef.current) return
         if (undone.status === 'done' || (undone.status === 'stopped-part-way' && undone.entries.length > 0)) {
@@ -341,6 +344,12 @@ export function usePatchDayChecklist(enabled: boolean) {
       setAckBusy(true)
       setRefusedAck(null)
       try {
+        // The player may click before the focus refresh sees a newly installed hotfix.
+        const fresh = await loadAll()
+        if (!fresh?.ready || fresh.episode?.toVersion !== episodeVersion || fresh.episode.closedAt !== null) {
+          if (mountedRef.current) setRefusedAck(ack)
+          return false
+        }
         const answer = await actions.ack(ack)
         if (answer.ok && ack === 'all-done') void store?.loadWatch(true)
         if (!mountedRef.current) return false
@@ -350,7 +359,7 @@ export function usePatchDayChecklist(enabled: boolean) {
           setState(answer.value)
           return true
         }
-        if (answer.refusal.why === 'no-episode') await loadAll()
+        if (answer.refusal.why === 'no-episode' || answer.refusal.why === 'out-of-date') await loadAll()
         if (mountedRef.current) setRefusedAck(ack)
         return false
       } catch {

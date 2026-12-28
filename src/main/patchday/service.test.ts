@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { link as hardLink, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import type {
   JournalEntry,
@@ -15,6 +15,8 @@ import type {
 import { PATCH_DAY_CAPS, PATCH_DAY_STEPS } from '../../shared/patchday.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
 import { appPaths } from '../app-paths.ts'
+import { autoFixHandlers } from '../autofix/handlers.ts'
+import * as fileReads from '../fs-read.ts'
 import { sha256File } from '../fs-read.ts'
 import { createFixtureHost } from '../locate/fixture-host.ts'
 import type { Host } from '../locate/host.ts'
@@ -24,7 +26,9 @@ import { markGameVersionSeen } from '../patchguard/watch.ts'
 import type { AppContext } from '../ports.ts'
 import { makeSaveCopy } from '../savecopies/index.ts'
 import { COPY_FILE, COPY_META_FILE, listSaveCopies } from '../savecopies/store.ts'
+import { scanHandlers } from '../scan/handlers.ts'
 import { createContext } from '../services.ts'
+import { patchDayHandlers } from './handlers.ts'
 import { buildAfterUpdatePlan, buildSetAsidePreview, curseForgeProjectUrl, derivePatchDayState } from './service.ts'
 import { PATCH_DAY_FILE, type StoredPatchDayState } from './store.ts'
 
@@ -117,8 +121,8 @@ async function makeDiskFixture(options: {
   scan?: Scan | null
   now?: Date
 }) {
-  const root = await makeTempDir()
-  const simsDir = join(root, 'Sims4')
+  const root = await realpath(await makeTempDir())
+  const simsDir = join(root, 'Docs', 'Electronic Arts', 'The Sims 4')
   const installDir = join(root, 'Install')
   const stateDir = join(root, 'data', 'state')
   const saveCopiesDir = join(root, 'data', 'save-copies')
@@ -421,10 +425,12 @@ async function patchDayFixture() {
   })
   await mkdir(paths.desktopDir, { recursive: true })
   await writeFile(join(paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: folder }))
+  // Multiple real backups in a grouped Undo must have distinct timestamps, even in fast tests.
+  let time = Date.parse('2026-12-02T19:00:00.000Z')
   const ctx = createContext({
     host: createFixtureHost(root),
     paths,
-    clock: { now: () => new Date('2026-12-02T19:00:00.000Z') },
+    clock: { now: () => new Date(time++) },
     safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
     emit: () => {},
     reveal: () => {}
@@ -664,6 +670,130 @@ describe('derivePatchDayState', () => {
       status: 'needs-attention'
     }))
     expect((await derivePatchDayState(ctx)).steps[1]).toMatchObject({ state: 'not-yet', runId: 'run-1' })
+  })
+
+  it('keeps a later skip and a usable Undo together after an interrupted run', async () => {
+    const journal: JournalEntry[] = []
+    const skipSetAsideAt = '2026-12-02T19:00:00.000Z'
+    const { ctx, simsDir } = await makeDiskFixture({
+      journal,
+      patchDayJson: {
+        format: 1, lastDealtWithVersion: null,
+        episode: {
+          fromVersion: null, toVersion: '1.131.15.1020', noticedAt: '2026-12-02T18:00:00.000Z',
+          closedAt: null, acks: { skipSetAsideAt }
+        }
+      }
+    })
+    journal.push(makeJournalEntry({
+      id: 'interrupted', action: 'disable-group', at: '2026-12-02T18:40:00.000Z',
+      folderPath: simsDir, status: 'needs-attention'
+    }))
+    expect((await derivePatchDayState(ctx)).steps[1]).toMatchObject({
+      state: 'skipped', at: skipSetAsideAt, runId: 'run-1'
+    })
+  })
+
+  it.each([1, 2])('checks manual replacements in a real %i-mod run, including after an interrupted Undo', async (count) => {
+    const { ctx, folder } = await patchDayFixture()
+    const check = await scanHandlers(ctx)['scan:run']({ folderPath: folder, symptom: 'broken-ui' })
+    expect(check.status).toBe('done')
+    if (check.status !== 'done') return
+    const h = patchDayHandlers(ctx, { ready: true })
+    const scanId = check.scan.id
+    const preview = await h['patchday:set-aside-preview']({ scanId })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const groups = ['dir:ui_cheats', 'dir:mysterycreator'].slice(0, count)
+    const stepIds = preview.value.rows.filter((row) => groups.includes(row.groupId)).map((row) => row.stepId)
+    expect(stepIds).toHaveLength(count)
+    const from = join(folder, 'Mods', 'UI_Cheats', 'ui_cheats_extension.package')
+    const original = await readFile(from)
+    const result = await h['patchday:set-aside']({ scanId, planId: preview.value.planId, stepIds })
+    expect(result).toMatchObject({ ok: true, run: { status: 'done' } })
+    if (!result.ok || result.run.status !== 'done') return
+    const { runId } = result.run
+    const undoId = async () => (await h['patchday:state'](undefined)).steps[1]!.runId
+    expect(await undoId()).toBe(runId)
+    const heldScan = ctx.session.scan
+    ctx.session.scan = null // reopening the helper with just the selected folder
+    expect(await undoId()).toBe(runId)
+    ctx.session.scan = heldScan
+    expect(await listWaitingOnMods(ctx)).toContainEqual(expect.objectContaining({
+      groupId: 'dir:ui_cheats', state: 'not-curseforge'
+    }))
+    // The held check-up still shows the files gone. Recreate the exact copy, then a same-size update.
+    await writeFile(from, original, { flag: 'wx' })
+    expect(await undoId()).toBe(runId)
+    const replacement = Buffer.alloc(original.length, 42)
+    await writeFile(from, replacement)
+    expect(await undoId()).toBeNull()
+    // Reproduce the old UI's click directly through the real handler. No repeated Undo after that either.
+    const attempt = await autoFixHandlers(ctx)['autofix:undo-run']({ runId })
+    expect(attempt.status).toBe('stopped-part-way')
+    expect(await ctx.safety.listJournal()).toContainEqual(expect.objectContaining({
+      groupId: 'dir:ui_cheats', status: 'needs-attention'
+    }))
+    expect(await readFile(from)).toEqual(replacement)
+    expect(await undoId()).toBeNull()
+    await writeFile(from, original)
+    expect(await undoId()).toBe(runId)
+    expect((await autoFixHandlers(ctx)['autofix:undo-run']({ runId })).status).toBe('done')
+    expect(await readFile(from)).toEqual(original)
+    expect(await undoId()).toBeNull()
+  })
+
+  it('does not use a forged settings folder to probe a file outside the located Sims folders', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, root, simsDir } = await makeDiskFixture({ journal, exeMtime: new Date('2026-12-02T18:00:00Z') })
+    const otherHost = { ...ctx.host, documentsDir: join(root, 'Different Documents') }
+    // No check-up and the host cannot locate this folder, even though settings and journal agree.
+    const from = join(simsDir, 'Mods', 'other.package')
+    await writeFile(from, 'old')
+    journal.push(makeJournalEntry({
+      id: 'manual', folderPath: simsDir, action: 'disable-group', at: '2026-12-02T18:40:00.000Z',
+      steps: [{ kind: 'move', from, to: 'unused', bytes: 3, sha256: await sha256File(from), state: 'applied' }]
+    }))
+    const hashes = vi.spyOn(fileReads, 'sha256File')
+    try {
+      const state = await derivePatchDayState({ ...ctx, host: otherHost })
+      expect(hashes).not.toHaveBeenCalled()
+      expect(state.steps[1]!.runId).toBeNull()
+      expect((await derivePatchDayState(ctx)).steps[1]!.runId).toBe('run-1')
+      expect(hashes).toHaveBeenCalledWith(from)
+    } finally {
+      hashes.mockRestore()
+    }
+  })
+
+  it('never hashes an external journal path or follows a file or directory link to compare a move', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, root, simsDir } = await makeDiskFixture({ journal, exeMtime: new Date('2026-12-02T18:00:00Z') })
+    ctx.session.scan = sampleScan({ folder: { ...sampleScan().folder, path: simsDir } })
+    const outside = join(root, 'other')
+    const file = join(outside, 'other.package')
+    await mkdir(outside)
+    await writeFile(file, 'old')
+    const sha256 = await sha256File(file)
+    const link = join(simsDir, 'Mods', 'link.package')
+    const linkDir = join(simsDir, 'Mods', 'linked')
+    // Windows requires a privilege for file symlinks. A hard link also must never be hashed.
+    if (process.platform === 'win32') await hardLink(file, link)
+    else await symlink(file, link)
+    await symlink(outside, linkDir, 'junction')
+    const hashes = vi.spyOn(fileReads, 'sha256File')
+    try {
+      for (const from of [file, link, join(linkDir, 'other.package')]) {
+        journal[0] = makeJournalEntry({
+          id: 'manual', folderPath: simsDir, action: 'disable-group', at: '2026-12-02T18:40:00.000Z',
+          steps: [{ kind: 'move', from, to: file, bytes: 3, sha256, state: 'applied' }]
+        })
+        expect((await derivePatchDayState(ctx)).steps[1]!.runId).toBeNull()
+        expect(hashes).not.toHaveBeenCalled()
+      }
+    } finally {
+      hashes.mockRestore()
+    }
   })
 
   it('detects stale cache after mod removal even when cache mtime is newer than the patch, and marks done after clear-caches', async () => {

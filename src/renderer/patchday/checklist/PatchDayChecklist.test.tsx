@@ -199,7 +199,7 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     const played = pdState({ steps: makeSteps({ 'saves-copied': { state: 'done' }, played: { state: 'done' } }) })
     const closed = { ...played, episode: { ...played.episode!, closedAt: '2026-12-08T12:00:00.000Z' } }
     const api = renderChecklist(sampleScan(), {
-      'patchday:state': () => ++reads === 1 ? pdState() : reads === 2 ? played : old,
+      'patchday:state': () => ++reads === 1 ? pdState() : reads === 3 ? old : played,
       'patchday:ack': { ok: true, value: closed }
     })
     await screen.findByTestId('patch-day-rail')
@@ -211,6 +211,69 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     await act(async () => { resolveOld(pdState()) })
     expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent('Patch Day is done')
     expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(1)
+  })
+
+  it('rechecks the episode on click even while a focus refresh is still pending', async () => {
+    const user = userEvent.setup()
+    let resolveFocus!: (state: PatchDayState) => void
+    const focus = new Promise<PatchDayState>((resolve) => { resolveFocus = resolve })
+    let reads = 0
+    const version = '1.131.20.1020'
+    const hotfix = pdState({ gameVersion: version, episode: { ...pdState().episode!, toVersion: version } })
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => ++reads === 1 ? pdState() : reads === 2 ? focus : hotfix,
+      'patchday:ack': { ok: true, value: hotfix }
+    })
+    const finish = await screen.findByRole('button', { name: PATCH_DAY_COPY.allDoneButton })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await user.click(finish)
+    await act(async () => { resolveFocus(pdState()) })
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+    expect(api.calls.filter((c) => c.channel === 'patchguard:watch')).toHaveLength(1)
+    expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent(version)
+    expect(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton })).toBeEnabled()
+  })
+
+  it('points to individual History actions when grouped Undo is unavailable', async () => {
+    const user = userEvent.setup()
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': pdState({
+        steps: makeSteps({ 'saves-copied': { state: 'done' }, 'set-aside': { state: 'done', runId: null } })
+      }),
+      'patchguard:waiting': [{
+        groupId: 'dir:ui', label: 'UI Cheats', entryId: 'manual', setAsideAt: '2026-12-08T10:05:00.000Z',
+        state: 'not-curseforge', updatedAt: null
+      }]
+    })
+    const step = await screen.findByTestId('patch-day-step-set-aside')
+    expect(step).not.toHaveTextContent(PATCH_DAY_COPY.undoAllButton)
+    expect(step).toHaveTextContent('Show details')
+    await user.click(within(step).getByRole('button', { name: 'Open History' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('history')
+    expect(api.calls.filter((c) => c.channel === 'autofix:undo-run' || c.channel === 'journal:undo')).toHaveLength(0)
+  })
+
+  it('checks the displayed run again before undoing if a replacement arrived without a focus change', async () => {
+    const user = userEvent.setup()
+    let replaced = false
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => pdState({
+        steps: makeSteps({
+          'saves-copied': { state: 'done' },
+          'set-aside': { state: 'done', runId: replaced ? null : 'run-1' }
+        })
+      }),
+      'patchguard:waiting': [{
+        groupId: 'dir:ui', label: 'UI Cheats', entryId: 'manual', setAsideAt: '2026-12-08T10:05:00.000Z',
+        state: 'not-curseforge', updatedAt: null
+      }]
+    })
+    const undo = await screen.findByRole('button', { name: PATCH_DAY_COPY.undoAllButton })
+    replaced = true
+    await user.click(undo)
+    expect(api.calls.filter((c) => c.channel === 'autofix:undo-run')).toHaveLength(0)
+    expect(screen.queryByText(PATCH_DAY_COPY.undoAllButton)).not.toBeInTheDocument()
+    expect(screen.getByTestId('patch-day-step-set-aside')).toHaveTextContent('Show details')
   })
 
   it('drops the previous run notice and Undo after clearing its last old copy', async () => {

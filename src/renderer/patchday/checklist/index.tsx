@@ -307,6 +307,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <SetAsideStep
+                hasWaitingMods={waiting.length > 0}
                 episodeOpen={episodeOpen}
                 skipRefused={skipRefused === 'skip-set-aside'}
                 step={setAsideStep}

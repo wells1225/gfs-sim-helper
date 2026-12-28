@@ -390,6 +390,18 @@ describe('patchDayHandlers', () => {
       expect(hotfixState.steps[2]!.state).not.toBe('skipped')
     })
 
+    it('refuses an acknowledgement queued for a patch that has since changed', async () => {
+      const env = await setupEnv()
+      const h = patchDayHandlers(env.ctx, { ready: true })
+      expect((await h['patchday:state'](undefined)).episode?.toVersion).toBe('1.131.15.1020')
+      env.setVersion('1.131.20.1020')
+      expect(await h['patchday:ack']({ ack: 'all-done' })).toEqual({ ok: false, refusal: { why: 'out-of-date' } })
+      expect(await readPatchDayState(env.stateDir)).toBeNull()
+      expect((await readGameVersionState(env.stateDir))?.version).toBe('1.130.60.1030')
+      expect((await h['patchday:state'](undefined)).episode?.closedAt).toBeNull()
+      expect((await h['patchday:ack']({ ack: 'all-done' })).ok).toBe(true)
+    })
+
     it('still closes the episode on all-done even if markGameVersionSeen write fails', async () => {
       const env = await setupEnv({
         gateHook: async (req) => {

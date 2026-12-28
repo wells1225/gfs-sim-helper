@@ -82,6 +82,8 @@ export function patchDayHandlers(
 ): Handlers<PatchDayChannel> {
   const ready = opts.ready ?? PATCH_DAY_READY
   const heldPlans = new Map<string, HeldSetAsidePlan>()
+  let stateRead = 0
+  let displayedVersion: string | null | undefined
 
   function rememberPlan(plan: StoredAutoFixPlan, createdAtMs: number): void {
     heldPlans.set(plan.planId, { plan, createdAtMs })
@@ -95,7 +97,10 @@ export function patchDayHandlers(
   return {
     async 'patchday:state'(): Promise<PatchDayState> {
       if (!ready) return notReadyPatchDayState()
-      return await derivePatchDayState(ctx, { ready: true, checkStatus: opts.checkStatus })
+      const read = ++stateRead
+      const state = await derivePatchDayState(ctx, { ready: true, checkStatus: opts.checkStatus })
+      if (read === stateRead) displayedVersion = state.episode?.toVersion ?? null
+      return state
     },
 
     async 'patchday:ack'(req): Promise<PatchDayAnswer<PatchDayState>> {
@@ -104,6 +109,8 @@ export function patchDayHandlers(
         return { ok: false, refusal: { why: 'bad-request' } }
       }
       const ack = req.ack
+      // Capture before entering the queue. A subsequent read cannot retarget this click.
+      const expectedVersion = displayedVersion
 
       return await oneAtATime(ctx, async () => {
         await ctx.startupRecovery()
@@ -129,6 +136,10 @@ export function patchDayHandlers(
 
         if (!resolved.isOpen || resolved.episode === null) {
           return { ok: false, refusal: { why: 'no-episode' } }
+        }
+
+        if (expectedVersion !== undefined && expectedVersion !== resolved.episode.toVersion) {
+          return { ok: false, refusal: { why: 'out-of-date' } }
         }
 
         const nextAcks = { ...resolved.acks }

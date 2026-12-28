@@ -1,8 +1,8 @@
 // v0.11.0 Patch Day service (docs/plan/v0.11.0-patch-day.md).
 // Derives checklist steps strictly from disk, History, save-copy and game-version facts plus persisted acks.
 // Builds the deterministic 'after-update' auto-fix plan for step 2 without ever touching AI or write-core modules.
-import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, readdir, stat } from 'node:fs/promises'
+import path, { join } from 'node:path'
 import type {
   ActionKind,
   AutoFixPlanPreview,
@@ -29,13 +29,16 @@ import {
   type PatchDayStep
 } from '../../shared/patchday.ts'
 import type { PlannedAutoFixStep, StoredAutoFixPlan } from '../autofix/index.ts'
+import { sha256File } from '../fs-read.ts'
+import { findUserFolders } from '../locate/index.ts'
 import { readGameVersionFromTxt } from '../locate/game-install.ts'
 import { checkModStatus } from '../modstatus/index.ts'
 import { curseForgePageFor, resolveStatusPage } from '../modstatus/links.ts'
 import { listWaitingOnMods } from '../patchguard/waiting.ts'
 import { locateCurrentInstall, readGameVersionState } from '../patchguard/watch.ts'
 import { CACHE_NAMES, type AppContext } from '../ports.ts'
-import { samePath } from '../safety/where.ts'
+import { sortPath } from '../safety/gate.ts'
+import { isInside, manifestKey, samePath } from '../safety/where.ts'
 import { listSaveCopies, readCopyFolderPath } from '../savecopies/store.ts'
 import {
   readPatchDayState,
@@ -415,7 +418,76 @@ async function checkedEpisodeCopies(
   return checked
 }
 
-function deriveSteps(input: {
+// A check-up can predate a manual reinstall. Match journal names against current
+// directory entries, never using a journal path as a filesystem argument. Only
+// visit the affected folders and compare bytes for same-size files already back.
+async function findUndoRun(
+  ctx: AppContext,
+  scan: Scan | null,
+  selectedFolder: string | null,
+  entries: readonly JournalEntry[],
+  waiting: readonly WaitingOnMod[]
+): Promise<string | null> {
+  if (!selectedFolder) return null
+  const eligible = entries.filter((entry) =>
+    entry.undo === 'can-undo' && (entry.status === 'done' || entry.status === 'needs-attention')
+  )
+  const origin = eligible[0]?.origin
+  if (origin?.by !== 'auto-fix') return null
+  // Never substitute a different, older run if the latest one is blocked.
+  const run = eligible.filter((entry) => entry.origin.by === 'auto-fix' && entry.origin.runId === origin.runId)
+  const back = new Set(waiting.filter((row) => row.state === 'back-in-mods').map((row) => row.entryId))
+
+  try {
+    // After a restart, use the locator's folder, never a path supplied by settings alone.
+    const folder = scan?.folder ?? (await findUserFolders(ctx.host)).find((item) => samePath(item.path, selectedFolder))
+    if (!folder) return null
+    const folderPath = folder.path
+    const roots = { folderPath, dataDir: ctx.paths.dataDir, desktopDir: ctx.paths.desktopDir }
+    if (!sortPath(path, roots, folderPath).wellFormed || !(await lstat(folderPath)).isDirectory()) return null
+    const mods = join(folderPath, 'Mods')
+    const directories = new Map<string, Map<string, string>>()
+
+    for (const entry of run) {
+      for (const step of entry.steps) {
+        if (step.kind !== 'move' || step.state !== 'applied') continue
+        const source = sortPath(path, roots, step.from)
+        if (!source.wellFormed || source.zone !== 'mods' || source.atRoot || !isInside(step.from, mods)) return null
+
+        let current = folderPath
+        const parts = path.relative(folderPath, step.from).split(path.sep)
+        for (const [index, part] of parts.entries()) {
+          let names = directories.get(current)
+          if (!names) {
+            names = new Map((await readdir(current)).map((name) => [manifestKey(name), name]))
+            directories.set(current, names)
+          }
+          const name = names.get(manifestKey(part))
+          if (!name) {
+            if (back.has(entry.id)) return null // CurseForge put the replacement under a different name.
+            break
+          }
+          current = join(current, name)
+          const info = await lstat(current)
+          if (index < parts.length - 1) {
+            if (!info.isDirectory()) return null
+          } else {
+            if (!info.isFile() || info.nlink !== 1 || info.size !== step.bytes) return null
+            // Identical copies can be left by an interrupted move. Undo handles those.
+            if ((await sha256File(current)) !== step.sha256) return null
+          }
+        }
+      }
+    }
+    return origin.runId
+  } catch {
+    // An unreadable or changing destination cannot establish a usable grouped Undo.
+    return null
+  }
+}
+
+async function deriveSteps(input: {
+  ctx: AppContext
   toVersion: string
   sinceMs: number
   acks: PatchDayAcksRecord
@@ -428,7 +500,7 @@ function deriveSteps(input: {
   cacheDisk: CacheDiskFact
   nowMs: number
   gameVersionTxt: GameVersionTxtFact | null
-}): PatchDayStep[] {
+}): Promise<PatchDayStep[]> {
   const {
     toVersion,
     sinceMs,
@@ -470,16 +542,7 @@ function deriveSteps(input: {
   const completed = afterUpdateEntries.find(
     (entry) => entry.status === 'done' || (entry.status === 'undone' && entry.undo === 'cannot-undo')
   )
-  // Undo all acts on a whole run. Never offer it over a replacement already in Mods.
-  const backInMods = new Set(waiting.filter((row) => row.state === 'back-in-mods').map((row) => row.entryId))
-  const replacedRuns = new Set(afterUpdateEntries.flatMap((entry) =>
-    entry.origin.by === 'auto-fix' && backInMods.has(entry.id) ? [entry.origin.runId] : []
-  ))
-  const undoable = afterUpdateEntries.find((entry) =>
-    entry.origin.by === 'auto-fix' && !replacedRuns.has(entry.origin.runId) &&
-    entry.undo === 'can-undo' && (entry.status === 'done' || entry.status === 'needs-attention')
-  )
-  const runId = undoable?.origin.by === 'auto-fix' ? undoable.origin.runId : null
+  const runId = await findUndoRun(input.ctx, scan, folderPath, afterUpdateEntries, waiting)
   const latestAfterUpdateMs = afterUpdateEntries.reduce((max, entry) => {
     const ms = Date.parse(entry.at)
     return Number.isFinite(ms) && ms > max ? ms : max
@@ -493,10 +556,10 @@ function deriveSteps(input: {
       runId,
       blockedBy: null
     }
+  } else if (acks.skipSetAsideAt && Date.parse(acks.skipSetAsideAt) >= latestAfterUpdateMs) {
+    step2 = { id: STEP_SET_ASIDE, state: 'skipped', at: acks.skipSetAsideAt, runId, blockedBy: null }
   } else if (runId !== null) {
     step2 = { id: STEP_SET_ASIDE, state: 'not-yet', at: null, runId, blockedBy: null }
-  } else if (acks.skipSetAsideAt && Date.parse(acks.skipSetAsideAt) >= latestAfterUpdateMs) {
-    step2 = { id: STEP_SET_ASIDE, state: 'skipped', at: acks.skipSetAsideAt, runId: null, blockedBy: null }
   } else if (scan !== null && report !== null && collectCandidates(scan, report).length === 0) {
     step2 = { id: STEP_SET_ASIDE, state: 'not-needed', at: null, runId: null, blockedBy: null }
   } else {
@@ -646,7 +709,8 @@ export async function derivePatchDayState(
     readGameVersionTxtFact(folderPath)
   ])
 
-  const steps = deriveSteps({
+  const steps = await deriveSteps({
+    ctx,
     toVersion: resolved.episode.toVersion,
     sinceMs,
     acks: resolved.acks,
