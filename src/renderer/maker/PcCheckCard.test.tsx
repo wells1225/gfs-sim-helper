@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiProvider } from '../api.tsx'
 import { fakeApi, sampleStudio3dPcCheck, type FakeApiAnswers } from '../testing/fake-api.ts'
 import { PcCheckCard } from './PcCheckCard.tsx'
@@ -12,80 +12,75 @@ afterEach(() => {
 const FORBIDDEN_HER_JARGON =
   /\b(?:VRAM|CUDA|sm_120|Blackwell|MiB|PyTorch|nvidia-smi|SF3D|GGUF|DBPF|FNV|IPC|JSON|SHA-256|traceback)\b/i
 
-function renderCard(answers: FakeApiAnswers = {}) {
+function renderCard(answers: FakeApiAnswers = {}, disabled = false) {
   const api = fakeApi(answers)
-  const utils = render(
+  const onOpen = vi.fn()
+  const onSetup = vi.fn()
+  render(
     <ApiProvider value={api}>
-      <PcCheckCard />
+      <PcCheckCard prompt="" disabled={disabled} onOpen={onOpen} onSetup={onSetup} />
     </ApiProvider>
   )
-  return { api, ...utils }
+  return { api, onOpen, onSetup }
 }
 
 describe('PcCheckCard', () => {
-  it('shows Check my PC initially, runs studio3d:pc-check on click, and displays recommended items with one-click Install all', async () => {
+  it('offers the free builder by keyboard without checking the PC, charging or installing anything', async () => {
     const user = userEvent.setup()
-    const { api } = renderCard({
-      'studio3d:pc-status': { lastCheck: null },
-      'studio3d:pc-check': sampleStudio3dPcCheck({
-        summary:
-          'We checked your PC and picked the best 3D add-on for building mods (about 7.5 GB, you have 142 GB free). The download will unlock in the next update.',
-        tip: "Updating your PC's graphics software later may unlock even higher 3D quality."
-      })
-    })
-
-    const btn = await screen.findByRole('button', { name: 'Check my PC' })
-    await user.click(btn)
-
-    expect(await screen.findByTestId('studio3d-pc-check-result')).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        'We checked your PC and picked the best 3D add-on for building mods (about 7.5 GB, you have 142 GB free). The download will unlock in the next update.'
-      )
-    ).toBeInTheDocument()
-    expect(screen.getByText(/graphics software later/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
-    expect(api.calls.some((c) => c.channel === 'studio3d:pc-check')).toBe(true)
-
-    // Recommended items list + single one-click Install all button
-    const itemsList = screen.getByTestId('studio3d-recommended-items')
-    expect(itemsList).toHaveTextContent('3D Model Builder (trellis.cpp)')
-    expect(itemsList).toHaveTextContent('3D Cleanup & Materials (Portable Blender)')
-    expect(itemsList).toHaveTextContent('Mesh Smoother (AutoRemesher)')
-    const installAllBtn = screen.getByRole('button', { name: 'Install all (7.5 GB)' })
-    expect(installAllBtn).toBeDisabled()
-    expect(screen.getByText(/One-click install unlocks in the next update/i)).toBeInTheDocument()
-
-    // Never show GPU jargon, em/en dashes, or mention emailing Tyler / Drive / relay
+    const { api, onOpen, onSetup } = renderCard({ 'studio3d:pc-status': { lastCheck: null } })
+    expect(document.body).toHaveTextContent(/Build your own.*free.*on this PC/i)
+    expect(document.body).toHaveTextContent(/no key, sign-in or download/i)
+    expect(document.body).toHaveTextContent(/nothing downloads automatically/i)
+    expect(document.body.textContent).not.toMatch(/coming soon|next update|install all|check my PC/i)
     expect(document.body.textContent).not.toMatch(FORBIDDEN_HER_JARGON)
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
     expect(document.body.textContent).not.toMatch(/email|tyler|drive|relay/i)
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Open Make furniture' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onSetup).not.toHaveBeenCalled()
+    expect(api.calls).toEqual([])
   })
 
-  it('restores a previous check result from studio3d:pc-status on mount', async () => {
-    renderCard({
-      'studio3d:pc-status': {
-        lastCheck: sampleStudio3dPcCheck({
-          headline: 'Your PC is ready for the full 3D furniture & decor add-on',
-          installSizeLabel: '11 GB'
-        })
-      }
-    })
-
-    expect(await screen.findByText('Your PC is ready for the full 3D furniture & decor add-on')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Install all (11 GB)' })).toBeDisabled()
-  })
-
-  it('shows a calm warning if studio3d:pc-check rejects, without leaking technical details', async () => {
+  it('leaves recommendations and installation to setup even for a previously checked PC', async () => {
     const user = userEvent.setup()
-    renderCard({
-      'studio3d:pc-status': { lastCheck: null },
+    const lastCheck = sampleStudio3dPcCheck({ installSizeLabel: '11 GB' })
+    expect(lastCheck.summary).toMatch(/optional 3D tools.*Make furniture/i)
+    expect(lastCheck.summary).not.toMatch(/next update/i)
+    const { api, onSetup, onOpen } = renderCard({ 'studio3d:pc-status': { lastCheck } })
+    expect(document.body.textContent).not.toContain(lastCheck.summary)
+    expect(document.body.textContent).not.toMatch(/11 GB|install all|check again|next update/i)
+    expect(screen.queryByTestId('studio3d-recommended-items')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Optional PC setup' }))
+    expect(onSetup).toHaveBeenCalledTimes(1)
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(api.calls).toEqual([])
+  })
+
+  it('can open the builder even if PC checks are unavailable, without leaking technical details', async () => {
+    const user = userEvent.setup()
+    const { api, onOpen } = renderCard({
+      'studio3d:pc-status': () => Promise.reject(new Error('raw error')),
       'studio3d:pc-check': () => Promise.reject(new Error('raw error'))
     })
-
-    await user.click(await screen.findByRole('button', { name: 'Check my PC' }))
-    expect(await screen.findByText(/Could not check your PC right now/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open Make furniture' }))
+    expect(onOpen).toHaveBeenCalledOnce()
+    expect(document.body.textContent).not.toMatch(/raw error/i)
     expect(document.body.textContent).not.toMatch(FORBIDDEN_HER_JARGON)
+    expect(api.calls).toEqual([])
+  })
+
+  it('disables both destinations during a pending action', async () => {
+    const user = userEvent.setup()
+    const { api, onOpen, onSetup } = renderCard({}, true)
+    for (const name of ['Open Make furniture', 'Optional PC setup']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toBeDisabled()
+      await user.click(button)
+    }
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(onSetup).not.toHaveBeenCalled()
+    expect(api.calls).toEqual([])
   })
 })
