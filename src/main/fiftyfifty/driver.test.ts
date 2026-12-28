@@ -2,6 +2,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type {
   DisabledGroup,
@@ -342,32 +343,44 @@ describe('a round counts as a change to her Mods folder', () => {
       seen.push(hasActiveFolderWrite(ctx, FOLDER))
       return realPutBack(...args)
     }
-    let release!: () => void
+    let signalPause!: (release: () => void) => void
+    const paused = new Promise<() => void>((resolve) => {
+      signalPause = resolve
+    })
     let pausedOnce = false
     fixes.setAside = async (...args) => {
       seen.push(hasActiveFolderWrite(ctx, FOLDER))
       if (!pausedOnce) {
         pausedOnce = true
-        await new Promise<void>((resolve) => {
-          release = resolve
-        })
+        await new Promise<void>((release) => signalPause(release))
       }
       return realSetAside(...args)
     }
 
     const epochBefore = folderWriteEpoch(ctx, FOLDER)
     const round = beginRound(deps)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(pausedOnce).toBe(true)
-    expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(true)
-    let waited = false
-    const waiting = waitForFolderWrites(ctx, FOLDER).then(() => {
-      waited = true
-    })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(waited).toBe(false)
+    // A refused or failed round must surface even if it never reaches setAside.
+    const release = await Promise.race([paused, round])
+    if (typeof release !== 'function') throw new Error(`Round ended before setAside: ${release.status}`)
 
-    release()
+    let waited = false
+    let waiting: Promise<void> | undefined
+    try {
+      expect(pausedOnce).toBe(true)
+      expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(true)
+      waiting = waitForFolderWrites(ctx, FOLDER).then(() => {
+        waited = true
+      })
+      // Neither promise may settle while the first move is still paused.
+      expect(await Promise.race([round, waiting, setImmediate('next turn')])).toBe('next turn')
+      expect(waited).toBe(false)
+      expect(hasActiveFolderWrite(ctx, FOLDER)).toBe(true)
+    } finally {
+      release()
+      // Drain both tasks before fixture cleanup, even when an assertion failed.
+      await Promise.allSettled([round, waiting])
+    }
+
     let state = stateOf(await round)
     await waiting
     expect(waited).toBe(true)
