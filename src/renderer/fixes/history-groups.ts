@@ -9,6 +9,7 @@ export type HistoryRow =
       latestAt: IsoTime
       entries: JournalEntry[]
       canUndoCount: number
+      interruptedCount: number
       allUndone: boolean
       needsAttention: boolean
       hasCacheClear: boolean
@@ -88,6 +89,7 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
           latestAt: entry.at,
           entries: [entry],
           canUndoCount: 0,
+          interruptedCount: 0,
           allUndone: false,
           needsAttention: false,
           hasCacheClear: false
@@ -166,6 +168,9 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
           undoableTotal += 1
           if (entry.status === 'undone') {
             undoneCount += 1
+          } else if (entry.status === 'in-progress') {
+            // undoAutoFixRun skips these. They can still be undone individually in History.
+            row.interruptedCount += 1
           } else {
             canUndoCount += 1
           }
@@ -173,7 +178,7 @@ export function groupHistoryEntries(entries: readonly JournalEntry[]): HistoryRo
       }
 
       row.canUndoCount = canUndoCount
-      row.allUndone = undoableTotal > 0 && undoneCount === undoableTotal
+      row.allUndone = !needsAttention && undoableTotal > 0 && undoneCount === undoableTotal
       row.needsAttention = needsAttention
       row.hasCacheClear = hasCacheClear
     } else if (row.kind === 'play-set') {

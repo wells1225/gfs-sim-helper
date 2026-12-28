@@ -312,7 +312,8 @@ jobs:
           app-version: ${{ needs.package.outputs.app-version }}
 
       - name: Verify installed app with Playwright (smoke and screens)
-        run: node node_modules/@playwright/test/cli.js test --project=smoke --project=screens --workers=2
+        # Electron windows share one desktop. A second window can steal focus during hover and keyboard tests.
+        run: node node_modules/@playwright/test/cli.js test --project=smoke --project=screens --workers=1
 
       - name: Upload screen screenshots
         uses: actions/upload-artifact@v4
