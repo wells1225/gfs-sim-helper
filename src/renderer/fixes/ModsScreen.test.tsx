@@ -1,14 +1,14 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ModFile, ModGroup, Scan } from '../../shared/model.ts'
+import type { FixOutcome, ModFile, ModGroup, Scan, ScanResult } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
 import { Toaster } from '../components/ui/sonner.tsx'
-import { NavProvider } from '../nav.tsx'
-import { SessionProvider } from '../session.tsx'
+import { NavProvider, useNav } from '../nav.tsx'
+import { SessionProvider, useSession } from '../session.tsx'
 import { fakeApi, type FakeApi } from '../testing/fake-api.ts'
 import { ModsScreen } from './ModsScreen.tsx'
 
@@ -17,11 +17,16 @@ afterEach(() => {
   cleanup()
 })
 
-function Harness({ api, scan, children }: { api: FakeApi; scan: Scan | null; children: ReactNode }) {
+function Harness({ api, scan, review, children }: {
+  api: FakeApi
+  scan: Scan | null
+  review?: { scanId: string; groupIds: string[] }
+  children: ReactNode
+}) {
   return (
     <ApiProvider value={api}>
       <SessionProvider initialScan={scan}>
-        <NavProvider initial={{ screen: 'mods' }}>
+        <NavProvider initial={{ screen: 'mods', review }}>
           {children}
           <Toaster />
         </NavProvider>
@@ -68,6 +73,15 @@ function explorerScan(gameUpdatedAt: string | null = '2026-11-15T17:00:00.000Z')
       groups: [...base.inventory.groups, buildBuy]
     }
   }
+}
+
+function scanWithout(scan: Scan, ...aside: string[]): ScanResult {
+  const inventory = {
+    ...scan.inventory,
+    groups: scan.inventory.groups.filter((group) => !aside.includes(group.id)),
+    files: scan.inventory.files.filter((file) => !aside.includes(file.groupId))
+  }
+  return { status: 'done', scan: { ...scan, inventory } }
 }
 
 function api(overrides: Parameters<typeof fakeApi>[0] = {}): FakeApi {
@@ -305,10 +319,223 @@ describe('Your mods: the file list', () => {
   })
 })
 
+describe('Your mods: refreshing the check-up after a switch', () => {
+  const cas = sampleJournalEntry({ id: 'd-cas', action: 'disable-group', groupId: 'dir:cas', groupLabel: 'CAS' })
+  const build = sampleJournalEntry({ id: 'd-build', action: 'disable-group', groupId: 'dir:buildbuy', groupLabel: 'BuildBuy' })
+  const off = { groupId: 'dir:cas', label: 'CAS', entryId: cas.id, at: cas.at, origin: cas.origin.by }
+  const restored = { status: 'done', entry: { ...cas, status: 'undone' } } as const
+  const all = explorerScan()
+  const file = packageFile('CAS/top.package', 'dir:cas', 420, cas.at)
+  all.inventory.files.push(file)
+  all.inventory.groups.push({
+    id: file.groupId, label: 'CAS', source: 'folder', files: [file.relPath],
+    bytes: file.bytes, hasScript: false, curseForge: null
+  })
+  const other = sampleScan({ id: 'other', folder: { ...all.folder, path: 'D:\\Other' } })
+
+  function fresh(id: string, ...aside: string[]): ScanResult {
+    return scanWithout({ ...all, id }, ...aside)
+  }
+
+  function SessionView() {
+    const { scan, setScan } = useSession()
+    const { route, go } = useNav()
+    return <>
+      <span data-testid="session">{scan ? `${scan.id}: ${scan.inventory.groups.length} on` : 'no scan'}</span>
+      <button onClick={() => go({ screen: 'play-sets' })}>Play sets</button>
+      <button onClick={() => setScan(other)}>Change folder</button>
+      {route.screen === 'mods' && <ModsScreen />}
+    </>
+  }
+
+  function open(fake: FakeApi, scan: Scan = all) {
+    render(<Harness api={fake} scan={scan}><SessionView /></Harness>)
+    return userEvent.setup()
+  }
+
+  function pending<T>() {
+    let resolve!: (result: T) => void
+    const promise = new Promise<T>(done => { resolve = done })
+    return { promise, resolve }
+  }
+
+  it('publishes 3 on / 1 set aside, then 4 on, before the very next switch', async () => {
+    const second = pending<ScanResult>()
+    const results = [fresh('aside', 'dir:cas'), second.promise, fresh('next', 'dir:buildbuy')]
+    const fake = api({
+      'fix:apply': req => ({ status: 'done', entry: req.via === 'group' && req.groupId === 'dir:cas' ? cas : build }),
+      'journal:undo': restored,
+      'scan:run': () => results.shift()!
+    })
+    const user = open(fake)
+    await user.selectOptions(await screen.findByRole('combobox'), 'Largest first')
+    await user.click(screen.getByRole('switch', { name: 'Set CAS aside' }))
+    const turnOn = await screen.findByRole('switch', { name: 'Turn CAS back on' })
+    expect(screen.getByTestId('session')).toHaveTextContent('aside: 3 on')
+    expect(screen.getByText('1 set aside')).toBeVisible()
+    await user.click(turnOn)
+    expect(turnOn).toBeDisabled()
+    expect(screen.getByRole('progressbar', { name: 'Refreshing your mod list…' })).toBeVisible()
+    const next = screen.getByRole('switch', { name: 'Set BuildBuy aside' })
+    expect(next).toBeDisabled()
+    await user.click(next)
+    expect(fake.calls.filter(c => c.channel === 'fix:apply')).toHaveLength(1)
+    await act(async () => second.resolve(fresh('back')))
+    expect(screen.getByTestId('session')).toHaveTextContent('back: 4 on')
+    expect(screen.getByRole('combobox')).toHaveValue('largest')
+    expect(screen.getByRole('switch', { name: 'Set CAS aside' })).toHaveFocus()
+    await user.click(next)
+    expect(await screen.findByRole('switch', { name: 'Turn BuildBuy back on' })).toBeEnabled()
+    await user.click(screen.getByText('Play sets'))
+    expect(screen.getByTestId('session')).toHaveTextContent('next: 3 on')
+    expect(fake.calls.filter(c => c.channel === 'scan:run').map(c => c.req)).toEqual(
+      Array(3).fill({ folderPath: all.folder.path, symptom: all.symptom })
+    )
+  })
+
+  it('brings back a row that was already set aside before this check-up', async () => {
+    const fake = api({ 'groups:disabled': [off], 'journal:undo': restored, 'scan:run': fresh('back') })
+    const user = open(fake, explorerScan())
+    await user.type(await screen.findByRole('searchbox'), 'cas')
+    await user.click(screen.getByRole('switch', { name: 'Turn CAS back on' }))
+    expect(await screen.findByRole('switch', { name: 'Set CAS aside' })).toHaveFocus()
+    expect(screen.getByRole('searchbox')).toHaveValue('cas')
+    expect(screen.getByTestId('session')).toHaveTextContent('back: 4 on')
+  })
+
+  it('keeps the working setup review limited to the chosen groups across the refresh', async () => {
+    const user = userEvent.setup()
+    const fake = api({ 'fix:apply': { status: 'done', entry: cas }, 'scan:run': fresh('aside', 'dir:cas') })
+    render(
+      <Harness api={fake} scan={all} review={{ scanId: all.id, groupIds: ['dir:cas'] }}>
+        <ModsScreen />
+      </Harness>
+    )
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    expect(visibleOrder()).toEqual(['Turn CAS back on'])
+    await user.click(screen.getByRole('button', { name: 'Show all groups' }))
+    expect(visibleOrder()).toHaveLength(4)
+  })
+
+  it('uses the current check-up for an older toast Undo after another switch', async () => {
+    const results = [fresh('first', 'dir:cas'), fresh('second', 'dir:cas', 'dir:buildbuy'), fresh('back', 'dir:buildbuy')]
+    const fake = api({
+      'fix:apply': req => ({ status: 'done', entry: req.via === 'group' && req.groupId === 'dir:cas' ? cas : build }),
+      'journal:undo': restored,
+      'scan:run': () => results.shift()!
+    })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    await user.click(screen.getByRole('switch', { name: 'Set BuildBuy aside' }))
+    await user.click(undo)
+    expect(await screen.findByText('Put CAS back in Mods')).toBeVisible()
+    expect(screen.getByTestId('session')).toHaveTextContent('back: 3 on')
+    expect(screen.getByRole('switch', { name: 'Turn BuildBuy back on' })).toBeEnabled()
+  })
+
+  it.each(['no-scan', 'file-changed', 'unknown-group'] as const)('refreshes on request without replay for %s', async detail => {
+    const fake = api({
+      'fix:apply': { status: 'refused', refusal: { why: 'out-of-date', detail } },
+      'scan:run': fresh('checked')
+    })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const refresh = screen.getByRole('button', { name: 'Refresh mod list' })
+    expect(fake.calls.some(c => c.channel === 'scan:run')).toBe(false)
+    expect(refresh).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByTestId('session')).toHaveTextContent('checked: 4 on')
+    expect(screen.getByRole('switch', { name: 'Set CAS aside' })).toHaveFocus()
+    expect(fake.calls.filter(c => c.channel === 'fix:apply')).toHaveLength(1)
+  })
+
+  it.each(['failed', 'threw', 'wrong folder'] as const)('clears the stale scan and offers Check-up when refresh %s', async failure => {
+    const fake = api({
+      'groups:disabled': [off],
+      'journal:undo': restored,
+      'scan:run': () => {
+        if (failure === 'threw') throw new Error('offline')
+        if (failure === 'wrong folder') return { status: 'done', scan: other }
+        return { status: 'failed', why: 'folder-unreadable', detail: '' }
+      }
+    })
+    const user = open(fake, explorerScan())
+    await user.click(await screen.findByRole('switch', { name: 'Turn CAS back on' }))
+    expect(screen.getByTestId('session')).toHaveTextContent('no scan')
+    expect(screen.getByRole('button', { name: 'Run check-up' })).toHaveFocus()
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.queryByText('Try again')).toBeNull()
+    expect(fake.calls.filter(c => c.channel === 'journal:undo')).toHaveLength(1)
+  })
+
+  it('updates the scan and shows History for a partial change', async () => {
+    let stopped = false
+    const stuck = { ...cas, status: 'needs-attention' } as const
+    const fake = api({
+      'fix:apply': () => {
+        stopped = true
+        return { status: 'stopped-part-way', entry: stuck, detail: '' }
+      },
+      'journal:list': () => stopped ? [stuck] : [],
+      'scan:run': fresh('partial', 'dir:cas')
+    })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    expect(await screen.findByRole('button', { name: 'Open History for CAS' })).toBeEnabled()
+    expect(screen.getByTestId('session')).toHaveTextContent('partial: 3 on')
+  })
+
+  it('invalidates the old scan on leaving during a write and never starts a late refresh', async () => {
+    const write = pending<FixOutcome>()
+    const fake = api({ 'fix:apply': () => write.promise })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    await user.click(screen.getByText('Play sets'))
+    expect(screen.getByTestId('session')).toHaveTextContent('no scan')
+    await act(async () => write.resolve({ status: 'done', entry: cas }))
+    expect(fake.calls.some(c => c.channel === 'scan:run')).toBe(false)
+  })
+
+  it('leaves the replacement folder intact if she moves on before the old refresh finishes', async () => {
+    const read = pending<ScanResult>()
+    let changed = false
+    const fake = api({
+      'groups:disabled': () => changed ? [] : [off],
+      'journal:undo': restored,
+      'scan:run': () => read.promise
+    })
+    const user = open(fake, explorerScan())
+    await user.click(await screen.findByRole('switch', { name: 'Turn CAS back on' }))
+    changed = true
+    await user.click(screen.getByText('Change folder'))
+    expect(screen.queryByRole('switch', { name: 'Turn CAS back on' })).toBeNull()
+    await user.click(screen.getByText('Play sets'))
+    await act(async () => read.resolve(fresh('late')))
+    expect(screen.getByTestId('session')).toHaveTextContent('other: 2 on')
+  })
+
+  it.each(['Play sets', 'Change folder'])('ignores the late refresh after %s', async destination => {
+    const read = pending<ScanResult>()
+    const fake = api({ 'fix:apply': { status: 'done', entry: cas }, 'scan:run': () => read.promise })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    expect(fake.calls.some(c => c.channel === 'scan:run')).toBe(true)
+    await user.click(screen.getByText(destination))
+    const expected = destination === 'Play sets' ? 'no scan' : 'other: 2 on'
+    expect(screen.getByTestId('session')).toHaveTextContent(expected)
+    await act(async () => read.resolve(fresh('late', 'dir:cas')))
+    expect(screen.getByTestId('session')).toHaveTextContent(expected)
+    expect(screen.queryByText('Set aside CAS')).toBeNull()
+  })
+})
+
 describe('Your mods: what was there stays the same', () => {
   it('the switch still sets a mod aside through the same call, with a filter and sort in use', async () => {
     const user = userEvent.setup()
     const fake = api({
+      'scan:run': scanWithout(explorerScan(), 'dir:hair'),
       'fix:apply': () => ({
         status: 'done',
         entry: sampleJournalEntry({ id: 'd-hair', action: 'disable-group', groupId: 'dir:hair', status: 'done' })
@@ -356,6 +583,9 @@ describe('Your mods: what was there stays the same', () => {
     let resolveSecond!: (value: { status: 'done'; entry: ReturnType<typeof sampleJournalEntry> }) => void
     let applyCount = 0
     const fake = api({
+      'scan:run': () => applyCount === 1
+        ? scanWithout(explorerScan(), 'dir:hair')
+        : scanWithout(explorerScan(), 'dir:hair', 'dir:buildbuy'),
       'fix:apply': (req) => {
         applyCount += 1
         if (applyCount === 1) {

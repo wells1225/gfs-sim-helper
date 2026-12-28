@@ -1,7 +1,7 @@
 import { AlertTriangle, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress } from '../../shared/model.ts'
+import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress, Scan } from '../../shared/model.ts'
 import { CountPop, Skeleton, StatusText } from '../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -40,6 +40,18 @@ interface ModListItem {
   files: ModFile[]
 }
 
+// Keep file searches and sorting stable for a row just moved out of the scanned inventory.
+type AsideRow = DisabledGroup & {
+  details?: Pick<ModListItem, 'hasScript' | 'source' | 'fileCount' | 'bytes' | 'files'>
+}
+
+interface Toggle {
+  groupId: string
+  label: string
+  targetEnabled: boolean
+  entryId?: string
+}
+
 function sameFolder(a: string, b: string): boolean {
   const norm = (p: string) => p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
   return norm(a) === norm(b)
@@ -73,12 +85,18 @@ function fileListId(index: number): string {
   return `mods-files-${index}`
 }
 
+function dismissModUndos() {
+  for (const { id } of toast.getToasts()) {
+    if (typeof id === 'string' && id.startsWith('mods-undo-')) toast.dismiss(id)
+  }
+}
+
 export function ModsScreen() {
   const api = useOptionalApi()
-  const { scan } = useSession()
+  const { scan, setScan } = useSession()
   const { go, route } = useNav()
 
-  const [disabled, setDisabled] = useState<DisabledGroup[]>([])
+  const [disabled, setDisabled] = useState<AsideRow[]>([])
   /** Every set-aside entry for one group: the stuck ones get a row, and the done ones give a script mark. */
   const [groupEntries, setGroupEntries] = useState<JournalEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -89,35 +107,41 @@ export function ModsScreen() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [busyGroupId, setBusyGroupId] = useState<string | null>(null)
   const [progress, setProgress] = useState<Progress | null>(null)
-  const [refusalState, setRefusalState] = useState<{
-    groupId: string
-    targetEnabled: boolean
-    entryId?: string
-    label: string
-    refusal: FixRefusal | 'unexpected' // 'unexpected': the call failed with an error
-  } | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [refusalState, setRefusalState] = useState<(Toggle & { refusal: FixRefusal | 'unexpected' }) | null>(null)
+  const stale = refusalState?.refusal !== 'unexpected' && refusalState?.refusal.why === 'out-of-date'
 
   const mountedRef = useRef(true)
-  const busyRef = useRef(false)
+  const busyRef = useRef<{ scan: Scan | null } | null>(null)
+  const latest = useRef({ scan, disabled, stale })
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const recoveryRef = useRef<HTMLButtonElement>(null)
   const focusAfterRef = useRef<string | null>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      const { scan: leaving, stale } = latest.current
+      // A different screen must not use the old inventory while a change or its check-up is pending.
+      if (leaving && (busyRef.current?.scan === leaving || stale)) {
+        setScan((prev) => (prev === leaving ? null : prev))
+      }
+      dismissModUndos()
     }
-  }, [])
+  }, [setScan])
 
   const loadDisabled = useCallback(async () => {
     if (!api) {
       setLoading(false)
       return
     }
+    const start = latest.current.scan
     try {
       // Each half is kept on its own: a failed load must never look like an empty list, or hide the half that loaded.
       const [list, journal] = await Promise.allSettled([api.invoke('groups:disabled'), api.invoke('journal:list')])
-      if (!mountedRef.current) return
+      if (!mountedRef.current || latest.current.scan !== start) return
       if (list.status === 'fulfilled') {
         setDisabled(list.value)
       }
@@ -126,11 +150,27 @@ export function ModsScreen() {
       }
       setLoadFailed(list.status === 'rejected' || journal.status === 'rejected')
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && latest.current.scan === start) {
         setLoading(false)
       }
     }
   }, [api])
+
+  // A toast can outlive several switches. Use the latest committed check-up and entry for Undo.
+  useLayoutEffect(() => {
+    const previous = latest.current.scan
+    latest.current = { scan, disabled, stale }
+    if (scan && !sameFolder(scan.folder.path, previous?.folder.path ?? '')) {
+      dismissModUndos()
+      focusAfterRef.current = null
+      setDisabled([])
+      setGroupEntries([])
+      setRefusalState(null)
+      setRefreshFailed(false)
+      setLoading(true)
+      void loadDisabled()
+    }
+  }, [scan, disabled, stale, loadDisabled])
 
   useEffect(() => {
     void loadDisabled()
@@ -142,11 +182,16 @@ export function ModsScreen() {
     if (target === null || busyGroupId !== null || loading) return
     focusAfterRef.current = null
     const active = document.activeElement
-    if (active && active !== document.body) return
+    // Some runtimes leave focus on the now-disabled switch. Respect a move to any usable control.
+    if (active && active !== document.body && !active.matches(':disabled')) return
+    if (recoveryRef.current && (stale || refreshFailed)) {
+      recoveryRef.current.focus()
+      return
+    }
     const control = target ? document.getElementById(`mods-control-${target}`) : null
     if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus()
     else headingRef.current?.focus()
-  }, [busyGroupId, loading, loadFailed, disabled, groupEntries])
+  }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed])
 
   useEffect(() => {
     if (!api || !busyGroupId) {
@@ -215,7 +260,8 @@ export function ModsScreen() {
         bytes: null,
         disabledEntry: entry,
         needsAttention: stuckById.has(entry.groupId),
-        files: []
+        files: [],
+        ...entry.details
       })
       seen.add(entry.groupId)
     }
@@ -245,10 +291,10 @@ export function ModsScreen() {
   const filterChoices: ModsFilter[] =
     gameUpdatedAt === null ? ['all', 'scripts', 'set-aside'] : ['all', 'scripts', 'older-than-update', 'set-aside']
 
-  const [reviewing, setReviewing] = useState(true)
   const review = route.screen === 'mods' ? route.review : undefined
-  const reviewIds = useMemo(() => reviewing && review && review.scanId === scan?.id
-    ? new Set(review.groupIds) : null, [reviewing, review, scan?.id])
+  const [reviewScanId, setReviewScanId] = useState(review?.scanId)
+  const reviewIds = useMemo(() => review && reviewScanId && reviewScanId === scan?.id
+    ? new Set(review.groupIds) : null, [reviewScanId, review, scan?.id])
   const rows = useMemo(
     () => applyModsView(reviewIds ? items.filter(item => reviewIds.has(item.groupId)) : items, { query, filter: activeFilter, sort, gameUpdatedAt }),
     [items, query, activeFilter, sort, gameUpdatedAt, reviewIds]
@@ -267,126 +313,121 @@ export function ModsScreen() {
   const activeCount = items.filter((i) => i.enabled).length
   const setAsideCount = items.filter((i) => !i.enabled).length
 
-  const toggleGroup = useCallback(
-    async (item: {
-      groupId: string
-      label: string
-      targetEnabled: boolean
-      entryId?: string
-    }) => {
-      if (!api || busyRef.current) return
-      busyRef.current = true
-      setRefusalState(null)
-      setProgress(null)
-      focusAfterRef.current = item.groupId
-      setBusyGroupId(item.groupId)
+  async function refreshScan(start: Scan | null): Promise<Scan | null> {
+    if (!api || !start?.folder.path) return null
+    setRefreshing(true)
+    try {
+      const result = await api.invoke('scan:run', { folderPath: start.folder.path, symptom: start.symptom })
+      if (result.status === 'done' && sameFolder(result.scan.folder.path, start.folder.path)) return result.scan
+    } catch {
+      // The change already happened. Offer a new check-up, never another attempt at the change.
+    }
+    return null
+  }
 
-      try {
-        if (!item.targetEnabled) {
-          const outcome = await api.invoke('fix:apply', {
-            via: 'group',
-            fix: 'disable-group',
-            groupId: item.groupId
-          })
-          if (!mountedRef.current) return
+  async function toggleGroup(item: Toggle, mode: 'toggle' | 'refresh' = 'toggle') {
+    if (!api || busyRef.current || !mountedRef.current) return
+    const { scan: start, stale } = latest.current
+    if (stale && mode !== 'refresh') return
+    const stillHere = () => mountedRef.current && latest.current.scan === start
+    busyRef.current = { scan: start }
+    setRefusalState(null)
+    setProgress(null)
+    focusAfterRef.current = item.groupId
+    setBusyGroupId(item.groupId)
 
-          if (outcome.status === 'done') {
-            const entry = outcome.entry
-            setDisabled((prev) => [
-              {
-                groupId: item.groupId,
-                label: entry.groupLabel ?? item.label,
-                entryId: entry.id,
-                at: entry.at,
-                origin: entry.origin.by
-              },
-              ...prev.filter((d) => d.groupId !== item.groupId)
-            ])
-            toast(`Set aside ${item.label}`, {
-              duration: 7000,
-              description: 'Moved safely out of Mods. You can turn it back on anytime.',
-              action: {
-                label: 'Undo',
-                onClick: () => {
-                  void toggleGroup({
-                    groupId: item.groupId,
-                    label: item.label,
-                    targetEnabled: true,
-                    entryId: entry.id
-                  })
-                }
-              }
-            })
-            return
-          }
-
-          if (outcome.status === 'refused') {
-            setRefusalState({
-              groupId: item.groupId,
-              targetEnabled: false,
-              label: item.label,
-              refusal: outcome.refusal
-            })
-            return
-          }
-
-          toast.warning(`Stopped partway while setting aside ${item.label}`, {
-            description: outcome.detail || 'Open History to review or undo what moved.'
-          })
-          await loadDisabled()
-        } else {
-          const outcome = item.entryId
+    try {
+      const outcome =
+        mode === 'refresh'
+          ? null
+          : item.targetEnabled && item.entryId
             ? await api.invoke('journal:undo', { entryId: item.entryId })
             : await api.invoke('fix:apply', {
                 via: 'group',
-                fix: 'enable-group',
+                fix: item.targetEnabled ? 'enable-group' : 'disable-group',
                 groupId: item.groupId
               })
-          if (!mountedRef.current) return
+      if (!stillHere()) return
+      if (outcome?.status === 'refused') {
+        setRefusalState({ ...item, refusal: outcome.refusal })
+        return
+      }
 
-          if (outcome.status === 'done') {
-            setDisabled((prev) => prev.filter((d) => d.groupId !== item.groupId))
-            toast(`Put ${item.label} back in Mods`)
-            return
-          }
+      // Undo invalidates main's scan. Set-aside can leave it populated with the old inventory.
+      // Keep the switches locked and publish the new list and session together in either case.
+      const fresh = await refreshScan(start)
+      if (!stillHere()) return
+      if (!outcome || outcome.status === 'stopped-part-way') {
+        await loadDisabled()
+        if (!stillHere()) return
+      }
+      setScan((prev) => (prev === start ? fresh : prev))
+      // Carry an active comparison filter only through our own same-folder refresh.
+      setReviewScanId((id) => (id && id === start?.id ? fresh?.id : undefined))
+      setRefreshFailed(!!start && !fresh)
+      if (!outcome) return
 
-          if (outcome.status === 'refused') {
-            setRefusalState({
-              groupId: item.groupId,
-              targetEnabled: true,
-              entryId: item.entryId,
-              label: item.label,
-              refusal: outcome.refusal
-            })
-            return
-          }
+      if (outcome.status === 'stopped-part-way') {
+        const action = item.targetEnabled ? `putting ${item.label} back` : `setting aside ${item.label}`
+        toast.warning(`Stopped partway while ${action}`, {
+          description: outcome.detail || 'Open History to review what moved.'
+        })
+        return
+      }
+      if (item.targetEnabled) {
+        setDisabled((prev) => prev.filter((d) => d.groupId !== item.groupId))
+        if (item.entryId) toast.dismiss(`mods-undo-${item.entryId}`)
+        toast(`Put ${item.label} back in Mods`)
+        return
+      }
 
-          toast.warning(`Stopped partway while putting ${item.label} back`, {
-            description: outcome.detail || 'Open History to review what moved.'
-          })
-          await loadDisabled()
-        }
-      } catch {
-        if (mountedRef.current) {
-          setRefusalState({
-            groupId: item.groupId,
-            targetEnabled: item.targetEnabled,
-            entryId: item.entryId,
-            label: item.label,
-            refusal: 'unexpected'
-          })
-        }
-      } finally {
-        busyRef.current = false
-        if (mountedRef.current) {
-          setBusyGroupId((current) => (current === item.groupId ? null : current))
+      const { entry } = outcome
+      const row = items.find((i) => i.groupId === item.groupId)
+      const aside: AsideRow = {
+        groupId: item.groupId,
+        label: entry.groupLabel ?? item.label,
+        entryId: entry.id,
+        at: entry.at,
+        origin: entry.origin.by,
+        details: row && {
+          hasScript: row.hasScript,
+          source: row.source,
+          fileCount: row.fileCount,
+          bytes: row.bytes,
+          files: row.files
         }
       }
-    },
-    [api, loadDisabled]
-  )
+      setDisabled((prev) => [aside, ...prev.filter((d) => d.groupId !== item.groupId)])
+      toast(`Set aside ${item.label}`, {
+        id: `mods-undo-${entry.id}`,
+        duration: 7000,
+        description: 'Moved safely out of Mods. You can turn it back on anytime.',
+        action: {
+          label: 'Undo',
+          onClick: (event) => {
+            if (busyRef.current || latest.current.stale) {
+              event.preventDefault()
+              return
+            }
+            if (!latest.current.disabled.some((d) => d.entryId === entry.id)) return
+            void toggleGroup({ ...item, targetEnabled: true, entryId: entry.id })
+          }
+        }
+      })
+    } catch {
+      if (stillHere()) setRefusalState({ ...item, refusal: 'unexpected' })
+    } finally {
+      busyRef.current = null
+      if (mountedRef.current) {
+        setRefreshing(false)
+        setBusyGroupId(null)
+      }
+    }
+  }
 
-  const progressText = progressCopy(progress)
+  const progressText = refreshing
+    ? { heading: 'Refreshing your mod list…', detail: null, percent: null }
+    : progressCopy(progress)
 
   return (
     <main className="flex flex-col gap-5">
@@ -427,16 +468,17 @@ export function ModsScreen() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="size-5 text-primary" aria-hidden="true" />
-              Run a check-up to see all your mods
+              {refreshFailed ? 'We couldn’t refresh your mod list' : 'Run a check-up to see all your mods'}
             </CardTitle>
             <CardDescription>
-              Run a quick check-up first so we can list every mod in your Mods folder. Any mods you already set
-              aside are listed below so you can put them back anytime.
+              {refreshFailed
+                ? 'Run a check-up to see which mods are on before making another change.'
+                : 'Run a quick check-up first so we can list every mod in your Mods folder. Any mods you already set aside are listed below so you can put them back anytime.'}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div>
-              <Button onClick={() => go({ screen: 'check-up' })}>Run check-up</Button>
+              <Button ref={recoveryRef} onClick={() => go({ screen: 'check-up' })}>Run check-up</Button>
             </div>
           </CardContent>
         </Card>
@@ -475,6 +517,18 @@ export function ModsScreen() {
               <div className="flex flex-1 flex-col gap-2">
                 <AlertTitle>{copy.title}</AlertTitle>
                 <AlertDescription>{copy.detail}</AlertDescription>
+                {stale && scan && (
+                  <div>
+                    <Button
+                      ref={recoveryRef}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void toggleGroup(refusalState, 'refresh')}
+                    >
+                      Refresh mod list
+                    </Button>
+                  </div>
+                )}
                 {copy.canRetry && (
                   <div>
                     <Button
@@ -512,7 +566,7 @@ export function ModsScreen() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={loading}
+                  disabled={loading || busyGroupId !== null || stale}
                   onClick={() => {
                     focusAfterRef.current = ''
                     setLoading(true)
@@ -540,7 +594,7 @@ export function ModsScreen() {
           {reviewIds && <div className="grid gap-2 rounded border p-3 text-sm">
             <p>Only new groups from your working setup comparison are shown. Review each before switching it off.
               Other mods may depend on it. Use a test save and put groups back through History.</p>
-            <Button variant="outline" onClick={() => setReviewing(false)}>Show all groups</Button>
+            <Button variant="outline" onClick={() => setReviewScanId(undefined)}>Show all groups</Button>
           </div>}
           <div className="relative">
             <Search
@@ -703,7 +757,7 @@ export function ModsScreen() {
                     <Switch
                       id={`mods-control-${item.groupId}`}
                       checked={item.enabled}
-                      disabled={busyGroupId !== null}
+                      disabled={loading || busyGroupId !== null || stale}
                       aria-label={item.enabled ? `Set ${item.label} aside` : `Turn ${item.label} back on`}
                       onCheckedChange={(checked) => {
                         if (isBusy) return
