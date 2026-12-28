@@ -1,5 +1,5 @@
 import { ArrowUpDown, ChevronDown, Columns2, Eye, EyeOff, Heart, LoaderCircle, PackagePlus, Trash2 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { Studio3dPreviewMesh, Studio3dProject } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
 import {
@@ -40,6 +40,7 @@ function CreationCard({
   project,
   open,
   justCreated,
+  titleRef,
   favorite,
   onToggleFavorite,
   onRemovedFavorite,
@@ -52,6 +53,7 @@ function CreationCard({
   project: Studio3dProject
   open: boolean
   justCreated: boolean
+  titleRef?: Ref<HTMLHeadingElement>
   favorite: boolean
   onToggleFavorite: () => boolean
   onRemovedFavorite: () => void
@@ -77,6 +79,9 @@ function CreationCard({
   // A Describe creation shows as building while it is checked; main refuses it then, so the button waits too.
   const canInstall = !installed && project.status !== 'building' && project.lastError === null
   const disabled = working !== null || screenBusy
+  const statusId = useId()
+  const hintId = useId()
+  const showHint = justCreated && project.status === 'ready' && canInstall
 
   useEffect(() => {
     mounted.current = true
@@ -183,7 +188,14 @@ function CreationCard({
                 </TiltPreview>
               )}
               <div className="min-w-0 flex-1 space-y-1">
-                <CardTitle className="truncate">{project.title}</CardTitle>
+                <CardTitle
+                  ref={titleRef}
+                  tabIndex={justCreated ? -1 : undefined}
+                  aria-describedby={showHint ? `${statusId} ${hintId}` : statusId}
+                  className="w-fit max-w-full scroll-mt-10 truncate rounded-sm"
+                >
+                  {project.title}
+                </CardTitle>
                 <CardDescription>{kindName(project.archetype)}</CardDescription>
               </div>
             </div>
@@ -205,9 +217,14 @@ function CreationCard({
                   aria-hidden="true"
                 />
               </button>
-              <Badge variant={installed ? 'ok' : 'outline'}>{statusLabel(project)}</Badge>
+              <Badge id={statusId} variant={installed ? 'ok' : 'outline'}>{statusLabel(project)}</Badge>
             </div>
           </div>
+          {showHint && (
+            <p id={hintId} className="text-sm text-muted-foreground">
+              Look it over, then choose <strong>Add to my game</strong> when you’re ready.
+            </p>
+          )}
         </CardHeader>
         <CardContent className="space-y-3">
           {project.lastError !== null && !installed && <p className="text-sm text-muted-foreground">{project.lastError}</p>}
@@ -349,6 +366,7 @@ export function Creations({
   projects,
   openId,
   justCreatedId = null,
+  missingCreation = false,
   showFirstConfetti = false,
   onConfettiDone = () => {},
   onOpen,
@@ -357,6 +375,7 @@ export function Creations({
   projects: Studio3dProject[] | null | 'failed'
   openId: string | null
   justCreatedId?: string | null
+  missingCreation?: boolean
   showFirstConfetti?: boolean
   onConfettiDone?: () => void
   onOpen: (id: string | null) => void
@@ -366,6 +385,26 @@ export function Creations({
   const [sort, setSort] = useState<CreationsSort>('newest')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const favCheckboxId = useId()
+  const retryNoteId = useId()
+  const retryButton = useRef<HTMLButtonElement>(null)
+  const newTitle = useRef<HTMLHeadingElement>(null)
+  const revealedId = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    if (missingCreation) retryButton.current?.focus()
+  }, [missingCreation])
+
+  // Only the first reveal may clear a filter. Re-sorting or showing all again must not steal focus.
+  useLayoutEffect(() => {
+    if (!justCreatedId || revealedId.current === justCreatedId) return
+    if (!newTitle.current) {
+      if (favoritesOnly) setFavoritesOnly(false)
+      return
+    }
+    revealedId.current = justCreatedId
+    newTitle.current.focus({ preventScroll: true })
+    newTitle.current.scrollIntoView?.({ block: 'start', behavior: 'instant' })
+  }, [justCreatedId, favoritesOnly])
 
   // One synchronous busy guard across every creation card so install/delete actions never overlap.
   const screenBusyRef = useRef(false)
@@ -410,7 +449,7 @@ export function Creations({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 id="studio3d-creations" className="text-xl font-semibold">
+          <h2 id="studio3d-creations" tabIndex={-1} className="scroll-mt-4 text-xl font-semibold">
             Your creations
           </h2>
           {Array.isArray(projects) && projects.length > 0 && (
@@ -470,8 +509,17 @@ export function Creations({
           </Card>
         </div>
       )}
-      {projects === 'failed' && <p className="text-sm text-muted-foreground">Couldn’t load your creations right now. Nothing was changed.</p>}
-      {Array.isArray(projects) && projects.length === 0 && (
+      {(missingCreation || projects === 'failed') && (
+        <div className="space-y-2">
+          <p id={retryNoteId} role="status" className="text-sm text-muted-foreground">
+            {projects === 'failed' ? 'Couldn’t load your creations right now.' : 'Your new creation isn’t on the list yet.'}
+          </p>
+          <Button ref={retryButton} aria-describedby={retryNoteId} variant="outline" size="sm" onClick={onChanged}>
+            Refresh creations
+          </Button>
+        </div>
+      )}
+      {!missingCreation && Array.isArray(projects) && projects.length === 0 && (
         <p className="text-sm text-muted-foreground">Nothing here yet. Things you make show up here.</p>
       )}
       {Array.isArray(projects) && projects.length > 0 && visibleProjects.length === 0 && favoritesOnly && (
@@ -493,6 +541,7 @@ export function Creations({
             project={project}
             open={openId === project.id}
             justCreated={justCreatedId === project.id}
+            titleRef={justCreatedId === project.id ? newTitle : undefined}
             favorite={isFavorite(project.id)}
             onToggleFavorite={() => toggleFavorite(project.id)}
             onRemovedFavorite={() => removeFavorite(project.id)}
