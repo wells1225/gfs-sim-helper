@@ -209,11 +209,45 @@ describe('ModStatusCard v2: not-checked, newSinceUpdate, removalRisk, and update
     expect(card.querySelector('.text-severity-ok, .lucide-circle-check')).toBeNull()
   })
 
+  it('explains conflicting age checks without losing the update warning or surrounding advice', async () => {
+    const library = 'Lot 51 Core Library powers many gameplay mods — if it is outdated, dependent mods stop working.'
+    const older = 'Your installed copy looks older than your latest Sims 4 update.'
+    const advice = 'Its creator paused updates on November 2, 2026, so a fix for a new Sims 4 patch may not come.'
+    const card = await showReport({
+      gameVersion: '1.130.84.1020',
+      entries: [{ ...recent, status: 'update-needed', note: `${library} ${older} ${advice}` }]
+    })
+    expect(screen.getByText('1 to check')).toBeVisible()
+    expect(screen.getByText('Check for update')).toBeVisible()
+    expect(card).toHaveTextContent(library)
+    expect(card).toHaveTextContent(/looks older on this PC, but a second date check puts it on or after the game update/)
+    expect(card).toHaveTextContent(advice)
+    expect(card).not.toHaveTextContent(older)
+    expect(card).not.toHaveTextContent(/File dated on or after|Looking good|Updated after patch/)
+    expect(screen.getByRole('button', { name: 'Check creator' })).toBeVisible()
+  })
+
   it('distinguishes a newer copy on disk from an older file date', async () => {
     await showReport({ entries: [{ ...recent, patch: { ...recent.patch!, newSinceUpdate: 'no' } }] })
     expect(screen.getByText('Not checked for this update yet')).toBeVisible()
     expect(screen.getByText(/looks newer on this PC, but its file date is before the game update/)).toBeVisible()
     expect(screen.queryByText(recent.note)).toBeNull()
+  })
+
+  it('counts a newer local copy with an older file date alongside existing unknown rows', async () => {
+    const card = await showReport({
+      gameVersion: '1.130.84.1020',
+      unknownCount: 1,
+      entries: [
+        { ...recent, patch: { ...recent.patch!, newSinceUpdate: 'no' } },
+        { ...recent, groupId: 'other', label: 'Other script', status: 'unknown', note: 'No patch status yet.', patch: null }
+      ]
+    })
+    expect(screen.getAllByText('Unknown')).toHaveLength(2)
+    expect(screen.getByText('2 unknown')).toBeVisible()
+    expect(screen.getByText(/looks newer on this PC, but its file date is before the game update/)).toBeVisible()
+    expect(screen.queryByText(recent.note)).toBeNull()
+    expect(card).not.toHaveTextContent(/File dated before|Looking good|not checked yet/)
   })
 
   it('keeps a matching catalog verdict for a build within the checked patch', async () => {

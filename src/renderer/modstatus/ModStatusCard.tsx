@@ -30,6 +30,16 @@ function statusRow(entry: ModStatusEntry, gameVersion: string | null, newerThanL
     // Keep the previous check and creator advice without repeating the badge.
     note = entry.note.replace(/^Not checked for this update yet \(last checked for ([\d.]+)\)\./, 'Last checked for $1.')
     if (note === PATCH_DAY_COPY.notCheckedYetChip) note = null
+  } else if (entry.status === 'update-needed' && entry.source === 'local-rules' && fileAge === 'yes') {
+    // The local check can use a different update time or file date. Keep the advice around it.
+    const older = 'Your installed copy looks older than your latest Sims 4 update.'
+    if (entry.note.includes(older)) {
+      note = entry.note.replace(
+        older,
+        'Your copy looks older on this PC, but a second date check puts it on or after the game update.'
+      )
+      fileAge = 'unknown'
+    }
   } else if (entry.status === 'updated' && note) {
     // A CurseForge file date can predate a fresh install. Preserve any advice after the age sentence.
     const localAge = 'Your installed copy is newer than your latest Sims 4 update.'
@@ -111,6 +121,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
 
   const attentionCount = report.entries.filter((e) => e.status === 'broken' || e.status === 'update-needed').length
   const notCheckedCount = rows.filter((row) => row.notChecked).length
+  const unknownCount = rows.filter((row) => row.status === 'unknown').length
   const visibleEntries = expanded ? matches : matches.slice(0, 6)
 
   return (
@@ -125,7 +136,7 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
               </Badge>
             ) : needsLibrary ? (
               <Badge variant="warn">Check dependencies</Badge>
-            ) : report.unknownCount === 0 && rows.every(({ status }) => status === 'cleared' || status === 'updated') ? (
+            ) : rows.every(({ status }) => status === 'cleared' || status === 'updated') ? (
               <Badge variant="ok">Looking good</Badge>
             ) : null}
             {notCheckedCount > 0 && (
@@ -133,9 +144,9 @@ export function ModStatusCard({ scan }: { scan: Scan }) {
                 {notCheckedCount} not checked yet
               </Badge>
             )}
-            {report.unknownCount > 0 && (
+            {unknownCount > 0 && (
               <Badge variant="secondary" className="tabular-nums">
-                {report.unknownCount} unknown
+                {unknownCount} unknown
               </Badge>
             )}
           </div>
