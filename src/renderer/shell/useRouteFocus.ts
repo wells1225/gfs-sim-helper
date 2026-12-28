@@ -43,14 +43,48 @@ function focusTarget(target: HTMLElement): void {
   target.focus({ preventScroll: true })
 }
 
+const FOCUS_REVEAL_MARGIN_PX = 8
+
+/**
+ * Scroll by the minimum vertical amount needed to bring `target` (and a small focus-ring margin)
+ * inside the viewport. Does nothing when the element is already fully visible or unlaid out.
+ */
+export function revealTargetIfClipped(target: HTMLElement): void {
+  if (typeof window === 'undefined') return
+  const viewportHeight = window.innerHeight
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return
+  const rect = target.getBoundingClientRect()
+  if (rect.height <= 0) return
+  if (rect.top >= 0 && rect.bottom <= viewportHeight) return
+
+  let delta = 0
+  if (rect.top < 0 || rect.height >= viewportHeight) {
+    const targetTop =
+      rect.height >= viewportHeight
+        ? 0
+        : Math.min(FOCUS_REVEAL_MARGIN_PX, Math.max(0, viewportHeight - rect.height))
+    delta = Math.round(rect.top - targetTop)
+  } else if (rect.bottom > viewportHeight) {
+    const overflow = Math.ceil(rect.bottom - viewportHeight)
+    const extra = Math.min(FOCUS_REVEAL_MARGIN_PX, Math.max(0, Math.floor(rect.top) - overflow))
+    delta = overflow + extra
+  }
+
+  if (delta !== 0) {
+    const currentY = typeof window.scrollY === 'number' ? window.scrollY : 0
+    safeScrollTo(Math.max(0, currentY + delta))
+  }
+}
+
 /** Focus the screen heading (or #screen), adding tabindex="-1" only when the element has none. */
-export function focusScreenTarget(root: HTMLElement): HTMLElement {
+export function focusScreenTarget(root: HTMLElement, options?: { reveal?: boolean }): HTMLElement {
   const target = findScreenHeading(root)
   focusTarget(target)
+  if (options?.reveal) revealTargetIfClipped(target)
   return target
 }
 
-function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement): () => void {
+function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement, revealOnUpgrade: boolean): () => void {
   function stop() {
     observer.disconnect()
     document.removeEventListener('focusin', onFocusIn, true)
@@ -79,10 +113,12 @@ function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement): () => 
       focusedTarget = root
       clearTimeout(timer)
       timer = setTimeout(stop, LATE_HEADING_MS)
+      focusTarget(next)
     } else {
       stop()
+      focusTarget(next)
+      if (revealOnUpgrade) revealTargetIfClipped(next)
     }
-    focusTarget(next)
   })
   observer.observe(root, {
     childList: true,
@@ -157,16 +193,18 @@ export function useRouteFocus({
 
     const active = document.activeElement
     const screenFocusedChild = active instanceof Node && active !== root && root.contains(active)
+    const isRestore = restoreScroll && restoreScrollY !== null
+    let focusedTarget: HTMLElement | null = null
 
     if (!screenFocusedChild) {
-      const target = focusScreenTarget(root)
+      focusedTarget = focusScreenTarget(root)
 
       if (typeof MutationObserver !== 'undefined') {
-        cleanups.push(watchScreenFocus(root, target))
+        cleanups.push(watchScreenFocus(root, focusedTarget, !isRestore))
       }
     }
 
-    if (restoreScroll && restoreScrollY !== null) {
+    if (isRestore) {
       let cancelled = false
       let raf2 = 0
       const raf1 = requestAnimationFrame(() => {
@@ -186,6 +224,9 @@ export function useRouteFocus({
         root.scrollIntoView?.({ block: 'start' })
       } else {
         safeScrollTo(0)
+      }
+      if (focusedTarget !== null) {
+        revealTargetIfClipped(focusedTarget)
       }
     }
 

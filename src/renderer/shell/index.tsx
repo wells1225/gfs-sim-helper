@@ -80,7 +80,7 @@ export function HubShell({
 
   const handleSkipToScreen = useCallback(() => {
     if (screenRef.current) {
-      focusScreenTarget(screenRef.current)
+      focusScreenTarget(screenRef.current, { reveal: true })
     }
   }, [])
 
