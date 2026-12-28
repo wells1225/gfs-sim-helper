@@ -23,6 +23,7 @@ import {
 } from '../../components/ui/dropdown-menu.tsx'
 import { useFavoriteCreations } from '../../lib/preferences.ts'
 import { cn } from '../../lib/utils.ts'
+import { InstallFolderPrompt, needsGameFolder } from '../../screens/InstallFolderPrompt.tsx'
 import { SwatchPicker } from '../swatches/SwatchPicker.tsx'
 import { Viewer } from '../viewer/Viewer.tsx'
 import { deleteOutcomeCopy, installOutcomeCopy, kindName, statusLabel, type OutcomeCopy } from '../words.ts'
@@ -67,7 +68,7 @@ function CreationCard({
   const sourcePreview = useSessionSourcePreview(project.id)
   const [mesh, setMesh] = useState<Studio3dPreviewMesh | null | 'loading' | 'missing'>(null)
   const [working, setWorking] = useState<'install' | 'delete' | null>(null)
-  const [outcome, setOutcome] = useState<OutcomeCopy | null>(null)
+  const [outcome, setOutcome] = useState<OutcomeCopy | 'choose-folder' | null>(null)
   const keyboardAdd = useRef<HTMLButtonElement | null>(null)
   const result = useRef<HTMLDivElement>(null)
   const resultTitleId = useId()
@@ -140,6 +141,10 @@ function CreationCard({
     setOutcome(null)
     try {
       const answer = await api.invoke('studio3d:install', { projectId: project.id })
+      if (answer.status === 'refused' && needsGameFolder(answer.refusal)) {
+        if (mounted.current) setOutcome('choose-folder')
+        return
+      }
       if (mounted.current) setOutcome(installOutcomeCopy(answer, project))
       onChanged()
     } catch {
@@ -325,7 +330,9 @@ function CreationCard({
             </div>
           )}
 
-          {outcome !== null && (
+          {outcome === 'choose-folder' ? (
+            <InstallFolderPrompt ref={result} action="Add to my game" onSaved={onChanged} />
+          ) : outcome !== null && (
             <Alert
               ref={result}
               tabIndex={-1}

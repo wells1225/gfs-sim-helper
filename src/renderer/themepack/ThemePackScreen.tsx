@@ -8,6 +8,7 @@ import { useOptionalApi } from '../fixes/optional-api.ts'
 import { LOAD_FAILED_COPY, refusalMessage } from '../fixes/words.ts'
 import { formatDollars } from '../maker/words.ts'
 import { useNav } from '../nav.tsx'
+import { InstallFolderPrompt, needsGameFolder } from '../screens/InstallFolderPrompt.tsx'
 import {
   activeThemePackPlan,
   cancelThemePackPlan,
@@ -52,9 +53,10 @@ function buildNotice(outcome: ThemePackBuildOutcome): Notice {
   return { tone: 'warn', title: 'Your theme pack isn’t finished yet', detail: 'Sims Helper can’t finish it right now. Try again in a moment.' }
 }
 
-function installNotice(outcome: FixOutcome): Notice {
+function installNotice(outcome: FixOutcome): Notice | 'choose-folder' {
   if (outcome.status === 'done') return ADDED
   if (outcome.status === 'stopped-part-way') return { tone: 'warn', title: 'Adding the pack stopped partway', detail: outcome.detail, history: true }
+  if (needsGameFolder(outcome.refusal)) return 'choose-folder'
   const copy = refusalMessage(outcome.refusal)
   return { tone: copy.tone === 'info' ? 'info' : 'warn', title: copy.title, detail: copy.detail }
 }
@@ -77,7 +79,7 @@ export function ThemePackScreen() {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [buildingId, setBuildingId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<Notice | null>(null)
+  const [notice, setNotice] = useState<Notice | 'choose-folder' | null>(null)
 
   // Claimed before the first await, so a double click never sends twice.
   const ideaBusy = useRef(false)
@@ -182,7 +184,7 @@ export function ThemePackScreen() {
     fileBusy.current = true
     setInstallingId(pack.packId)
     setNotice(null)
-    let nextNotice: Notice = UNEXPECTED
+    let nextNotice: Notice | 'choose-folder' = UNEXPECTED
     try {
       const outcome = await api.invoke('themepack:install', { packId: pack.packId })
       nextNotice = installNotice(outcome)
@@ -335,7 +337,9 @@ export function ThemePackScreen() {
         onAskTyler={askTyler}
       />
 
-      {notice && (
+      {notice === 'choose-folder' ? (
+        <InstallFolderPrompt action="Add to my game" onSaved={() => void refresh()} />
+      ) : notice && (
         <Alert variant={notice.tone}>
           <AlertTitle className="flex items-center gap-2">
             <Info className="size-4" aria-hidden="true" />

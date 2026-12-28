@@ -1040,6 +1040,23 @@ describe('requests:install and check-ups of the same folder (re-check 19)', () =
     })
   }
 
+  it('does not install a delivery into whichever Sims 4 folder happens to be newest', async () => {
+    const w = await createWorld()
+    const requestId = 'r-20261126-143000-cu05'
+    await readyDelivery(w, requestId)
+    const cloud = join(w.root, 'OneDrive')
+    w.ctx.host.env.OneDrive = cloud
+    const other = join(cloud, 'Documents', 'Electronic Arts', 'The Sims 4')
+    await mkdir(join(other, 'Mods'), { recursive: true })
+    await writeFile(join(other, 'Options.ini'), '[options]\n')
+    expect(await w.handlers['requests:install']({ requestId })).toEqual({
+      status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' }
+    })
+    expect(await readdir(join(w.simsFolder, 'Mods'))).toEqual(['existing.package'])
+    expect(await readdir(join(other, 'Mods'))).toEqual([])
+    expect(await w.ctx.safety.listJournal()).toEqual([])
+  })
+
   it('holds a check-up back until every file is in, then shows the whole mod', async () => {
     const w = await createWorld()
     const id = 'r-20261126-143000-cu01'

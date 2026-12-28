@@ -30,6 +30,7 @@ import {
   progressCopy
 } from '../fixes/words.ts'
 import { useNav } from '../nav.tsx'
+import { InstallFolderPrompt, needsGameFolder } from '../screens/InstallFolderPrompt.tsx'
 import { AskTylerSetupScreen } from './AskTylerSetupScreen.tsx'
 import {
   BROKEN_DELIVERY_COPY,
@@ -375,6 +376,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
       )}
 
       {installError && (() => {
+        if (needsGameFolder(installError.refusal)) return <InstallFolderPrompt action="Install" />
         const copy =
           installError.refusal === 'unexpected' ? UNEXPECTED_COPY : installRefusalMessage(installError.refusal)
         const variant =

@@ -1,9 +1,9 @@
 // @vitest-environment node
 // Real integration for PR 3D-13: the Modular builder and Photo to 3D through the real creator handlers, gate, safety,
 // journal and stores, against a temp Sims folder. Photo to 3D swaps only the AI and Blender steps.
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dCreateRequest } from '../../../shared/model.ts'
 import { buildModularMesh, defaultDesign, MODULAR_KIT_ID, partsFromDesign, type ModularArchetype } from '../../../renderer/studio3d/builder/kit.ts'
@@ -13,6 +13,7 @@ import { manifestComponent } from '../addon/manifest.ts'
 import type { BlenderPipelineResult, ValidatedBlenderLod, ValidatedBlenderOutput } from '../blender/types.ts'
 import type { Host } from '../../locate/host.ts'
 import type { AppContext } from '../../ports.ts'
+import { scanHandlers } from '../../scan/handlers.ts'
 import { createContext } from '../../services.ts'
 import { studio3dCreatorHandlers } from '../creator-handlers.ts'
 import { encodeGlb, encodePng } from '../package/index.ts'
@@ -125,6 +126,66 @@ async function makeModular(w: World, archetype: ModularArchetype, extra: Partial
   if (result.status !== 'ready') throw new Error(`not created: ${JSON.stringify(result)}`)
   return result.project
 }
+
+describe('Choosing a Sims 4 folder for a lamp', () => {
+  async function withOlderFolder(w: World) {
+    const oneDrive = join(dirname(w.ctx.host.documentsDir), 'OneDrive')
+    w.ctx.host.env.OneDrive = oneDrive
+    const older = join(oneDrive, 'Documents', 'Electronic Arts', 'The Sims 4')
+    await mkdir(join(older, 'Mods'), { recursive: true })
+    await mkdir(join(older, 'saves'))
+    await writeFile(join(older, 'Options.ini'), '[options]\nmodsdisabled = 0\n')
+    await utimes(join(older, 'Options.ini'), 1_600_000_000, 1_600_000_000)
+    return older
+  }
+
+  it.each(['unselected', 'moved'] as const)('leaves the lamp ready and both games untouched when the choice is %s', async (choice) => {
+    const w = await makeWorld()
+    const older = await withOlderFolder(w)
+    const settings = scanHandlers(w.ctx)
+    await settings['settings:update']({ welcome: 'seen', folderPath: choice === 'moved' ? older : null })
+    const moved = older + ' moved'
+    if (choice === 'moved') await rename(older, moved)
+    const project = await makeModular(w, 'lamp')
+    const writes = vi.spyOn(w.ctx.gate, 'run')
+    const answer = await w.handlers['studio3d:install']({ projectId: project.id })
+    expect(answer).toEqual({ status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } })
+    expect(await w.handlers['studio3d:projects']()).toMatchObject([{ id: project.id, status: 'ready', installedFolder: null }])
+    expect(writes).not.toHaveBeenCalled()
+    expect(await w.ctx.safety.listJournal()).toEqual([])
+    expect(await readdir(join(w.simsFolder, 'Mods'))).toEqual([])
+    expect(await readdir(join(choice === 'moved' ? moved : older, 'Mods'))).toEqual([])
+    expect(await savesAndTray(w)).toEqual(['precious save data', 'precious tray data'])
+  })
+
+  it('uses a current check-up, then honors a switch to the older folder only on the next Add', async () => {
+    const w = await makeWorld()
+    const older = await withOlderFolder(w)
+    const settings = scanHandlers(w.ctx)
+    await settings['settings:update']({ folderPath: older })
+    const scan = await settings['scan:run']({ folderPath: w.simsFolder, symptom: 'not-sure' })
+    expect(scan.status).toBe('done')
+    const project = await makeModular(w, 'lamp')
+    const add = () => w.handlers['studio3d:install']({ projectId: project.id })
+    const first = await add()
+    if (first.status !== 'done') throw new Error(JSON.stringify(first))
+    expect(first.entry.folderPath).toBe(w.simsFolder)
+    expect((await w.ctx.safety.undo(first.entry.id, () => {})).status).toBe('done')
+
+    await settings['scan:run']({ folderPath: w.simsFolder, symptom: 'not-sure' })
+    expect(w.ctx.session.scan?.folder.path).toBe(w.simsFolder)
+    await settings['settings:update']({ folderPath: older })
+    expect(w.ctx.session.scan).toBeNull()
+    expect(await filesUnder(join(older, 'Mods'))).toEqual([])
+    const second = await add()
+    if (second.status !== 'done') throw new Error(JSON.stringify(second))
+    expect(second.entry.folderPath).toBe(older)
+    expect(await filesUnder(join(w.simsFolder, 'Mods'))).toEqual([])
+    expect(await filesUnder(join(older, 'Mods'))).toHaveLength(1)
+    expect((await w.ctx.safety.undo(second.entry.id, () => {})).status).toBe('done')
+    expect(await filesUnder(join(older, 'Mods'))).toEqual([])
+  })
+})
 
 describe('Modular builder, end to end', () => {
   it.each(['running', 'unknown'] as const)('blocks creation and local pictures while the game is %s, then lets her retry', async state => {

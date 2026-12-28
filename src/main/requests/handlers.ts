@@ -4,6 +4,7 @@ import type { Handlers } from '../../shared/ipc.ts'
 import type { FixOutcome, JournalEntry, ModRequest, ModRequestSent } from '../../shared/model.ts'
 import { sha256File } from '../fs-read.ts'
 import { locate } from '../locate/index.ts'
+import { resolveSimsFolder } from '../maker/sims.ts'
 import { beginFolderWrite, endFolderWrite, sameFolder } from '../autofix/index.ts'
 import type { ActionPlan, AppContext, WriteOp } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
@@ -59,39 +60,6 @@ async function isFiftyFiftyRunning(stateDir: string): Promise<boolean> {
   } catch {
     return true
   }
-}
-
-async function readSavedSimsFolder(stateDir: string): Promise<string | null> {
-  try {
-    const raw = await readFile(join(stateDir, 'settings.json'), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && 'folderPath' in parsed) {
-      const value = (parsed as { folderPath?: unknown }).folderPath
-      if (typeof value === 'string' && value.trim() !== '') return value
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-async function resolveSimsFolder(ctx: AppContext): Promise<string | null> {
-  if (ctx.session.scan?.folder.path) {
-    return ctx.session.scan.folder.path
-  }
-  const saved = await readSavedSimsFolder(ctx.paths.stateDir)
-  if (saved && (await exists(join(saved, 'Options.ini')))) {
-    return saved
-  }
-  try {
-    const located = await locate(ctx.host)
-    if (located.userFolders.length > 0) {
-      return located.userFolders[0]!.path
-    }
-  } catch {
-    // Fall through to null
-  }
-  return null
 }
 
 async function gatherRequestMetadata(ctx: AppContext): Promise<{

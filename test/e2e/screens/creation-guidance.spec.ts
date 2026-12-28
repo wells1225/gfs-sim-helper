@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { buildModularMesh, defaultDesign, modularTexture } from '../../../src/renderer/studio3d/builder/kit.ts'
 import type { Studio3dProject } from '../../../src/shared/model.ts'
 import { sampleJournalEntry } from '../../../src/shared/testing/sample.ts'
-import { inOrder, launchApp, stubIpc } from '../support/app.ts'
+import { inOrder, launchApp, openScreen, stubIpc } from '../support/app.ts'
 
 const lamp: Studio3dProject = {
   id: 's3-20261201-120000-abcd',
@@ -140,6 +140,69 @@ for (const scheme of ['light', 'dark'] as const) {
     }
   })
 }
+
+test('choosing a game folder keeps the lamp open and waits for another Add', async ({}, testInfo) => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    const { app, page } = running
+    const local = 'C:/Users/Player/Documents/Electronic Arts/The Sims 4'
+    const cloud = `C:/Users/Player/OneDrive - ${'LongName'.repeat(22)}/Documents/Electronic Arts/The Sims 4`
+    await stubIpc(app, {
+      'settings:get': { welcome: 'seen', folderPath: null },
+      'locate:run': {
+        folders: [
+          { path: local, inOneDrive: false, newestFileAt: new Date('2026-11-01') },
+          { path: cloud, inOneDrive: true, newestFileAt: new Date('2026-10-01') }
+        ],
+        game: null,
+        gameRunning: 'not-running'
+      },
+      'settings:update': { welcome: 'seen', folderPath: cloud },
+      'studio3d:projects': [lamp],
+      'studio3d:preview-mesh': null,
+      'studio3d:install': inOrder([
+        { status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } },
+        { status: 'done', entry: sampleJournalEntry() }
+      ])
+    })
+    await page.setViewportSize({ width: 483, height: 520 })
+    await expect(page.getByRole('heading', { name: 'Which Sims 4 folder do you play in?' })).toBeVisible()
+    await openScreen(page, 'Make furniture')
+    const card = page.getByTestId(`creation-card-${lamp.id}`)
+    await card.getByRole('button', { name: 'See it in 3D' }).click()
+    const add = card.getByRole('button', { name: 'Add to my game' })
+    await add.press('Enter')
+    await expect(card.getByRole('alert')).toBeFocused()
+    await page.keyboard.press('Tab')
+    const choose = card.getByRole('button', { name: 'Choose your game folder' })
+    await expect(choose).toBeFocused()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Choose your game folder' })
+    await expect(dialog.getByText(cloud)).toBeVisible()
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+    await page.keyboard.press('Escape')
+    await expect(choose).toBeFocused()
+    await choose.press('Enter')
+    const older = dialog.getByRole('button', { name: /Use this folder.*2 of 2/ })
+    await older.focus()
+    await expect(older).toHaveAccessibleDescription(cloud)
+    await expect(older).toBeInViewport()
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('older-folder.png'), animations: 'disabled' })
+    await page.keyboard.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expect(card.getByText('Folder saved')).toBeVisible()
+    await expect(card.getByRole('button', { name: 'Hide 3D view' })).toBeVisible()
+    await expect(add).toBeEnabled()
+    await expect(add).toBeInViewport({ ratio: 1 })
+    await expectFits(page)
+    await add.press('Enter')
+    await expect(card.getByText('Sage lamp is in your game')).toBeVisible()
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})
 
 test('finishing Describe leaves a new draft and its scroll position alone', () => checkDraftPosition(500))
 
