@@ -66,6 +66,38 @@ function logNamesUnit(named: ReadonlyMap<string, ReadonlySet<string>>, group: Mo
   return unit.files.some((f) => files.has(f.relPath.toLowerCase()))
 }
 
+const MCCC_MODULES = new Set([
+  'mc_career', 'mc_cas', 'mc_cheats', 'mc_cleaner', 'mc_clubs', 'mc_control',
+  'mc_dresser', 'mc_gedcom', 'mc_occult', 'mc_population', 'mc_pregnancy'
+])
+const TUNER_ENTRIES = ['mc_tuner_dlg.pyc', 'mc_tuner_io.pyc', 'mc_tuner_tuning.pyc', 'mc_tuner_version.pyc']
+
+/** Only extend an existing MCCC line. A folder, package or alias alone cannot claim sibling scripts. */
+function mcccComponents(anchors: readonly ModFile[], unclaimed: readonly ModFile[]): ModFile[] {
+  const cores = new Set<string>()
+  for (const file of anchors) {
+    if (file.kind !== 'script' || file.script.status !== 'ok') continue
+    if (file.script.entries.some((entry) => entry.toLowerCase() === 'mc_cmd_center.pyc')) {
+      cores.add(file.relPath.toLowerCase().replaceAll('\\', '/'))
+    }
+  }
+  if (cores.size === 0) return []
+
+  return unclaimed.filter((file) => {
+    if (file.kind !== 'script' || file.script.status !== 'ok') return false
+    const path = file.relPath.toLowerCase().replaceAll('\\', '/')
+    const start = path.lastIndexOf('/') + 1
+    if (!path.endsWith('.ts4script') || !cores.has(path.slice(0, start) + 'mc_cmd_center.ts4script')) return false
+    const name = path.slice(start, -'.ts4script'.length)
+    // Tuner ships several top-level modules instead of a single mc_tuner.pyc.
+    if (name === 'mc_tuner') {
+      const entries = new Set(file.script.entries.map((entry) => entry.toLowerCase()))
+      return TUNER_ENTRIES.every((entry) => entries.has(entry))
+    }
+    return MCCC_MODULES.has(name) && file.script.entries.some((entry) => entry.toLowerCase() === `${name}.pyc`)
+  })
+}
+
 /**
  * A group with no known mod, or one known mod and no script it does not claim, is one line, read by all its files. A folder holding more than one known mod
  * (UI mods, script mods or shared libraries) gets a line for each, read only by that mod's own files, with its own note
@@ -93,11 +125,17 @@ function statusUnitsOf(
   // Drop label-only split units with zero own matched files so an absent mod named in a CurseForge bundle title
   // never emits a phantom status entry.
   const units = allUnits.filter((u) => u.files.length > 0)
-  const claimed = new Set(units.flatMap((u) => u.files))
-  const otherScripts = installedModFiles.filter((f) => f.kind === 'script' && !claimed.has(f))
   if (units.length === 0) {
     return [{ sig: primary, files, label: group.label, split: false }]
   }
+  const claimed = new Set(units.flatMap((u) => u.files))
+  const mccc = units.find((unit) => unit.sig?.id === 'mccc')
+  if (mccc) {
+    const components = mcccComponents(mccc.files, installedModFiles.filter((f) => !claimed.has(f)))
+    mccc.files = [...mccc.files, ...components]
+    for (const file of components) claimed.add(file)
+  }
+  const otherScripts = installedModFiles.filter((f) => f.kind === 'script' && !claimed.has(f))
   // One known mod is the folder's one line, unless a script no known mod claims sits beside the mod's own files: then
   // each gets a line read by its own files, so a fresh mod never takes the age of an old script beside it.
   if (units.length === 1 && otherScripts.length === 0) {
@@ -242,6 +280,9 @@ function localEntry(
         status = 'update-needed'
         note = `A fixed version is out${check.goodVersion ? ` (${check.goodVersion})` : ''}. Get it from the creator's page.`
       }
+    } else if (sig.id === 'mccc' && check.goodVersion) {
+      status = clearedForCopy ? 'cleared' : 'update-needed'
+      note = `Version ${check.goodVersion} was cleared for this update. File dates can't confirm your version. Compare your download with the release on the creator's page.`
     } else if (clearedForCopy) {
       status = 'cleared'
       note = `Checked for this update${check.goodVersion ? ` (${check.goodVersion})` : ''}: it works as it is.`
