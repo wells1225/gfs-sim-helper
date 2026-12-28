@@ -254,6 +254,19 @@ describe('First-run setup wizard', () => {
     expect(api.calls.some((c) => c.channel === 'settings:update' || c.channel === 'scan:run')).toBe(false)
   })
 
+  it('tabs through the welcome choices before the step links without starting any checks', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard()
+    for (const name of ['Start guided setup', "Let's take a look", 'Skip setup for now', 'Welcome']) {
+      await user.tab()
+      expect(screen.getByRole('button', { name })).toHaveFocus()
+    }
+    expect(screen.getByRole('button', { name: 'Start guided setup' })).toHaveAccessibleDescription(
+      /setup is optional.*no sign-in/i
+    )
+    expect(api.calls).toEqual([])
+  })
+
   it('never automatically scans, checks hardware, downloads, or signs in while walking through steps', async () => {
     const user = userEvent.setup()
     const { api } = renderWizard()

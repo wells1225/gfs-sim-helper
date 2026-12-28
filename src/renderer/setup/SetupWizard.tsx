@@ -41,7 +41,6 @@ import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge, type BadgeProps } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
-import { Separator } from '../components/ui/separator.tsx'
 import { cn } from '../lib/utils.ts'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
@@ -477,92 +476,124 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     ? detectedSummary.downloadSizeLabel
     : `${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['procedural-only'])} – ${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['high-local'])}`
 
+  const stepNavigation = (
+    <nav aria-label="Setup steps" className="w-full">
+      <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+        {WIZARD_STEPS.map((id, idx) => {
+          const meta = STEP_META[id]
+          const active = id === step
+          const past = idx < currentIndex
+          return (
+            <li key={id} className="min-w-0">
+              <button
+                type="button"
+                aria-current={active ? 'step' : undefined}
+                onClick={() => void navigateStep(id)}
+                className={cn(
+                  'flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                  active
+                    ? 'border-blush-border bg-blush-soft text-blush-foreground shadow-xs'
+                    : past
+                      ? 'border-severity-ok-border/70 bg-severity-ok-bg/60 text-foreground hover:bg-severity-ok-bg'
+                      : 'border-border bg-card/70 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
+                    active
+                      ? 'bg-primary text-primary-foreground'
+                      : past
+                        ? 'bg-severity-ok text-primary-foreground'
+                        : 'bg-muted text-muted-foreground'
+                  )}
+                  aria-hidden="true"
+                >
+                  {past ? <Check className="size-3" strokeWidth={2.5} /> : meta.number}
+                </span>
+                <span className="min-w-0 break-words">{meta.shortLabel}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+
   return (
     <main className="assist-scope mx-auto flex w-full max-w-4xl flex-col gap-4 py-1" data-testid="setup-wizard">
-      <nav aria-label="Setup steps" className="w-full">
-        <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-          {WIZARD_STEPS.map((id, idx) => {
-            const meta = STEP_META[id]
-            const active = id === step
-            const past = idx < currentIndex
-            return (
-              <li key={id} className="min-w-0">
-                <button
-                  type="button"
-                  aria-current={active ? 'step' : undefined}
-                  onClick={() => void navigateStep(id)}
-                  className={cn(
-                    'flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-                    active
-                      ? 'border-blush-border bg-blush-soft text-blush-foreground shadow-xs'
-                      : past
-                        ? 'border-severity-ok-border/70 bg-severity-ok-bg/60 text-foreground hover:bg-severity-ok-bg'
-                        : 'border-border bg-card/70 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
-                      active
-                        ? 'bg-primary text-primary-foreground'
-                        : past
-                          ? 'bg-severity-ok text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                    )}
-                    aria-hidden="true"
-                  >
-                    {past ? <Check className="size-3" strokeWidth={2.5} /> : meta.number}
-                  </span>
-                  <span className="min-w-0 break-words">{meta.shortLabel}</span>
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      </nav>
-
-      {resumedBanner && (
-        <div
-          role="status"
-          className="motion-expand-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-severity-info-border bg-severity-info-bg/70 px-3.5 py-2 text-xs text-foreground"
-          data-testid="wizard-resumed-banner"
-        >
-          <span>Picked up where you left off (step {currentIndex + 1} of {WIZARD_STEPS.length}).</span>
-          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => moveToStep('welcome')}>
-            Start at step 1
-          </Button>
-        </div>
-      )}
-
       {step === 'welcome' && (
-        <Card className="gap-3.5 p-5" data-testid="wizard-step-welcome">
-          <CardHeader className="grid items-center gap-3 md:grid-cols-[1.15fr_0.95fr]">
-            <div className="flex flex-col items-start gap-2.5">
-              <Badge variant="blush">
+        <Card className="gap-3 p-3 sm:gap-4 sm:p-5" data-testid="wizard-step-welcome">
+          <CardHeader className="grid grid-cols-[minmax(0,1fr)_30%] items-center gap-2 md:grid-cols-[1.15fr_0.95fr] md:gap-3">
+            <div className="flex flex-col items-start gap-1 sm:gap-2.5">
+              <Badge variant="blush" className="hidden sm:inline-flex">
                 <Heart className="text-blush" aria-hidden="true" />
                 A little help for Lila
               </Badge>
               <h1
                 ref={stepHeadingRef}
                 tabIndex={-1}
-                className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none sm:text-[2.25rem]"
+                className="font-display text-2xl font-bold leading-tight tracking-tight text-balance text-foreground focus:outline-none sm:text-3xl lg:text-[2.25rem]"
               >
                 Welcome to Sims Helper
               </h1>
-              <p className="text-base leading-relaxed text-foreground/90">
-                Hi Lila! Tyler made this so your game can stop crashing. Let&apos;s take a look at your mods.
+              <p className="text-sm text-balance text-foreground/90 sm:text-base sm:leading-relaxed">
+                Hi Lila! Tyler made this to help you check your mods and understand crashes.
               </p>
             </div>
-            <ReadingNookVignette />
+            <div className="md:row-span-2">
+              <ReadingNookVignette />
+            </div>
+            <div className="col-span-full flex min-w-0 flex-col items-center gap-2 text-center md:col-span-1">
+              <div className="grid w-full gap-2 min-[460px]:grid-cols-2">
+                <Button
+                  size="lg"
+                  className="w-full px-2"
+                  aria-describedby="wizard-optional-setup"
+                  disabled={exiting}
+                  onClick={() => moveToStep('pc')}
+                >
+                  Start guided setup
+                  <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="w-full px-2"
+                  aria-describedby="wizard-check-up-description"
+                  disabled={exiting}
+                  onClick={(event) => void exitSetup('check-up', event.detail > 0)}
+                >
+                  {exiting ? 'Opening your check-up…' : "Let's take a look"}
+                  <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              </div>
+
+              <p id="wizard-optional-setup" className="text-sm text-balance text-muted-foreground">
+                <strong className="block font-semibold text-foreground">Setup is optional.</strong> {freeTools} with no sign-in.
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                disabled={exiting}
+                onClick={() => void exitSetup('skip')}
+              >
+                {mode === 'reopen' ? 'Close setup guide' : 'Skip setup for now'}
+              </Button>
+            </div>
           </CardHeader>
+
+          {stepNavigation}
 
           <CardContent className="grid gap-3 rounded-xl border bg-muted/70 p-3.5 md:grid-cols-3">
             <div className="flex items-start gap-2 text-sm">
               <Search className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
-              <div>
-                <p className="font-semibold text-foreground">Looks without changing anything</p>
+              <div id="wizard-check-up-description">
+                <p className="font-semibold text-foreground">What Check-up does</p>
                 <p className="text-sm text-muted-foreground">
-                  Checks your mods folder, script mods, and recent crash logs safely.
+                  It reads your mods and recent crash logs without changing anything.
                 </p>
               </div>
             </div>
@@ -580,51 +611,36 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <div className="flex items-start gap-2 text-sm">
               <Sparkles className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-semibold text-foreground">Setup is optional</p>
+                <p className="font-semibold text-foreground">Come back anytime</p>
                 <p className="text-sm text-muted-foreground">
-                  {freeTools} with no sign-in. You can skip setup and come back in About.
+                  Open the setup guide again from About whenever you like.
                 </p>
               </div>
             </div>
           </CardContent>
 
-          <CardFooter className="flex-col gap-2.5 pt-0">
-            <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-              <Button size="lg" className="w-full" disabled={exiting} onClick={() => moveToStep('pc')}>
-                Start guided setup
-                <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                className="w-full"
-                disabled={exiting}
-                onClick={(event) => void exitSetup('check-up', event.detail > 0)}
-              >
-                {exiting ? 'Opening your check-up…' : "Let's take a look"}
-                <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
-              </Button>
-            </div>
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground"
-              disabled={exiting}
-              onClick={() => void exitSetup('skip')}
-            >
-              {mode === 'reopen' ? 'Close setup guide' : 'Skip setup for now'}
-            </Button>
-
-            <Separator />
-
+          <CardFooter className="justify-center pt-0">
             <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
               <Heart className="size-3.5 fill-blush text-blush" strokeWidth={1.75} aria-hidden="true" />
               {DEDICATION}
             </p>
           </CardFooter>
         </Card>
+      )}
+
+      {step !== 'welcome' && stepNavigation}
+
+      {resumedBanner && (
+        <div
+          role="status"
+          className="motion-expand-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-severity-info-border bg-severity-info-bg/70 px-3.5 py-2 text-xs text-foreground"
+          data-testid="wizard-resumed-banner"
+        >
+          <span>Picked up where you left off (step {currentIndex + 1} of {WIZARD_STEPS.length}).</span>
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => moveToStep('welcome')}>
+            Start at step 1
+          </Button>
+        </div>
       )}
 
       {step === 'pc' && (
