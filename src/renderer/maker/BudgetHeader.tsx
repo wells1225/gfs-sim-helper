@@ -1,4 +1,5 @@
 import { AlertTriangle, Info, KeyRound, RefreshCw, Send, Wallet } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { MakerStatus } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
@@ -10,12 +11,13 @@ import { formatDollars } from './words.ts'
 export interface BudgetHeaderProps {
   status: MakerStatus | null
   busy: boolean
+  children?: ReactNode
   onRefresh(): void
   onOpenKeySetup(): void
   onAskTyler(): void
 }
 
-export function BudgetHeader({ status, busy, onRefresh, onOpenKeySetup, onAskTyler }: BudgetHeaderProps) {
+export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup, onAskTyler }: BudgetHeaderProps) {
   const budget = status?.budget ?? null
   const usedPercent =
     budget && budget.monthlyCapCents > 0
@@ -28,8 +30,8 @@ export function BudgetHeader({ status, busy, onRefresh, onOpenKeySetup, onAskTyl
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Make a mod</h1>
           <p className="text-[0.9375rem] text-muted-foreground">
-            Describe a gameplay, moodlet, trait, or speed mod in your own words. Sims Helper checks it for safety and
-            makes a backup before installing.
+            AI gameplay mods require a separate Claude API key and can cost money. Sims Helper checks each mod for
+            safety and makes a backup before installing.
           </p>
         </div>
 
@@ -38,6 +40,8 @@ export function BudgetHeader({ status, busy, onRefresh, onOpenKeySetup, onAskTyl
           Refresh
         </Button>
       </div>
+
+      {children}
 
       {budget && !budget.damaged && (
         <Card className="gap-3 px-4 py-3.5">
@@ -82,10 +86,9 @@ export function BudgetHeader({ status, busy, onRefresh, onOpenKeySetup, onAskTyl
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div className="flex flex-1 flex-col gap-2">
-              <AlertTitle>Mod Maker is not set up on this PC yet</AlertTitle>
+              <AlertTitle>No Claude API key on this PC</AlertTitle>
               <AlertDescription>
-                Tyler can add the key in Key Setup so you can build mods right here, or you can send your idea to him
-                instead.
+                Tyler can add a key, or you can send him your idea instead.
               </AlertDescription>
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
