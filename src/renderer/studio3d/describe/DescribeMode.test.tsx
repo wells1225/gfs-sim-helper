@@ -76,6 +76,27 @@ describe('DescribeMode', () => {
     expect(screen.getByLabelText('2. Describe it')).toHaveValue('A blue ceramic vase with tulips')
   })
 
+  it('keeps the inputs in sync with a pending preview and returns to editing without sending', async () => {
+    const user = userEvent.setup()
+    let finish!: (value: Studio3dCreatePreview) => void
+    const { api } = renderMode({
+      'studio3d:create-preview': () => new Promise((resolve) => { finish = resolve })
+    }, 'A tall blue vase')
+    await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
+    const words = screen.getByLabelText('2. Describe it')
+    expect(words).toBeDisabled()
+    expect(screen.getByLabelText('3. Name your creation')).toBeDisabled()
+    expect(screen.getByRole('radio', { name: 'Floor plant' })).toBeDisabled()
+    finish(preview())
+    expect(await screen.findByTestId('describe-preview')).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Create it' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Change something' }))
+    expect(words).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Create it' })).toBeNull()
+    expect(api.calls.map((c) => c.channel)).toEqual(['studio3d:create-preview'])
+  })
+
   it('shows what will be sent and the most it costs before anything starts, then answers both look-overs', async () => {
     const user = userEvent.setup()
     let round = 0
@@ -91,6 +112,12 @@ describe('DescribeMode', () => {
     const box = await screen.findByTestId('describe-preview')
     expect(box).toHaveTextContent('A tall blue vase')
     expect(box).toHaveTextContent('$1.37')
+    expect(box).not.toHaveTextContent(/only your words/i)
+    expect(box).toHaveTextContent(/description.*kind.*building rules/i)
+    expect(box).toHaveTextContent(/without another preview/i)
+    const create = screen.getByRole('button', { name: 'Create it' })
+    expect(create).toHaveAccessibleDescription(/Claude.*pictures.*two checks.*code.*revis/i)
+    expect(create).toHaveAccessibleDescription(/Anthropic.*bills.*API.*separately.*ChatGPT.*\$1\.37/i)
     expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
     expect(document.body.textContent ?? '').not.toMatch(FORBIDDEN_HER_JARGON)
 

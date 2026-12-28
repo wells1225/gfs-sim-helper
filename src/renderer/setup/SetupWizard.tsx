@@ -142,7 +142,7 @@ export interface SetupWizardProps {
 
 export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_READY }: SetupWizardProps) {
   const api = useApi()
-  const { go } = useNav()
+  const { go, back } = useNav()
   const { setScan } = useSession()
 
   const initialPersisted = useRef(getWizardState())
@@ -253,78 +253,52 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     }
   }, [moveToStep, step])
 
-  const finishToCheckUp = useCallback(
-    async (outcome: 'done' | 'skipped', locateNow: boolean) => {
-      if (exitBusyRef.current) return
+  const exitSetup = useCallback(
+    async (action: 'skip' | 'check-up' | 'studio3d', pointerClick = false) => {
+      if (exitBusyRef.current || (action === 'studio3d' && !studio3dEnabled)) return
       exitBusyRef.current = true
       navSeqRef.current += 1
       setExiting(true)
       try {
-        if (outcome === 'done') {
+        // A fast lookup can put a Home button under the second click of a double-click.
+        // Keep the disabled shortcut there briefly during lookup. Keyboard activation is immediate.
+        const clickSettled = pointerClick ? new Promise<void>((resolve) => setTimeout(resolve, 300)) : null
+        // The welcome shortcut skips the remaining steps, but explicitly asks to open Check-up.
+        if (step === 'first-object') {
           markWizardDone()
         } else {
           markWizardSkipped(step)
         }
-        // Sent at once (main saves settings one at a time, so a folder save still running never undoes it), then a
-        // folder save she started is waited for, so the check-up opens on the folder she chose.
+        // Start this immediately, but let a pending folder choice settle before opening Check-up.
         const welcomeSave =
           mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
         const savedFolder = folderSaveRef.current ? await folderSaveRef.current : null
         await welcomeSave
-        if (mode === 'reopen' && outcome === 'skipped') {
-          if (mountedRef.current) go({ screen: 'about' })
+        if (!mountedRef.current) return
+        if (mode === 'reopen' && action === 'skip') {
+          back({ screen: 'about' })
           return
         }
-        if (selectedFolder !== null || savedFolder !== null) {
-          if (mountedRef.current) go({ screen: 'what-happened' })
+        if (action === 'studio3d') {
+          go({ screen: 'studio3d' })
           return
         }
-        if (detection.kind === 'done' && detection.located) {
-          if (mountedRef.current) {
-            go(detection.located.folders.length > 1 ? { screen: 'pick-folder' } : { screen: 'what-happened' })
-          }
-          return
+
+        let located = detection.kind === 'done' ? detection.located : null
+        const needsFolder = selectedFolder === null && savedFolder === null
+        if (action === 'check-up' && needsFolder && !located) {
+          located = await api.invoke('locate:run').catch(() => null)
         }
-        if (locateNow) {
-          const located = await api.invoke('locate:run').catch(() => null)
-          if (!mountedRef.current) return
-          if (located && located.folders.length > 1) {
-            go({ screen: 'pick-folder' })
-          } else {
-            go({ screen: 'what-happened' })
-          }
-          return
-        }
-        if (mountedRef.current) {
-          go({ screen: 'what-happened' })
-        }
+        if (clickSettled) await clickSettled
+        if (!mountedRef.current) return
+        go(needsFolder && located && located.folders.length > 1 ? { screen: 'pick-folder' } : { screen: 'what-happened' })
       } finally {
         exitBusyRef.current = false
         if (mountedRef.current) setExiting(false)
       }
     },
-    [api, detection, go, mode, selectedFolder, step]
+    [api, back, detection, go, mode, selectedFolder, step, studio3dEnabled]
   )
-
-  const finishToStudio3d = useCallback(async () => {
-    if (exitBusyRef.current || !studio3dEnabled) return
-    exitBusyRef.current = true
-    navSeqRef.current += 1
-    setExiting(true)
-    try {
-      markWizardDone()
-      const welcomeSave =
-        mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
-      if (folderSaveRef.current) await folderSaveRef.current
-      await welcomeSave
-      if (mountedRef.current) {
-        go({ screen: 'studio3d' })
-      }
-    } finally {
-      exitBusyRef.current = false
-      if (mountedRef.current) setExiting(false)
-    }
-  }, [api, go, mode, studio3dEnabled])
 
   const runDetection = useCallback(async () => {
     if (detectBusyRef.current) return
@@ -484,6 +458,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   )
 
   const currentIndex = stepIndexOf(step)
+  const freeTools = studio3dEnabled ? 'Check-up and Modular Builder are free' : 'Check-up is free'
   const signingIn = planBusy === 'connect' || planBusy === 'enable' || planBusy === 'cancel' || plan === 'connecting'
   const effectivePlan: PlanState = signingIn ? 'connecting' : plan
   const badgeMeta = PLAN_BADGE_META[effectivePlan]
@@ -601,9 +576,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <div className="flex items-start gap-2 text-sm">
               <Sparkles className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-semibold text-foreground">Plain answers, step by step</p>
+                <p className="font-semibold text-foreground">Setup is optional</p>
                 <p className="text-sm text-muted-foreground">
-                  Optional 2-minute setup for your PC, AI helpers, and making your first object — skip anytime.
+                  {freeTools} with no sign-in. You can skip setup and come back in About.
                 </p>
               </div>
             </div>
@@ -620,7 +595,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 variant="outline"
                 className="w-full"
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', true)}
+                onClick={(event) => void exitSetup('check-up', event.detail > 0)}
               >
                 {exiting ? 'Opening your check-up…' : "Let's take a look"}
                 <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -633,7 +608,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               size="sm"
               className="text-muted-foreground"
               disabled={exiting}
-              onClick={() => void finishToCheckUp('skipped', false)}
+              onClick={() => void exitSetup('skip')}
             >
               {mode === 'reopen' ? 'Close setup guide' : 'Skip setup for now'}
             </Button>
@@ -679,9 +654,10 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 <Cpu className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
                 <p>
                   <span className="font-medium text-foreground">Sims Helper saves the result on this PC.</span> If your{' '}
-                  <strong>Sims Helper Mods</strong> folder is connected, the first check also shares a summary with
-                  Tyler there. It includes your graphics card and driver, memory, processor, free space and recommended
-                  3D tools, never your name, files, mods or saves. Later checks share updates only when results change.
+                  <strong>Sims Helper Mods</strong> folder is connected, anyone with access can see the
+                  summary and the service may email it to Tyler. It’s shared on the first check and when results change.
+                  It lists your graphics card and driver, memory, processor, free space and suggested 3D tools,
+                  never your name, files, mods or saves.
                 </p>
               </div>
             )}
@@ -1008,7 +984,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 size="sm"
                 className="text-muted-foreground"
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', false)}
+                onClick={() => void exitSetup('skip')}
               >
                 Skip setup
               </Button>
@@ -1059,8 +1035,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               Optional AI helpers
             </h1>
             <CardDescription>
-              You can use Sims Helper without signing in to anything. If you have an eligible ChatGPT Plus or Pro plan,
-              you can optionally connect it in your browser so you can ask questions about check-ups.
+              {freeTools} with no sign-in. You can connect an eligible ChatGPT plan to ask questions about a check-up.
             </CardDescription>
           </CardHeader>
 
@@ -1164,6 +1139,11 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                   </Alert>
                 )}
 
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Browser sign-in asks for profile and email access and sends OpenAI a random ID for this installation.
+                  You review the check-up summary before you send it.
+                </p>
+
                 <div className="flex flex-wrap items-center gap-2">
                   {signingIn ? (
                     <Button
@@ -1212,11 +1192,6 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                     </Button>
                   )}
                 </div>
-
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Signing in only connects your account in your browser. No game logs or mod names are sent until you
-                  review a summary and click Send.
-                </p>
               </div>
             )}
 
@@ -1243,7 +1218,8 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                         : 'Optional'}
                   </p>
                   <p className="mt-0.5 text-muted-foreground">
-                    Managed separately in AI helpers. Sims Helper never switches automatically.
+                    Anthropic bills Claude requests separately, even with ChatGPT connected.
+                    Manage Claude in AI helpers.
                   </p>
                 </div>
               </div>
@@ -1263,7 +1239,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 size="sm"
                 className="text-muted-foreground"
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', false)}
+                onClick={() => void exitSetup('skip')}
               >
                 Skip setup
               </Button>
@@ -1291,8 +1267,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               Create your first Sims 4 object
             </h1>
             <CardDescription>
-              You can build your first piece of furniture or wall art right now without downloading anything, or set up
-              optional local AI tools later whenever you like.
+              {studio3dEnabled
+                ? 'Modular Builder and Picture Mode are free. No sign-in or extra download needed.'
+                : 'You can go straight to your free Check-up without signing in.'}
             </CardDescription>
           </CardHeader>
 
@@ -1389,13 +1366,13 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 type="button"
                 variant={studio3dEnabled ? 'outline' : 'default'}
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('done', true)}
+                onClick={(event) => void exitSetup('check-up', event.detail > 0)}
               >
                 Go to Check-up
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Button>
               {studio3dEnabled && (
-                <Button type="button" disabled={exiting} onClick={() => void finishToStudio3d()}>
+                <Button type="button" disabled={exiting} onClick={() => void exitSetup('studio3d')}>
                   Open Make furniture
                   <ArrowRight className="size-4" aria-hidden="true" />
                 </Button>

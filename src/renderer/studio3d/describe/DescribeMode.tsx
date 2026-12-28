@@ -13,7 +13,7 @@ import { runningDescribeJob, startDescribeJob, stopDescribeJob, takeDescribeDone
 import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALREADY, dollars, eligibilityNote, type DescribeKind } from './words.ts'
 
 /**
- * Describe it: she picks a kind, says what she wants, sees exactly what is sent and the most it can cost, then
+ * Describe it: she picks a kind, reviews the opening request, possible follow-ups and estimated cost, then
  * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
  * asked, and keeps going if she leaves this screen.
  */
@@ -21,6 +21,9 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const api = useApi()
   const wordsId = useId()
   const titleId = useId()
+  const consentId = useId()
+  const wordsInput = useRef<HTMLTextAreaElement>(null)
+  const review = useRef<HTMLElement>(null)
   const [kind, setKind] = useState<DescribeKind>('tabletop-decor')
   const [words, setWords] = useState(() => (initialPrompt ?? '').slice(0, DESCRIBE_WORDS_AT_MOST))
   const [title, setTitle] = useState('')
@@ -91,12 +94,19 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
   const blocked = preview === null ? null : eligibilityNote(preview)
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
   const making = job !== null
+  const fieldsBusy = making || previewing
+
+  useEffect(() => {
+    if (preview) review.current?.focus()
+  }, [preview])
 
   return (
     <Card>
       <CardHeader>
         <CardTitle>Describe it</CardTitle>
-        <CardDescription>Tell Sims Helper what you’d like, and Claude makes it for you. You see what is sent and the most it can cost before anything starts.</CardDescription>
+        <CardDescription>
+          Claude can design an object from your words. Review the request and estimated cost for free before you decide.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         <section aria-label="Step 1: what kind" className="space-y-2">
@@ -108,7 +118,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
               changed()
             }}
             className="grid gap-3 sm:grid-cols-3"
-            disabled={making}
+            disabled={fieldsBusy}
           >
             {DESCRIBE_KINDS.map((option) => (
               <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
@@ -127,12 +137,13 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             2. Describe it
           </label>
           <textarea
+            ref={wordsInput}
             id={wordsId}
             rows={3}
             value={words}
             maxLength={DESCRIBE_WORDS_AT_MOST}
             placeholder={`Example: ${example}`}
-            disabled={making}
+            disabled={fieldsBusy}
             onChange={(event) => {
               setWords(event.target.value)
               changed()
@@ -151,7 +162,7 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             value={title}
             maxLength={TITLE_CHARS_AT_MOST}
             placeholder="My vase"
-            disabled={making}
+            disabled={fieldsBusy}
             onChange={(event) => {
               setTitle(event.target.value)
               changed()
@@ -161,15 +172,31 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
         </section>
 
         {showSent && (
-          <section aria-label="What will be sent" data-testid="describe-preview" className="space-y-2 rounded-lg border bg-muted/40 p-4">
+          <section
+            ref={review}
+            tabIndex={-1}
+            aria-label="What will be sent"
+            data-testid="describe-preview"
+            className="space-y-2 rounded-lg border bg-muted/40 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <h3 className="flex items-center gap-2 font-medium">
-              <MessageSquareText className="size-4" aria-hidden="true" /> What will be sent to Claude
+              <MessageSquareText className="size-4" aria-hidden="true" /> Your first request to Claude
             </h3>
-            <p className="whitespace-pre-wrap rounded-md border bg-background p-3 text-sm">{preview.text}</p>
-            <p className="text-sm text-muted-foreground">
-              Only your words and the kind of thing go out, with Sims Helper’s building rules. It costs at most{' '}
-              <strong className="text-foreground">{dollars(preview.estimatedMaxCents)}</strong>, including up to two look-overs. Nothing from your game folder is sent.
-            </p>
+            <p className="whitespace-pre-wrap wrap-anywhere rounded-md border bg-background p-3 text-sm">{preview.text}</p>
+            <div id={consentId} className="space-y-2 text-sm text-muted-foreground">
+              <p>
+                Choose <strong>Create it</strong> to send Claude this description, the object kind and building rules.
+                Your game files stay on this PC.
+              </p>
+              <p>
+                Without another preview, Claude may get your request again with pictures of the new object for up to
+                two checks. Claude may also get the code it wrote and a list of problems to guide revisions.
+              </p>
+              <p>
+                Anthropic bills these API requests separately, even with ChatGPT connected. Estimated total up to{' '}
+                <strong className="text-foreground">{dollars(preview.estimatedMaxCents)}</strong>.
+              </p>
+            </div>
           </section>
         )}
 
@@ -212,10 +239,17 @@ export function DescribeMode({ initialPrompt, onCreated }: { initialPrompt?: str
             </Button>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" onClick={create}>
+              <Button size="lg" aria-describedby={consentId} onClick={create}>
                 <Sparkles className="size-4" aria-hidden="true" /> Create it
               </Button>
-              <Button size="lg" variant="outline" onClick={() => setPreview(null)}>
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => {
+                  setPreview(null)
+                  wordsInput.current?.focus()
+                }}
+              >
                 Change something
               </Button>
             </div>
