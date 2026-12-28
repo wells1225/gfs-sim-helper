@@ -383,7 +383,8 @@ describe('RecoveryNotice', () => {
     const left = count === 1 ? '1 mod group was' : '3 mod groups were'
     expect(await screen.findByText(new RegExp(left + ' still set aside'))).toBeInTheDocument()
     const notice = screen.getByRole('alert')
-    expect(notice).toHaveTextContent('We put back 1 mod group')
+    expect(notice).toHaveTextContent('A change was interrupted. We put back 1 mod group')
+    expect(notice).toHaveTextContent(/if you want the rest back/i)
     expect(notice).toHaveTextContent('Undo this fix')
     expect(notice).not.toHaveTextContent(/as they were|nothing more to do/i)
     await user.tab()
@@ -391,6 +392,44 @@ describe('RecoveryNotice', () => {
     await user.keyboard('{Enter}')
     expect(screen.getByTestId('probe')).toHaveTextContent('route=history')
     expect(api.calls.map((call) => call.channel)).toEqual(['journal:list'])
+  })
+
+  it.each(['finished', 'failed'] as const)('finds an unsettled run from History alone when recovery is %s', async (status) => {
+    const api = fakeApi({
+      'journal:list': [
+        patchGroup('four', { status: 'in-progress' }),
+        patchGroup('one'),
+        patchGroup('two'),
+        patchGroup('three'),
+        patchGroup('other-folder', { folderPath: 'D:/Other' }),
+        patchGroup('other-run', { origin: { by: 'auto-fix', runId: 'other', issue: 'after-update' } })
+      ]
+    })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={status === 'finished' ? { status, touched: [] } : { status }} />
+      </Harness>
+    )
+
+    const notice = await screen.findByRole('alert')
+    await waitFor(() => expect(notice).toHaveTextContent('3 mod groups were still set aside'))
+    expect(notice).toHaveTextContent(status === 'failed' ? 'We could not check' : 'We could not put everything back')
+    expect(notice).toHaveTextContent(/Show details.*Undo.*Needs attention.*If you want the rest back.*Undo this fix/)
+    expect(notice).not.toHaveTextContent(/we put back|nothing more to do|as they were/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+  })
+
+  it('points to the individual Undo when the interrupted step is the only one in the run', async () => {
+    const api = fakeApi({ 'journal:list': [patchGroup('first', { status: 'in-progress' })] })
+    render(
+      <Harness api={api}>
+        <RecoveryNotice recovery={{ status: 'finished', touched: [] }} />
+      </Harness>
+    )
+
+    const notice = await screen.findByRole('alert')
+    expect(notice).toHaveTextContent(/Show details.*Undo.*Needs attention/)
+    expect(notice).not.toHaveTextContent(/Undo this fix|still set aside/)
   })
 
   it('reports a remaining settings change without counting it as a set-aside mod', async () => {
@@ -444,7 +483,8 @@ describe('RecoveryNotice', () => {
     expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
   })
 
-  it('only gives the all-clear after History confirms no other steps remain in that fix', async () => {
+  it('keeps focus stable while checking History and limits success to the steps it can see', async () => {
+    const user = userEvent.setup()
     const restored = patchGroup('restored', { status: 'undone' })
     let answerList: (entries: JournalEntry[]) => void = () => {}
     const api = fakeApi({ 'journal:list': () => new Promise<JournalEntry[]>((resolve) => (answerList = resolve)) })
@@ -456,9 +496,14 @@ describe('RecoveryNotice', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/checking History/i)
     expect(screen.getByRole('alert')).not.toHaveTextContent(/as they were|nothing more to do/i)
-    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open History' })).toBeNull()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toHaveFocus()
     await act(async () => answerList([restored, patchGroup('older', { status: 'undone' })]))
-    expect(screen.getByRole('alert')).toHaveTextContent(/nothing more to do/i)
+    expect(screen.getByRole('alert')).toHaveTextContent('We put back 1 mod group')
+    expect(screen.getByRole('alert')).toHaveTextContent(/History shows no other steps to undo/i)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/nothing more to do|as they were/i)
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toHaveFocus()
     expect(screen.queryByRole('button', { name: 'Open History' })).toBeNull()
   })
 
@@ -704,7 +749,7 @@ describe('RecoveryNotice', () => {
     expect(screen.queryByText(/nothing more to do/i)).toBeNull()
   })
 
-  it('shows the put-back notice once a late journal:list comes back empty', async () => {
+  it('confirms what was put back but warns when History silently omits that entry', async () => {
     const putBack = sampleJournalEntry({ id: 'e-put-back', status: 'undone', undoneAt: '2026-11-24T12:20:00.000Z' })
     let answerList: (entries: JournalEntry[]) => void = () => {}
     const api = fakeApi({
@@ -721,8 +766,10 @@ describe('RecoveryNotice', () => {
     await waitFor(() => expect(api.calls.map((call) => call.channel)).toContain('journal:list'))
     await act(async () => answerList([]))
 
-    expect(await screen.findByText('A change was cut off, so we put things back as they were.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Open History' })).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent(/we put back the interrupted change/i)
+    expect(screen.getByRole('alert')).toHaveTextContent(/History is missing/i)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/nothing more to do|as they were/i)
+    expect(screen.getByRole('button', { name: 'Open History' })).toBeInTheDocument()
   })
 
   it('renders nothing when mounted without ApiProvider', () => {
