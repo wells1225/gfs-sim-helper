@@ -661,6 +661,14 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   }
 
   const progressText = progressCopy(progress)
+  const furnitureOption = STUDIO3D_READY && (
+    <PcCheckCard
+      prompt={prompt}
+      disabled={!api || loading || isActionBusy}
+      onOpen={() => go({ screen: 'studio3d', initialPrompt: prompt })}
+      onSetup={() => go({ screen: 'setup-wizard' })}
+    />
+  )
 
   return (
     <main className="flex flex-col gap-5">
@@ -670,7 +678,9 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         onRefresh={() => void refreshAll()}
         onOpenKeySetup={() => go({ screen: 'key-setup' })}
         onAskTyler={() => openAskTyler()}
-      />
+      >
+        {(buildStep.phase === 'compose' || buildStep.phase === 'previewing') && furnitureOption}
+      </BudgetHeader>
 
       {loadFailed && (
         <Alert variant="warn">
@@ -921,7 +931,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         onInstall={(project) => void handleInstall(project)}
         onOpenKeySetup={() => go({ screen: 'key-setup' })}
         onAskTyler={() => openAskTyler()}
-        onOpen3dCreator={STUDIO3D_READY ? () => go({ screen: 'studio3d', initialPrompt: prompt }) : undefined}
+        furnitureOption={furnitureOption}
       />
 
       <ProjectList
@@ -935,8 +945,6 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         onOpenHistory={() => go({ screen: 'history' })}
         onAskTyler={(ideaText) => openAskTyler(ideaText)}
       />
-
-      <PcCheckCard disabled={isActionBusy} />
     </main>
   )
 }
