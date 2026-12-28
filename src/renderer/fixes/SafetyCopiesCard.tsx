@@ -56,13 +56,14 @@ const PRUNE_FAILED_NOTICE: PruneNotice = {
   variant: 'warn'
 }
 
-function statusCopy(summary: BackupSummary): string {
+function statusCopy(summary: BackupSummary): string | null {
   switch (summary.status.state) {
     case 'verified':
     case 'stale':
       return `Last verified safety copy · ${formatEntryTimestamp(summary.status.at)}`
     case 'none':
-      return 'No safety copy taken yet'
+      // Status is for the current folder, but the totals include copies from all folders.
+      return summary.verifiedCount === 0 ? 'No safety copy taken yet' : null
     case 'unknown':
       return 'Could not check your latest safety copy'
   }
@@ -131,6 +132,7 @@ export function SafetyCopiesCard({ busy, refreshKey, onPruningChange }: SafetyCo
   }
 
   const canShowPrune = summary.canPrune && (summary.reclaimableBytes > 0 || summary.reclaimableBackups > 0)
+  const status = statusCopy(summary)
   const copiesLabel =
     summary.verifiedCount === 1
       ? '1 verified copy kept'
@@ -199,13 +201,13 @@ export function SafetyCopiesCard({ busy, refreshKey, onPruningChange }: SafetyCo
             </div>
             {summary.status.state === 'none' ? (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground tabular-nums">
-                <span>{statusCopy(summary)}</span>
-                <span>· {copiesLabel}</span>
+                {status && <span>{status}</span>}
+                <span>{status && '· '}{copiesLabel}</span>
                 <span>· {formatBytes(summary.totalBytes)} used</span>
               </div>
             ) : (
               <div className="flex flex-col gap-0.5 text-sm text-muted-foreground tabular-nums">
-                <span>{statusCopy(summary)}</span>
+                <span>{status}</span>
                 <span>
                   {copiesLabel} · {formatBytes(summary.totalBytes)} used
                 </span>

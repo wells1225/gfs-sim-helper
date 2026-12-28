@@ -1995,6 +1995,23 @@ describe('HistoryScreen SafetyCopiesCard (PR 23)', () => {
     expect(container.textContent).not.toMatch(/[—–]/)
   })
 
+  it('shows totals without a folder-specific claim when verified copies exist but no folder is selected', async () => {
+    const api = fakeApi({
+      'journal:list': [],
+      'backup:summary': { ...cleanedSummary, status: { state: 'none' }, verifiedCount: 1, totalBytes: 5 * 1024 }
+    })
+
+    render(
+      <Harness api={api} initialRoute={{ screen: 'history' }} initialScan={null}>
+        <HistoryScreen />
+      </Harness>
+    )
+
+    const card = (await screen.findByText('Safety copies')).closest('[data-slot="card"]')
+    expect(card).not.toHaveTextContent(/No safety copy taken yet|Last verified safety copy/i)
+    expect(card).toHaveTextContent(/1 verified copy kept\s*· 5 KB used/)
+  })
+
   it('renders safety copy summary, opens inline confirmation, cancels or prunes with toast and refreshed totals', async () => {
     const user = userEvent.setup()
     let resolvePrune!: (res: BackupPruneResult) => void
