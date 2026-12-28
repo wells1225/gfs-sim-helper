@@ -45,6 +45,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     setAsideStep,
     cacheStep,
     playStep,
+    putBackStep,
     nextStepId,
     waitForEa,
     waiting,
@@ -68,7 +69,9 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     undoNotice,
     cacheResult,
     openPageNotice,
+    noteLinkFailed,
     finishRefused,
+    skipRefused,
     waitingNotice,
     waitingBusyId,
     confirmClear,
@@ -170,7 +173,16 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   const episodeOpen = effectiveState.episode !== null && effectiveState.episode.closedAt === null
   const isFinished = phase === 'finished'
   const isNoGame = phase === 'no-game'
-  const savesDone = savesStep.state === 'done' || savesStep.state === 'not-needed'
+  // Discard pending confirmations if the check-up, episode or cache finding changes.
+  const cacheContext = `${scan?.id}:${effectiveState.gameVersion}:${episodeOpen}:${cacheFindingId}:${cacheStep.state}:${loadFailed}`
+  const nothingToCopy = savesStep.state === 'not-needed'
+  const interruptedSetAside = putBackStep.blockedBy === 'set-aside'
+  const savesDone = savesStep.state === 'done' || nothingToCopy
+  // Patch Guard's session state can outlive the folder that made the copy.
+  const copy = guardState.autoSaveCopy
+  const checkedInSession =
+    copy.status === 'done' && copy.result.kind === 'done' && copy.result.copy.status === 'checked'
+  const showSessionCopy = !savesDone && (!checkedInSession || !effectiveState.episode)
 
   return (
     <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
@@ -199,7 +211,12 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
       )}
 
       {effectiveState.note && (
-        <UpdateNoteBanner note={effectiveState.note} disabled={isBusy} onOpenSource={handleOpenNoteSource} />
+        <UpdateNoteBanner
+          note={effectiveState.note}
+          disabled={isBusy}
+          linkFailed={noteLinkFailed}
+          onOpenSource={handleOpenNoteSource}
+        />
       )}
 
       {freshnessNote && (
@@ -220,6 +237,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
           <Button
             size="sm"
             variant="ghost"
+            aria-label={PATCH_DAY_COPY.scopeHeading}
             aria-expanded={scopeOpen}
             onClick={() => setScopeOpen((open) => !open)}
           >
@@ -271,8 +289,8 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               <SaveCopyStepCard
                 step={null}
                 testId="patch-day-step-saves-copied"
-                title={stepTitle('saves-copied', savesStep.state)}
-                description={PATCH_DAY_COPY.savesCopiedDescription}
+                title={nothingToCopy ? 'Nothing to copy' : stepTitle('saves-copied', savesStep.state)}
+                description={nothingToCopy ? 'No saves or households were found to copy.' : PATCH_DAY_COPY.savesCopiedDescription}
                 badge={
                   <>
                     {nextStepId === 'saves-copied' && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
@@ -286,11 +304,15 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
                 showIdleButton={savesStep.state === 'not-yet'}
                 idleButtonLabel={PATCH_DAY_COPY.copyNowButton}
                 disabled={isBusy || loadFailed || !store}
-                autoSaveCopy={guardState.autoSaveCopy}
+                autoSaveCopy={showSessionCopy ? copy : { status: 'idle' }}
                 onRetry={retrySaveCopy}
               />
 
               <SetAsideStep
+                interrupted={interruptedSetAside}
+                hasWaitingMods={waiting.length > 0}
+                episodeOpen={episodeOpen}
+                skipRefused={skipRefused === 'skip-set-aside'}
                 step={setAsideStep}
                 isNext={nextStepId === 'set-aside'}
                 hasScan={scan !== null}
@@ -319,6 +341,9 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <CacheStep
+                key={cacheContext}
+                episodeOpen={episodeOpen}
+                skipRefused={skipRefused === 'skip-caches'}
                 step={cacheStep}
                 isNext={nextStepId === 'caches-cleared'}
                 hasScan={scan !== null}
@@ -332,6 +357,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <PlayStep
+                key={`${cacheContext}:${playStep.state}`}
                 step={playStep}
                 isNext={nextStepId === 'played'}
                 episodeOpen={episodeOpen}
@@ -349,6 +375,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
               />
 
               <PutBackStep
+                interrupted={interruptedSetAside}
                 waiting={waiting}
                 waitingFailed={waitingFailed}
                 notice={waitingNotice}

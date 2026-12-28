@@ -20,6 +20,24 @@ import type { AppContext, GateResult, WriteRequest } from '../ports.ts'
 import { patchDayHandlers, type PatchDayHandlerOptions } from './handlers.ts'
 import { readPatchDayState } from './store.ts'
 
+// The shipped catalog has no advisories yet. Seed catalog data only, leaving both resolvers and checks intact.
+vi.mock('../modstatus/catalog-data.ts', async (importOriginal) => {
+  const data = await importOriginal<typeof import('../modstatus/catalog-data.ts')>()
+  return {
+    ...data,
+    PER_UPDATE_NOTES: [{
+      versionPrefix: '1.131', kind: 'heads-up', title: 'Patch news', body: 'Check your mods.',
+      sourceUrl: 'https://scarletsrealm.com/the-mod-list/', checkedOn: '2026-12-02'
+    }],
+    KNOWN_MODS: data.KNOWN_MODS.map((sig) => sig.id !== 'ui-cheats' ? sig : {
+      ...sig,
+      removalRisk: {
+        note: 'Read before removing.', sourceUrl: 'https://www.patreon.com/weerbesu/posts', checkedOn: '2026-12-02'
+      }
+    })
+  }
+})
+
 const execMock = vi.hoisted(() => ({
   handler: null as null | ((ctx: AppContext, plan: StoredAutoFixPlan) => Promise<AutoFixRunOutcome>),
   calls: [] as { planId: string; stepIds: string[]; issue: string }[]
@@ -222,7 +240,7 @@ async function setupEnv(options?: {
         const entry = journal.find((e) => e.id === entryId)
         if (!entry) return { status: 'refused', refusal: { why: 'out-of-date', detail: 'nothing-to-do' } }
         entry.status = 'undone'
-        entry.undo = 'cannot-undo'
+        // Undo leaves entry.undo unchanged. Only clearing the old copy makes it permanently unavailable.
         entry.undoneAt = now.toISOString()
         return { status: 'done', entry }
       }
@@ -370,6 +388,18 @@ describe('patchDayHandlers', () => {
       expect(hotfixState.episode?.fromVersion).toBe('1.131.15.1020')
       expect(hotfixState.episode?.closedAt).toBeNull()
       expect(hotfixState.steps[2]!.state).not.toBe('skipped')
+    })
+
+    it('refuses an acknowledgement queued for a patch that has since changed', async () => {
+      const env = await setupEnv()
+      const h = patchDayHandlers(env.ctx, { ready: true })
+      expect((await h['patchday:state'](undefined)).episode?.toVersion).toBe('1.131.15.1020')
+      env.setVersion('1.131.20.1020')
+      expect(await h['patchday:ack']({ ack: 'all-done' })).toEqual({ ok: false, refusal: { why: 'out-of-date' } })
+      expect(await readPatchDayState(env.stateDir)).toBeNull()
+      expect((await readGameVersionState(env.stateDir))?.version).toBe('1.130.60.1030')
+      expect((await h['patchday:state'](undefined)).episode?.closedAt).toBeNull()
+      expect((await h['patchday:ack']({ ack: 'all-done' })).ok).toBe(true)
     })
 
     it('still closes the episode on all-done even if markGameVersionSeen write fails', async () => {
@@ -584,6 +614,45 @@ describe('patchDayHandlers', () => {
   })
 
   describe('patchday:open-page (allow-list across all four branches)', () => {
+    it('opens the advertised note and removal warning by default and refuses missing sources', async () => {
+      const env = await setupEnv()
+      const h = patchDayHandlers(env.ctx, { ready: true })
+      expect((await h['patchday:state'](undefined)).note?.hasSource).toBe(true)
+      const preview = await h['patchday:set-aside-preview']({ scanId: 'scan-1' })
+      expect(preview.ok && preview.value.rows.find((r) => r.groupId === 'dir:ui-cheats')?.canOpen)
+        .toContain('removal-source')
+      const open = h['patchday:open-page']
+      expect(await open({ which: 'update-note' })).toBe('opened')
+      expect(await open({ which: 'removal-source', scanId: 'scan-1', groupId: 'dir:ui-cheats' })).toBe('opened')
+      expect(await open({ which: 'removal-source', scanId: 'scan-1', groupId: 'dir:mystery' })).toBe('refused')
+      env.ctx.session.scan = makeScanWithMods(env.simsDir, '1.132.0.1020')
+      expect(await open({ which: 'update-note' })).toBe('refused')
+      expect(env.openedUrls).toEqual(['https://scarletsrealm.com/the-mod-list/', 'https://www.patreon.com/weerbesu/posts'])
+    })
+
+    it('uses the same CurseForge id bounds for preview and opening', async () => {
+      const env = await setupEnv()
+      env.ctx.session.scan!.inventory.groups[1]!.curseForge!.addonId = 2_000_000_001
+      const h = patchDayHandlers(env.ctx, { ready: true })
+      const preview = await h['patchday:set-aside-preview']({ scanId: 'scan-1' })
+      expect(preview.ok).toBe(true)
+      if (!preview.ok) return
+      expect(preview.value.rows.find((r) => r.groupId === 'cf:110101')!.canOpen).not.toContain('curseforge')
+      expect(await h['patchday:open-page']({ which: 'curseforge', scanId: 'scan-1', groupId: 'cf:110101' })).toBe('refused')
+      expect(env.openedUrls).toEqual([])
+    })
+
+    it('drops a preview and a source link when the held check-up changes during lookup', async () => {
+      const env = await setupEnv()
+      const h = patchDayHandlers(env.ctx, { ready: true })
+      const pendingPreview = h['patchday:set-aside-preview']({ scanId: 'scan-1' })
+      const pendingLink = h['patchday:open-page']({ scanId: 'scan-1', groupId: 'dir:ui-cheats', which: 'catalog' })
+      env.ctx.session.scan = null
+      expect(await pendingPreview).toEqual({ ok: false, refusal: { why: 'no-scan' } })
+      expect(await pendingLink).toBe('refused')
+      expect(env.openedUrls).toEqual([])
+    })
+
     it('opens allowed URLs for catalog, curseforge, removal-source, and update-note', async () => {
       const env = await setupEnv()
       const opts: PatchDayHandlerOptions = {

@@ -49,6 +49,7 @@ export function ChecklistRail({
       <CardContent className="flex flex-col divide-y divide-border px-4">
         {steps.map((step, index) => {
           const isNext = step.id === nextStepId
+          const interrupted = step.id === 'put-back' && step.blockedBy === 'set-aside'
           const count = step.id === 'set-aside' ? setAsideCount : step.id === 'put-back' ? waitingCount : undefined
           return (
             <div
@@ -63,14 +64,18 @@ export function ChecklistRail({
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-foreground">
-                      {index + 1}. {stepTitle(step.id, step.state)}
+                      {index + 1}. {step.id === 'saves-copied' && step.state === 'not-needed'
+                        ? 'Saves and households'
+                        : stepTitle(step.id, step.state)}
                     </span>
                     {isNext && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
                   </div>
-                  <span className="text-xs text-muted-foreground">{stepSummaryLine(step.id, step.state, count)}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {interrupted ? 'Check History for the unfinished change.' : stepSummaryLine(step.id, step.state, count)}
+                  </span>
                 </div>
               </div>
-              <Badge variant={badgeVariant(step.state)}>{STEP_STATUS_CHIP[step.state]}</Badge>
+              <Badge variant={badgeVariant(step.state)}>{interrupted ? 'Needs attention' : STEP_STATUS_CHIP[step.state]}</Badge>
             </div>
           )
         })}
