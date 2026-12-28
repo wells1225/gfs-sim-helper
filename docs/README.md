@@ -4,6 +4,17 @@ Sims Helper is an independent Windows tool for making and managing mods and cust
 You can design a chair, turn a family screenshot into wall art, or check which mods might be causing a crash.
 You choose what to make and what to install in your game.
 
+## What’s new in the 0.12.0 Windows preview
+
+This version is still in testing.
+
+- Start a Check-up from **Home**. Look through your downloads in **Mods & CC**, find save copies in
+  **Saves**, or open **Create** to make a mod or a piece of furniture.
+- After a game update, **Patch Day** walks you through copying your saves, choosing mods to set aside,
+  clearing leftover caches, trying the game and putting updated mods back.
+- **Undo all** puts back the most recent group you set aside in Patch Day. If a change was interrupted,
+  open **History** and look for **Needs attention**.
+
 ## Your creations and costs
 
 Sims Helper doesn't sell mods or run a marketplace. This version has no Sims Helper subscription.

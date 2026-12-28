@@ -5,7 +5,8 @@ import type {
   StartupRecovery,
   WaitingOnMod
 } from '../../../src/shared/model.ts'
-import { HUBS_READY } from '../../../src/shared/patchday.ts'
+import { HUBS_READY, PATCH_DAY_STEPS } from '../../../src/shared/patchday.ts'
+import { samplePatchDayPreview, samplePatchDayState } from '../../../src/shared/testing/patchday.ts'
 import { sampleScan } from '../../../src/shared/testing/sample.ts'
 import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
 
@@ -14,8 +15,8 @@ const SLUG = 'p16-patch-guard'
 const NOTHING_RECOVERED: StartupRecovery = { status: 'finished', touched: [] }
 
 const UPDATED_WATCH: GameVersionWatch = {
-  current: '1.130.12.1020',
-  lastSeen: '1.129.39.1030',
+  current: '1.131.15.1020',
+  lastSeen: '1.130.60.1030',
   changed: true,
   seenAt: '2026-11-20T18:00:00.000Z'
 }
@@ -28,10 +29,10 @@ const NO_UPDATE_WATCH: GameVersionWatch = {
 }
 
 const UPDATE_SAVE_COPY: SaveCopy = {
-  id: '20261126-180000-pg01',
-  at: '2026-11-26T18:00:00.000Z',
+  id: '20261208-100500-pg01',
+  at: '2026-12-08T10:05:00.000Z',
   reason: 'game-updated',
-  gameVersion: '1.130.12.1020',
+  gameVersion: UPDATED_WATCH.current,
   saves: [
     {
       name: 'Slot_00000002.save',
@@ -111,23 +112,48 @@ test('captures light and dark screenshots for patch day guard and Play button', 
     'groups:disabled': [],
     'journal:list': [],
     'scan:run': { status: 'done', scan },
-    'savecopies:make': { kind: 'done', copy: UPDATE_SAVE_COPY }
+    'patchday:set-aside-preview': { ok: true, value: samplePatchDayPreview(scan.id) }
   })
+  // Focus and remounts can re-read state. Only a completed copy should advance step 1.
+  const beforeCopy = samplePatchDayState({
+    steps: PATCH_DAY_STEPS.map(id => ({
+      id,
+      state: id === 'played' ? 'blocked' : 'not-yet',
+      at: null,
+      runId: null,
+      blockedBy: id === 'played' ? 'saves-copied' : null
+    }))
+  })
+  await app.evaluate(({ ipcMain }, { before, after, copy }) => {
+    let copied = false
+    ipcMain.removeHandler('patchday:state')
+    ipcMain.handle('patchday:state', () => copied ? after : before)
+    ipcMain.removeHandler('savecopies:make')
+    ipcMain.handle('savecopies:make', (_event, request) => {
+      if (request.reason !== 'game-updated') throw new Error('Unexpected save copy reason')
+      copied = true
+      return { kind: 'done', copy }
+    })
+  }, { before: beforeCopy, after: samplePatchDayState(), copy: UPDATE_SAVE_COPY })
   await expect(page.getByText(/The Sims 4 updated/)).toBeVisible()
   await expect(page.getByRole('button', { name: HUBS_READY ? 'Open Patch Day' : 'Get ready', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible()
   await page.mouse.move(480, 650)
   await shoot(page, SLUG, 'banner')
 
-  // 2. Patch day screen with the three steps (after running a quick check-up so Step 2 lists script mods)
+  // 2. Run Check-up so the five-step checklist can show a mod preview after the save copy.
   await page.getByRole('button', { name: /closes by itself/i }).click()
   await expect(page.getByRole('heading', { name: 'Do this first', exact: true })).toBeVisible()
   await page.getByRole('button', { name: HUBS_READY ? 'Open Patch Day' : 'Get ready', exact: true }).click()
-  await expect(page.getByTestId('patch-day-step-1')).toBeVisible()
-  await expect(page.getByText('Your saves and households are backed up.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Set aside all script mods' })).toBeVisible()
+  await expect(page.getByTestId(/^patch-day-rail-/)).toHaveCount(5)
+  const saves = page.getByTestId('patch-day-step-saves-copied')
+  await expect(saves.getByText(/^Your saves and households are backed up \(.+\)\.$/)).toBeVisible()
+  const saveSummary = page.getByTestId('patch-day-rail-saves-copied')
+  await expect(saveSummary.getByText('Your saves and households are backed up.', { exact: true })).toBeVisible()
+  await expect(saveSummary.getByText('Done', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Set aside 1 mod', exact: true })).toBeEnabled()
   await expect(page.getByRole('button', { name: "I'm ready, let's play" })).toBeVisible()
-  await page.getByTestId('patch-day-step-3').scrollIntoViewIfNeeded()
+  await page.getByTestId('patch-day-step-played').scrollIntoViewIfNeeded()
   await page.mouse.move(480, 650)
   await shoot(page, SLUG, 'patch-day-steps')
 
@@ -136,12 +162,13 @@ test('captures light and dark screenshots for patch day guard and Play button', 
     'journal:recovery': NOTHING_RECOVERED,
     'settings:get': { welcome: 'seen', folderPath: scan.folder.path },
     'patchguard:watch': NO_UPDATE_WATCH,
+    'patchday:state': samplePatchDayState(),
     'patchguard:waiting': FOUR_WAITING,
     'groups:disabled': [],
     'journal:list': []
   })
   await page.getByRole('button', { name: /just updated/i }).click()
-  const waitingHeading = page.getByRole('heading', { name: 'Waiting on', exact: true })
+  const waitingHeading = page.getByRole('heading', { name: 'Put back what has been updated', exact: true })
   await expect(waitingHeading).toBeVisible()
   await expect(page.getByText('MC Command Center')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Turn it back on' })).toBeVisible()

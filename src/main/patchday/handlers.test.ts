@@ -274,13 +274,13 @@ async function setupEnv(options?: {
 
 describe('patchDayHandlers', () => {
   describe('readiness flag', () => {
-    it('returns not-ready on every channel by default without touching ctx', async () => {
+    it('returns not-ready on every channel when disabled without touching ctx', async () => {
       const untouchable = new Proxy({} as AppContext, {
         get(_t, prop) {
           throw new Error(`touched ctx.${String(prop)}`)
         }
       })
-      const h = patchDayHandlers(untouchable)
+      const h = patchDayHandlers(untouchable, { ready: false })
       expect((await h['patchday:state'](undefined)).ready).toBe(false)
       expect(await h['patchday:ack']({ ack: 'all-done' })).toEqual({ ok: false, refusal: { why: 'not-ready' } })
       expect(await h['patchday:set-aside-preview']({ scanId: 's' })).toEqual({ ok: false, refusal: { why: 'not-ready' } })
@@ -293,7 +293,7 @@ describe('patchDayHandlers', () => {
   })
 
   describe('patchday:state and patchday:ack (one-way coupling & episodes)', () => {
-    it('keeps patchday:state read-only and exposes updateNote + catalogCheckedFor', async () => {
+    it('keeps patchday:state read-only by default and exposes updateNote + catalogCheckedFor', async () => {
       let gateCalls = 0
       const env = await setupEnv({
         gateHook: async () => {
@@ -309,7 +309,6 @@ describe('patchDayHandlers', () => {
         hasSource: true
       }
       const h = patchDayHandlers(env.ctx, {
-        ready: true,
         checkStatus: async (): Promise<ModStatusReport> => ({
           checkedAt: '2026-12-02T19:00:00.000Z',
           gameVersion: '1.131.15.1020',

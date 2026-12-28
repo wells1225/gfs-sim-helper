@@ -4,7 +4,7 @@ import type { AutoFixPlanPreview, AutoFixRunOutcome, IsoTime } from './model.ts'
 
 // ── Navigation and the new Patch Day checklist roll out independently.
 export const HUBS_READY: boolean = true // Six-hub navigation, independent of the Patch Day checklist
-export const PATCH_DAY_READY: boolean = false // false: every patchday:* channel answers not-ready, the old PatchDayScreen shows
+export const PATCH_DAY_READY: boolean = true // Windows candidate: five-step checklist alongside the six hubs
 
 // ── The six hubs (plan §2.2). Order is the order on screen. The gear (About, key setup, updates) is not a hub.
 // Which screen sits in which hub is HUB_OF in src/renderer/shell/hubs.ts (a renderer table: Route is a renderer type).

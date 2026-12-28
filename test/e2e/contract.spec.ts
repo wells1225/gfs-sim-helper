@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { FIXES_READY } from '../../src/renderer/fixes/feature.ts'
 import type { SimsHelperApi } from '../../src/shared/ipc.ts'
-import { HUB, inOrder, launchApp, navEntry, primaryNav, setColorScheme, stubIpc } from './support/app.ts'
+import { HUB, inOrder, launchApp, navEntry, openScreen, primaryNav, setColorScheme, stubIpc } from './support/app.ts'
 
 // PR 14 changes this line again when Share saves lands (briefs/pr-14.md, contract request 9).
 const FOOTER = 'Your existing saves and households are never overwritten · A backup is made before any change'
@@ -20,6 +20,11 @@ test('launches a first run against the clean fixture with the shell and an empty
     await expect(await navEntry(running.page, 'Check-up')).toBeVisible()
     await expect(await navEntry(running.page, 'Your mods')).toHaveCount(FIXES_READY ? 1 : 0)
     await expect(await navEntry(running.page, 'History')).toHaveCount(FIXES_READY ? 1 : 0)
+    // Exercise the built renderer and real Patch Day handlers together on a clean fixture.
+    await openScreen(running.page, 'Patch Day')
+    await expect(primary.getByRole('button', { name: HUB.patchDay })).toHaveAttribute('aria-current', 'page')
+    await expect(running.page.getByRole('heading', { name: 'Patch Day', exact: true })).toBeVisible()
+    await expect(running.page.getByTestId(/^patch-day-rail-/)).toHaveCount(5)
     expect(running.consoleErrors).toEqual([])
   } finally {
     await running.close()

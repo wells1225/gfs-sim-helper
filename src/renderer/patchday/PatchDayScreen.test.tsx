@@ -76,7 +76,7 @@ function renderScreen(scan: Scan | null, answers: FakeApiAnswers = {}): FakeApi 
     <ApiProvider value={api}>
       <SessionProvider initialScan={scan}>
         <NavProvider initial={{ screen: 'patch-day' }}>
-          <PatchDayScreen />
+          <PatchDayScreen ready={false} />
           <Route />
         </NavProvider>
       </SessionProvider>

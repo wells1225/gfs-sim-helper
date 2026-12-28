@@ -527,9 +527,9 @@ const PATCHDAY_CHANNELS = [
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 describe('v0.11.0 contract (docs/plan/v0.11.0-patch-day.md)', () => {
-  it('C1: ships hubs with the Patch Day checklist off, and model.ts re-exports both', () => {
-    expect([HUBS_READY, PATCH_DAY_READY]).toEqual([true, false])
-    expect([model.HUBS_READY, model.PATCH_DAY_READY]).toEqual([true, false])
+  it('C1: enables both hubs and the Patch Day checklist for Windows testing, and model.ts re-exports both', () => {
+    expect([HUBS_READY, PATCH_DAY_READY]).toEqual([true, true])
+    expect([model.HUBS_READY, model.PATCH_DAY_READY]).toEqual([true, true])
   })
 
   it('C2: keeps WriteRequest["reason"], WRITE_ZONES and GUARDED_ZONES in gate.ts unchanged', async () => {
@@ -676,8 +676,8 @@ describe('v0.11.0 contract (docs/plan/v0.11.0-patch-day.md)', () => {
     expect(INVOKE_CHANNELS).not.toContain('patchday:catalog-note')
   })
 
-  it('C10: answers not-ready on every patchday channel without touching any port', async () => {
-    const handlers = patchDayHandlers(untouchableContext())
+  it('C10: when disabled, answers not-ready on every patchday channel without touching any port', async () => {
+    const handlers = patchDayHandlers(untouchableContext(), { ready: false })
     const state = await handlers['patchday:state'](undefined)
     expect(state).toEqual({
       ready: false,

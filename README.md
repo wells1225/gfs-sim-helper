@@ -18,8 +18,9 @@ furniture for your Sims.
 
 Check-up reads your mods and recent crash logs on your PC. It changes nothing in your game folder.
 
-These steps work in version 0.9.0. The next version adds **Start guided setup** on the welcome screen
-and **Check my game** on the home screen.
+These steps work in version 0.9.0. In the 0.12.0 Windows preview, you can also choose **Start guided setup**
+on the welcome screen or **Check my game** under **Home**. After an update, open **Patch Day**.
+Find your downloads under **Mods & CC** and your save copies under **Saves**.
 
 **Save and close The Sims 4** before applying a fix, undoing a change, making an item, or installing it.
 
@@ -31,8 +32,9 @@ To reverse a guided fix, open **History** and choose **Undo this fix** if availa
 
 ## Make a lamp without an account
 
-Open **Make furniture** and click **Start building** under **Build your own**. Choose **Table lamp**,
-pick the parts and colors, then click **Make my design**. Your design stays on your PC.
+Open **Make furniture** (under **Create** in the Windows preview). Click **Start building** under
+**Build your own**. Choose **Table lamp**, pick the parts and colors, then click **Make my design**.
+Your design stays on your PC.
 Click **Add to my game** to install it. To remove it, open **History** and click **Undo** next to
 your lamp's name.
 
