@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Studio3dProject } from '../../../shared/model.ts'
 import { ApiProvider } from '../../api.tsx'
@@ -54,6 +55,32 @@ describe('Creations', () => {
     cleanup()
     show({ ...project('describe'), status: 'building' })
     expect(screen.queryByRole('button', { name: 'Add to my game' })).toBeNull()
+  })
+
+  it.each([false, true])('returns keyboard focus to the refusal unless she moved away (moved: %s)', async (moved) => {
+    const user = userEvent.setup()
+    let finish!: () => void
+    const api = fakeApi({
+      'studio3d:install': () => new Promise((resolve) => {
+        finish = () => resolve({ status: 'refused', refusal: { why: 'not-started' } })
+      })
+    })
+    render(
+      <ApiProvider value={api}>
+        <Creations projects={[project('picture')]} openId={null} onOpen={() => {}} onChanged={() => {}} />
+        <input aria-label="Next idea" />
+      </ApiProvider>
+    )
+    const next = screen.getByRole('textbox', { name: 'Next idea' })
+    screen.getByRole('button', { name: 'Add to my game' }).focus()
+    await user.keyboard('{Enter}')
+    if (moved) await user.type(next, 'Lamp')
+    await act(async () => finish())
+    const alert = screen.getByRole('alert')
+    expect(moved ? next : alert).toHaveFocus()
+    expect(alert).toHaveAccessibleName("That didn't go through")
+    expect(alert).toHaveAccessibleDescription(/Your mods are just as they were/)
+    expect(api.calls.filter((call) => call.channel === 'studio3d:install')).toHaveLength(1)
   })
 
   it('shares a busy guard across cards so installing one blocks installing another', () => {

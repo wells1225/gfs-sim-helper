@@ -86,16 +86,26 @@ describe('DescribeMode', () => {
       'studio3d:qa-sheet': () => (++round === 1 ? { status: 'needs-qa', jobId: 's3d-1', projectId: PROJECT_ID, round: 2 } : { status: 'ready', project: project() })
     })
     await user.type(screen.getByLabelText('2. Describe it'), 'A tall blue vase')
+    await user.type(screen.getByLabelText('3. Name your creation'), 'My blue vase')
     await user.click(screen.getByRole('button', { name: 'See what will be sent' }))
 
     const box = await screen.findByTestId('describe-preview')
     expect(box).toHaveTextContent('A tall blue vase')
     expect(box).toHaveTextContent('$1.37')
+    expect(box).toHaveTextContent(/estimated maximum.*\$1\.37.*checks and fixes/i)
+    expect(box).toHaveTextContent('$4 per creation')
+    expect(box).toHaveTextContent(/kind of object.*size limits.*building rules/i)
+    expect(box).toHaveTextContent(/up to two checks.*four views/i)
+    expect(box).toHaveTextContent(/code.*feedback/i)
+    expect(box).toHaveTextContent(/nothing from your game folder is sent/i)
+    expect(box).not.toHaveTextContent(/only your words/i)
     expect(api.calls.some((c) => c.channel === 'studio3d:create')).toBe(false)
     expect(document.body.textContent ?? '').not.toMatch(FORBIDDEN_HER_JARGON)
 
     await user.click(screen.getByRole('button', { name: 'Create it' }))
     await waitFor(() => expect(created).toEqual([PROJECT_ID]))
+    expect(screen.getByLabelText('2. Describe it')).toHaveValue('')
+    expect(screen.getByLabelText('3. Name your creation')).toHaveValue('')
 
     const sent = api.calls.filter((c) => c.channel === 'studio3d:qa-sheet').map((c) => c.req as { jobId: string; round: number; png: Uint8Array })
     expect(sent.map((one) => [one.jobId, one.round])).toEqual([
