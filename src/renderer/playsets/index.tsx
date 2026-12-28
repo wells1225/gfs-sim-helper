@@ -312,8 +312,16 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   useEffect(() => {
     if (busy || !focusAction) return
     const next = newName.trim() ? saveButton.current : modsButton.current
-    const action = recovery.current?.querySelector('button') ?? next
+    const card = recovery.current
+    const action = card?.querySelector('button') ?? next
     action?.focus()
+    // Native focus can leave the folder path above the viewport. Keep the button in view if the card is too tall.
+    if (card) {
+      const { top, bottom, height } = card.getBoundingClientRect()
+      if (height <= window.innerHeight && (top < 0 || bottom > window.innerHeight)) {
+        card.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+      }
+    }
     setFocusAction(false)
   }, [busy, focusAction, newName])
 
