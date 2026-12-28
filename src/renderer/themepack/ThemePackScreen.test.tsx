@@ -182,6 +182,25 @@ describe('ThemePackScreen', () => {
     expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
   })
 
+  it('lets her close the picker without endorsing or saving the only remaining folder', async () => {
+    const user = userEvent.setup()
+    const path = 'C:/Documents/Electronic Arts/The Sims 4'
+    const api = renderScreen({
+      'themepack:list': [pack()],
+      'themepack:install': { status: 'refused', refusal: { why: 'backup', reason: 'sims-folder-missing' } },
+      'locate:run': { game: null, gameRunning: 'not-running', folders: [{ path, inOneDrive: false, newestFileAt: new Date() }] }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add to my game' }))
+    await user.click(await screen.findByRole('button', { name: 'Choose your game folder' }))
+    expect(await screen.findByText(path)).toBeVisible()
+    expect(screen.queryByText('Most recently used')).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(callsTo(api, 'settings:update')).toEqual([])
+    expect(callsTo(api, 'themepack:install')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Add to my game' })).toBeEnabled()
+  })
+
   it('adds a ready pack to her game and then points her to Undo in History', async () => {
     const user = userEvent.setup()
     const done: FixOutcome = { status: 'done', entry: sampleJournalEntry({ id: 'entry-1', action: 'install-mod' }) }
