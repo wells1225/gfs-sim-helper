@@ -490,6 +490,50 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     expect(screen.getByRole('switch', { name: 'Turn BuildBuy back on' })).toBeEnabled()
   })
 
+  it.each(['mouse', 'keyboard', 'search'])('handles an off-screen refusal from toast Undo: %s', async (source) => {
+    const undo = pending<FixOutcome>()
+    const fake = api({
+      'fix:apply': { status: 'done', entry: cas },
+      'scan:run': fresh('aside', 'dir:cas'),
+      'journal:undo': () => undo.promise
+    })
+    const user = open(fake)
+    const search = await screen.findByRole('searchbox')
+    await user.type(search, 'CAS')
+    await user.click(screen.getByRole('switch', { name: 'Set CAS aside' }))
+    const action = await screen.findByRole('button', { name: 'Undo' })
+    if (source === 'keyboard') {
+      action.focus()
+      await user.keyboard('{Enter}')
+    } else {
+      await user.click(action)
+    }
+    expect(action).toHaveFocus()
+    if (source === 'search') await user.click(search)
+
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, window.innerHeight + 200, 400, 140))
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    try {
+      await act(async () => undo.resolve({ status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } }))
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('The Sims 4 is still open')
+      expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+      if (source === 'search') {
+        expect(search).toHaveFocus()
+        expect(scroll).not.toHaveBeenCalled()
+      } else {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+        expect(scroll.mock.contexts[0]).toBe(alert)
+        expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+      }
+      expect(fake.calls.filter((c) => c.channel === 'journal:undo')).toHaveLength(1)
+    } finally {
+      scroll.mockRestore()
+      measure.mockRestore()
+    }
+  })
+
   it.each([
     ['game-running', 'Set CAS aside'],
     ['game-state-unknown', 'Set CAS aside'],

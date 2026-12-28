@@ -121,6 +121,7 @@ export function ModsScreen() {
   const recoveryRef = useRef<HTMLButtonElement>(null)
   const refusalRef = useRef<HTMLDivElement>(null)
   const focusAfterRef = useRef<string | null>(null)
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null)
 
   useLayoutEffect(() => {
     mountedRef.current = true
@@ -168,6 +169,7 @@ export function ModsScreen() {
     if (scan && !sameFolder(scan.folder.path, previous?.folder.path ?? '')) {
       dismissModUndos()
       focusAfterRef.current = null
+      undoButtonRef.current = null
       setDisabled([])
       setGroupEntries([])
       setRefusalState(null)
@@ -187,16 +189,19 @@ export function ModsScreen() {
     if (target === null || busyGroupId !== null || loading) return
     focusAfterRef.current = null
     const active = document.activeElement
+    // Sonner keeps the clicked Undo focused while it fades. Only that button belongs to this refusal.
+    const fromUndo = refusalState !== null && active === undoButtonRef.current
+    undoButtonRef.current = null
     // Some runtimes leave focus on the now-disabled switch. Respect a move to any usable control.
-    if (active && active !== document.body && !active.matches(':disabled')) return
+    if (active && active !== document.body && !active.matches(':disabled') && !fromUndo) return
     if (recoveryRef.current && (stale || refreshFailed)) {
       recoveryRef.current.focus()
       return
     }
     const control = target ? document.getElementById(`mods-control-${target}`) : null
-    if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus()
+    if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus({ preventScroll: fromUndo })
     else headingRef.current?.focus()
-  }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed])
+  }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed, refusalState])
 
   // Reveal a new refusal once, without moving focus to Try again or following later filter changes.
   useEffect(() => {
@@ -446,6 +451,7 @@ export function ModsScreen() {
               return
             }
             if (!latest.current.disabled.some((d) => d.entryId === entry.id)) return
+            undoButtonRef.current = event.currentTarget
             void toggleGroup({ ...item, targetEnabled: true, entryId: entry.id })
           }
         }
