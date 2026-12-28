@@ -57,8 +57,8 @@ export const CANNOT_MAKE_EXAMPLES: readonly { title: string; detail: string }[] 
     detail: 'New outfits, shoes, hairstyles, eyelashes, skin overlays, or body presets.'
   },
   {
-    title: 'Furniture and color swatches',
-    detail: 'New Build/Buy items, wallpaper, flooring, or recolors of existing items.'
+    title: 'Custom finishes',
+    detail: 'Wallpaper, flooring, or recolors of existing custom content.'
   },
   {
     title: 'Custom poses and animations',
