@@ -438,7 +438,7 @@ export function HistoryScreen() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <span className="text-[0.9375rem] font-semibold text-foreground">
+                      <span className="text-[0.9375rem] font-semibold wrap-anywhere text-foreground">
                         {entry.summary}
                       </span>
                       <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
@@ -494,7 +494,7 @@ export function HistoryScreen() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col items-end gap-2">
                       {!row.allUndone && row.canUndoCount > 0 && (
                         <Button
                           variant="outline"
@@ -530,15 +530,15 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                            className="flex items-center justify-between gap-2 text-sm outline-hidden"
                           >
-                            <div className="flex flex-col gap-0.5">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                               <span className="font-medium text-foreground">{entry.summary}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatEntryTimestamp(entry.at)}
                               </span>
                             </div>
-                            <div>{renderEntryStatus(entry)}</div>
+                            <div className="shrink-0">{renderEntryStatus(entry)}</div>
                           </div>
                         ))}
                       </div>
@@ -604,9 +604,9 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                            className="flex items-center justify-between gap-2 text-sm outline-hidden"
                           >
-                            <div className="flex flex-col gap-0.5">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                               <span className="font-medium text-foreground">{entry.summary}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatEntryTimestamp(entry.at)}
@@ -615,7 +615,7 @@ export function HistoryScreen() {
                                   : ''}
                               </span>
                             </div>
-                            <div>{renderEntryStatus(entry)}</div>
+                            <div className="shrink-0">{renderEntryStatus(entry)}</div>
                           </div>
                         ))}
                       </div>
@@ -686,16 +686,16 @@ export function HistoryScreen() {
                           key={entry.id}
                           id={`history-entry-${entry.id}`}
                           tabIndex={-1}
-                          className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                          className="flex items-center justify-between gap-2 text-sm outline-hidden"
                         >
-                          <div className="flex flex-col gap-0.5">
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                             <span className="font-medium text-foreground">{entry.summary}</span>
                             <span className="text-muted-foreground tabular-nums">
                               {entry.origin.by === 'fifty-fifty' ? `Round ${entry.origin.round} · ` : ''}
                               {formatEntryTimestamp(entry.at)}
                             </span>
                           </div>
-                          <div>{renderEntryStatus(entry)}</div>
+                          <div className="shrink-0">{renderEntryStatus(entry)}</div>
                         </div>
                       ))}
                     </div>

@@ -1,15 +1,29 @@
-import type { CSSProperties } from 'react'
-import { Toaster as Sonner, type ToasterProps } from 'sonner'
+import { useEffect, useState, type CSSProperties } from 'react'
+import { Toaster as Sonner, useSonner, type ToasterProps } from 'sonner'
 import { cn } from '@/lib/utils'
 import { useOptionalNav } from '../../nav.tsx'
 
 export function Toaster({ className, ...props }: ToasterProps) {
   const screen = useOptionalNav()?.route.screen
+  const listScreen = screen === 'history' || screen === 'mods'
+  const { toasts } = useSonner()
+  const [hadAction, setHadAction] = useState(false)
+
+  // Keep the confirmation in place when the last Undo expires or is clicked.
+  useEffect(() => {
+    if (!toasts.length) setHadAction(false)
+    else if (toasts.some((item) => item.action || item.cancel)) setHadAction(true)
+  }, [toasts])
+
   return (
     <Sonner
       theme="system"
       position="bottom-right"
-      className={cn((screen === 'history' || screen === 'mods') && 'toast-clear-row-actions', className)}
+      className={cn(
+        (listScreen || screen === 'check-up') && 'toast-fix-width',
+        listScreen && hadAction && 'toast-clear-row-actions',
+        className
+      )}
       duration={5000}
       toastOptions={{
         classNames: {
