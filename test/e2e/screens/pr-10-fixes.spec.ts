@@ -499,10 +499,12 @@ for (const front of ['Undo', 'read-only', 'edge']) {
         start = toasts.filter({ hasText: 'Put Wicked Wardrobe back in Mods' })
         await expect(start.getByRole('button')).toHaveCount(0)
       }
-      // Hover must belong to this Electron window when several installed app tests share a desktop.
       await page.bringToFront()
       await expect(older).toHaveAttribute('data-expanded', 'false')
       await expect(start).toHaveCSS('opacity', '1')
+      // The card can still be sliding into place after its button has reached full opacity.
+      const frontToast = front === 'read-only' ? start : newer
+      await expect.poll(() => frontToast.evaluate((toast) => toast.getAnimations().length)).toBe(0)
       const from = (await start.boundingBox())!
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
       await expect(older).toHaveAttribute('data-expanded', 'true')
