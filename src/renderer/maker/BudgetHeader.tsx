@@ -30,7 +30,7 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Make a mod</h1>
           <p className="text-[0.9375rem] text-muted-foreground">
-            AI gameplay mods require a separate Claude API key and can cost money. Sims Helper checks each mod for
+            AI gameplay mods need a separate Claude API key and can cost money. Sims Helper checks each mod for
             safety and makes a backup before installing.
           </p>
         </div>

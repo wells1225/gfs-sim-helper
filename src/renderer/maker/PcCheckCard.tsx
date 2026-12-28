@@ -42,7 +42,10 @@ export function PcCheckCard({ prompt, disabled, onOpen, onSetup }: PcCheckCardPr
             Shorten your idea to {DESCRIBE_WORDS_AT_MOST.toLocaleString()} characters or fewer so it fits in Describe it.
           </p>
         ) : prompt ? (
-          <p className="text-muted-foreground">Your idea opens in Describe it. Nothing is sent or charged when you open it.</p>
+          <p className="text-muted-foreground">
+            Your idea opens in <strong>Describe it</strong>. Nothing is sent or charged when you open it.
+            Creating with Claude is optional and can cost money.
+          </p>
         ) : (
           <p className="text-muted-foreground">PC setup is for extra 3D tools. Nothing downloads automatically.</p>
         )}

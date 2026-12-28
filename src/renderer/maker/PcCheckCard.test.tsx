@@ -46,6 +46,8 @@ describe('PcCheckCard', () => {
   it('leaves recommendations and installation to setup even for a previously checked PC', async () => {
     const user = userEvent.setup()
     const lastCheck = sampleStudio3dPcCheck({ installSizeLabel: '11 GB' })
+    expect(lastCheck.summary).toMatch(/optional 3D tools.*Make furniture/i)
+    expect(lastCheck.summary).not.toMatch(/next update/i)
     const { api, onSetup, onOpen } = renderCard({ 'studio3d:pc-status': { lastCheck } })
     expect(document.body.textContent).not.toContain(lastCheck.summary)
     expect(document.body.textContent).not.toMatch(/11 GB|install all|check again|next update/i)
