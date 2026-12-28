@@ -11,10 +11,9 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
-  Wand2,
-  Box
+  Wand2
 } from 'lucide-react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import type {
   MakerAskTylerReason,
   MakerBuildFailure,
@@ -71,8 +70,7 @@ export interface BuildModCardProps {
   onInstall(project: MakerProject): void
   onOpenKeySetup(): void
   onAskTyler(): void
-  /** v0.6.0 (PR 3D-8): open the 3D Creator with her words when the idea is an object it makes. */
-  onOpen3dCreator?(): void
+  furnitureOption?: ReactNode
 }
 
 export function BuildModCard({
@@ -96,7 +94,7 @@ export function BuildModCard({
   onInstall,
   onOpenKeySetup,
   onAskTyler,
-  onOpen3dCreator
+  furnitureOption
 }: BuildModCardProps) {
   const charLength = countChars(prompt)
   const overLimit = charLength > MAX_MOD_PROMPT_CHARS
@@ -232,8 +230,8 @@ export function BuildModCard({
                   </div>
                 </div>
                 <p className="mt-2.5 text-xs text-muted-foreground">
-                  Not sure which one your idea is? Type it in anyway. Sims Helper checks it before anything is sent and
-                  offers to send it to Tyler if it needs visual tools.
+                  {furnitureOption && 'For chairs, tables, lamps and decor, try Build your own in Make furniture. '}
+                  Unsure about an idea? Preview it before sending anything.
                 </p>
               </AccordionContent>
             </AccordionItem>
@@ -267,7 +265,37 @@ export function BuildModCard({
     )
   }
 
+  const suggestsFurniture =
+    (buildStep.phase === 'preview' &&
+      buildStep.preview.eligibility.kind === 'ask-tyler' &&
+      buildStep.preview.eligibility.why === 'use-3d-creator') ||
+    (buildStep.phase === 'ask-tyler' && buildStep.why === 'use-3d-creator')
+
+  // A local suggestion has no outgoing message or price to preview.
+  if (suggestsFurniture && furnitureOption) {
+    return (
+      <Card className="gap-3 p-5">
+        <CardHeader className="p-0">
+          <CardTitle>Try the furniture builder</CardTitle>
+          <CardDescription>This sounds like furniture or decor. Nothing has been sent or charged.</CardDescription>
+        </CardHeader>
+        {furnitureOption}
+        <CardFooter className="flex-wrap gap-2 p-0">
+          <Button variant="outline" size="sm" disabled={isActionBusy} onClick={onEditIdea}>
+            <Pencil className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Edit idea
+          </Button>
+          <Button variant="outline" size="sm" disabled={isActionBusy} onClick={onAskTyler}>
+            <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Ask Tyler instead
+          </Button>
+        </CardFooter>
+      </Card>
+    )
+  }
+
   if (buildStep.phase === 'preview') {
+    const { eligibility } = buildStep.preview
     return (
       <Card className="gap-4 p-5">
         <CardHeader className="gap-2 p-0">
@@ -301,30 +329,19 @@ export function BuildModCard({
             )
           })()}
 
-          {buildStep.preview.eligibility.kind === 'ask-tyler' && (
+          {eligibility.kind === 'ask-tyler' && (
             <Alert variant="info">
               <div className="flex items-start gap-2.5">
                 <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <div className="flex flex-1 flex-col gap-2">
-                  <AlertTitle>{buildStep.preview.eligibility.why === 'use-3d-creator' ? 'Make this in the 3D Creator' : 'Ask Tyler for this one'}</AlertTitle>
-                  <AlertDescription>{buildStep.preview.eligibility.message}</AlertDescription>
+                  <AlertTitle>Ask Tyler for this one</AlertTitle>
+                  <AlertDescription>{eligibility.message}</AlertDescription>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator && (
-                      <Button size="sm" onClick={onOpen3dCreator}>
-                        <Box className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                        Open the 3D Creator
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant={buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator ? 'outline' : 'default'}
-                      className={buildStep.preview.eligibility.why === 'use-3d-creator' && onOpen3dCreator ? 'bg-card text-foreground' : undefined}
-                      onClick={onAskTyler}
-                    >
+                    <Button size="sm" onClick={onAskTyler}>
                       <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                       Ask Tyler instead
                     </Button>
-                    {buildStep.preview.eligibility.why === 'no-key' && (
+                    {eligibility.why === 'no-key' && (
                       <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                         <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
                         Open Key Setup
@@ -353,7 +370,7 @@ export function BuildModCard({
             Edit idea
           </Button>
 
-          {buildStep.preview.eligibility.kind === 'ok' && !budgetDamaged && (
+          {eligibility.kind === 'ok' && !budgetDamaged && (
             <Button size="lg" disabled={isActionBusy} onClick={() => onBuild(buildStep.preview)}>
               {buildStep.building ? (
                 <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
@@ -425,15 +442,9 @@ export function BuildModCard({
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div className="flex flex-1 flex-col gap-2">
-              <AlertTitle>{buildStep.why === 'use-3d-creator' ? 'Make this in the 3D Creator' : 'Send this idea to Tyler instead'}</AlertTitle>
+              <AlertTitle>Send this idea to Tyler instead</AlertTitle>
               <AlertDescription>{buildStep.message}</AlertDescription>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                {buildStep.why === 'use-3d-creator' && onOpen3dCreator && (
-                  <Button size="sm" onClick={onOpen3dCreator}>
-                    <Box className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                    Open the 3D Creator
-                  </Button>
-                )}
                 <Button size="sm" onClick={onAskTyler}>
                   <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Ask Tyler instead
