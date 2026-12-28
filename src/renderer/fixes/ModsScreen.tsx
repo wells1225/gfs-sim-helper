@@ -451,7 +451,16 @@ export function ModsScreen() {
               return
             }
             if (!latest.current.disabled.some((d) => d.entryId === entry.id)) return
-            undoButtonRef.current = event.currentTarget
+            const button = event.currentTarget
+            if (document.activeElement === button) {
+              // Let Sonner restore its previous control now, before the player can move elsewhere.
+              // Re-enter Undo from the body so its later blur or dismissal has no focus target to restore.
+              button.blur()
+              const restored = document.activeElement
+              if (restored instanceof HTMLElement && restored !== document.body) restored.blur()
+              button.focus({ preventScroll: true })
+            }
+            undoButtonRef.current = button
             void toggleGroup({ ...item, targetEnabled: true, entryId: entry.id })
           }
         }

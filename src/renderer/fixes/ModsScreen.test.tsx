@@ -534,6 +534,66 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     }
   })
 
+  it.each(['prior search', 'after dismissal', 'older toast', 'return to search'])(
+    'distinguishes earlier focus from a move after toast Undo: %s',
+    async (scenario) => {
+      const undo = pending<FixOutcome>()
+      const scans = [fresh('first', 'dir:cas'), fresh('second', 'dir:cas', 'dir:buildbuy')]
+      const fake = api({
+        'fix:apply': (req) => ({ status: 'done', entry: req.via === 'group' && req.groupId === 'dir:cas' ? cas : build }),
+        'scan:run': () => scans.shift()!,
+        'journal:undo': () => undo.promise
+      })
+      const user = open(fake)
+      await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+      const action = await screen.findByRole('button', { name: 'Undo' })
+      const search = screen.getByRole('searchbox')
+      if (scenario === 'older toast') {
+        await user.click(screen.getByRole('switch', { name: 'Set BuildBuy aside' }))
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(2))
+      } else {
+        await user.type(search, 'CAS')
+      }
+      const prior = scenario === 'older toast' ? screen.getByRole('switch', { name: 'Turn BuildBuy back on' }) : search
+      expect(prior).toHaveFocus()
+      if (scenario === 'prior search') {
+        action.focus()
+        await user.keyboard('{Enter}')
+      } else {
+        await user.click(action)
+      }
+
+      // Chromium can drop the switch focus request if Sonner refocuses the old control during blur.
+      const restorePrior = vi.spyOn(prior, 'focus')
+      const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, window.innerHeight + 10, 400, 140))
+      const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+      try {
+        if (scenario === 'after dismissal') await waitFor(() => expect(action).not.toBeInTheDocument())
+        if (scenario === 'return to search') await user.click(search)
+        await act(async () => undo.resolve({
+          status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } }
+        }))
+        const alert = screen.getByRole('alert')
+        if (scenario === 'return to search') {
+          expect(search).toHaveFocus()
+          expect(scroll).not.toHaveBeenCalled()
+        } else {
+          expect(restorePrior).not.toHaveBeenCalled()
+          expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+          expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+          expect(scroll.mock.contexts[0]).toBe(alert)
+        }
+        expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus()
+        expect(fake.calls.filter((c) => c.channel === 'journal:undo').map((c) => c.req)).toEqual([{ entryId: cas.id }])
+      } finally {
+        scroll.mockRestore()
+        measure.mockRestore()
+        restorePrior.mockRestore()
+      }
+    }
+  )
+
   it.each([
     ['game-running', 'Set CAS aside'],
     ['game-state-unknown', 'Set CAS aside'],
