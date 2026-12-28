@@ -1,11 +1,15 @@
 import type { CSSProperties } from 'react'
 import { Toaster as Sonner, type ToasterProps } from 'sonner'
+import { cn } from '@/lib/utils'
+import { useOptionalNav } from '../../nav.tsx'
 
-export function Toaster({ ...props }: ToasterProps) {
+export function Toaster({ className, ...props }: ToasterProps) {
+  const screen = useOptionalNav()?.route.screen
   return (
     <Sonner
       theme="system"
       position="bottom-right"
+      className={cn((screen === 'history' || screen === 'mods') && 'toast-clear-row-actions', className)}
       duration={5000}
       toastOptions={{
         classNames: {
