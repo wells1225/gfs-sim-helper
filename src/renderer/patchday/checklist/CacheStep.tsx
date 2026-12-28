@@ -26,6 +26,8 @@ export type CacheStepResult =
 
 export interface CacheStepProps {
   step: PatchDayStep
+  episodeOpen: boolean
+  skipRefused: boolean
   isNext: boolean
   hasScan: boolean
   cacheFindingId: string | null
@@ -39,6 +41,8 @@ export interface CacheStepProps {
 
 export function CacheStep({
   step,
+  episodeOpen,
+  skipRefused,
   isNext,
   hasScan,
   cacheFindingId,
@@ -71,6 +75,11 @@ export function CacheStep({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-3">
+        {skipRefused && (
+          <Alert variant="warn">
+            <AlertDescription>{PATCH_DAY_COPY.finishRefused}</AlertDescription>
+          </Alert>
+        )}
         {result && result.kind === 'done' && (
           <Alert variant="ok">
             <div className="flex items-start gap-2.5">
@@ -159,9 +168,11 @@ export function CacheStep({
                   </Button>
                 )
               )}
-              <Button variant="outline" disabled={isBusy || loadFailed} onClick={() => void onSkipCaches()}>
-                {PATCH_DAY_COPY.skipStepButton}
-              </Button>
+              {episodeOpen && (
+                <Button variant="outline" disabled={isBusy || loadFailed} onClick={() => void onSkipCaches()}>
+                  {PATCH_DAY_COPY.skipStepButton}
+                </Button>
+              )}
             </div>
           </div>
         )}

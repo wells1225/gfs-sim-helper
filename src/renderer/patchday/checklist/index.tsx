@@ -1,6 +1,6 @@
 // v0.11.0 Patch Day checklist (docs/plan/v0.11.0-patch-day.md).
 import { AlertTriangle, ChevronDown, ChevronUp, Info, Loader2, ShieldCheck } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import {
   PATCH_DAY_COPY,
   STEP_STATUS_CHIP,
@@ -21,6 +21,7 @@ import { ChecklistRail } from './ChecklistRail.tsx'
 import { PlayStep } from './PlayStep.tsx'
 import { PutBackStep } from './PutBackStep.tsx'
 import { SetAsideStep } from './SetAsideStep.tsx'
+import { NextStepButton, StepSection } from './StepNavigation.tsx'
 import { UpdateNoteBanner } from './UpdateNoteBanner.tsx'
 import { usePatchDayChecklist } from './usePatchDayChecklist.ts'
 
@@ -31,6 +32,7 @@ export interface PatchDayChecklistProps {
 
 export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklistProps = {}): ReactNode {
   const { go } = useNav()
+  const stepPrefix = useId()
   const [scopeOpen, setScopeOpen] = useState(true)
   const [showFinishedSteps, setShowFinishedSteps] = useState(false)
 
@@ -43,9 +45,11 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     steps,
     savesStep,
     setAsideStep,
+    setAsideOptional,
     cacheStep,
     playStep,
-    nextStepId,
+    putBackStep,
+    nextStepId: nextPendingStep,
     waitForEa,
     waiting,
     loading,
@@ -68,7 +72,9 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
     undoNotice,
     cacheResult,
     openPageNotice,
+    noteLinkFailed,
     finishRefused,
+    skipRefused,
     waitingNotice,
     waitingBusyId,
     confirmClear,
@@ -170,14 +176,31 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   const episodeOpen = effectiveState.episode !== null && effectiveState.episode.closedAt === null
   const isFinished = phase === 'finished'
   const isNoGame = phase === 'no-game'
-  const savesDone = savesStep.state === 'done' || savesStep.state === 'not-needed'
+  const stepsVisible = !isNoGame && (!isFinished || showFinishedSteps)
+  const canJump = stepsVisible && !loadFailed
+  const nextStepId = canJump ? nextPendingStep : null
+  // Discard pending confirmations if the check-up, episode or cache finding changes.
+  const cacheContext = `${scan?.id}:${effectiveState.gameVersion}:${episodeOpen}:${cacheFindingId}:${cacheStep.state}:${loadFailed}`
+  const nothingToCopy = savesStep.state === 'not-needed'
+  const interruptedSetAside = putBackStep.blockedBy === 'set-aside'
+  const savesDone = savesStep.state === 'done' || nothingToCopy
+  // Patch Guard's session state can outlive the folder that made the copy.
+  const copy = guardState.autoSaveCopy
+  const checkedInSession =
+    copy.status === 'done' && copy.result.kind === 'done' && copy.result.copy.status === 'checked'
+  const showSessionCopy = !savesDone && (!checkedInSession || !effectiveState.episode)
 
   return (
     <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
-        <p className="text-[0.9375rem] text-muted-foreground" data-testid="patch-day-phase-line">
-          {phaseLine(effectiveState)}
+        {nextStepId && <NextStepButton prefix={stepPrefix} step={nextStepId} />}
+        <p className="basis-full text-[0.9375rem] text-muted-foreground" data-testid="patch-day-phase-line">
+          {interruptedSetAside
+            ? 'A mod change needs attention. Open History to check it.'
+            : episodeOpen && setAsideOptional && !nextStepId
+              ? `If the game went well, choose “${PATCH_DAY_COPY.allDoneButton}” in step 4.`
+              : phaseLine(effectiveState)}
         </p>
       </div>
 
@@ -199,7 +222,12 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
       )}
 
       {effectiveState.note && (
-        <UpdateNoteBanner note={effectiveState.note} disabled={isBusy} onOpenSource={handleOpenNoteSource} />
+        <UpdateNoteBanner
+          note={effectiveState.note}
+          disabled={isBusy}
+          linkFailed={noteLinkFailed}
+          onOpenSource={handleOpenNoteSource}
+        />
       )}
 
       {freshnessNote && (
@@ -220,6 +248,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
           <Button
             size="sm"
             variant="ghost"
+            aria-label={PATCH_DAY_COPY.scopeHeading}
             aria-expanded={scopeOpen}
             onClick={() => setScopeOpen((open) => !open)}
           >
@@ -239,8 +268,10 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
       </Card>
 
       <ChecklistRail
+        targetPrefix={canJump ? stepPrefix : undefined}
         steps={steps}
         nextStepId={nextStepId}
+        setAsideOptional={setAsideOptional}
         setAsideCount={preview?.rows.length}
         waitingCount={waiting.length}
       />
@@ -266,102 +297,123 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
             </div>
           )}
 
-          {(!isFinished || showFinishedSteps) && (
+          {stepsVisible && (
             <div className="flex flex-col gap-5">
-              <SaveCopyStepCard
-                step={null}
-                testId="patch-day-step-saves-copied"
-                title={stepTitle('saves-copied', savesStep.state)}
-                description={PATCH_DAY_COPY.savesCopiedDescription}
-                badge={
-                  <>
-                    {nextStepId === 'saves-copied' && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
-                    <Badge variant={savesStep.state === 'done' ? 'ok' : savesStep.state === 'not-yet' ? 'info' : 'secondary'}>
-                      {STEP_STATUS_CHIP[savesStep.state]}
-                    </Badge>
-                  </>
-                }
-                doneAlready={savesStep.state === 'done'}
-                doneAt={savesStep.at}
-                showIdleButton={savesStep.state === 'not-yet'}
-                idleButtonLabel={PATCH_DAY_COPY.copyNowButton}
-                disabled={isBusy || loadFailed || !store}
-                autoSaveCopy={guardState.autoSaveCopy}
-                onRetry={retrySaveCopy}
-              />
+              <StepSection prefix={stepPrefix} step="saves-copied">
+                <SaveCopyStepCard
+                  step={null}
+                  testId="patch-day-step-saves-copied"
+                  title={nothingToCopy ? 'Nothing to copy' : stepTitle('saves-copied', savesStep.state)}
+                  description={nothingToCopy ? 'No saves or households were found to copy.' : PATCH_DAY_COPY.savesCopiedDescription}
+                  badge={
+                    <>
+                      {nextStepId === 'saves-copied' && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
+                      <Badge variant={savesStep.state === 'done' ? 'ok' : savesStep.state === 'not-yet' ? 'info' : 'secondary'}>
+                        {STEP_STATUS_CHIP[savesStep.state]}
+                      </Badge>
+                    </>
+                  }
+                  doneAlready={savesStep.state === 'done'}
+                  doneAt={savesStep.at}
+                  showIdleButton={savesStep.state === 'not-yet'}
+                  idleButtonLabel={PATCH_DAY_COPY.copyNowButton}
+                  disabled={isBusy || loadFailed || !store}
+                  autoSaveCopy={showSessionCopy ? copy : { status: 'idle' }}
+                  onRetry={retrySaveCopy}
+                />
+              </StepSection>
 
-              <SetAsideStep
-                step={setAsideStep}
-                isNext={nextStepId === 'set-aside'}
-                hasScan={scan !== null}
-                gameVersion={effectiveState.gameVersion}
-                savesCopied={savesDone}
-                waitForEa={waitForEa}
-                otherCount={otherCount}
-                preview={preview}
-                previewLoading={previewLoading}
-                previewRefusal={previewRefusal}
-                selectedStepIds={selectedStepIds}
-                isBusy={isBusy}
-                setAsideBusy={setAsideBusy}
-                undoBusy={undoBusy}
-                progress={progress}
-                loadFailed={loadFailed}
-                result={setAsideResult}
-                undoNotice={undoNotice}
-                openPageNotice={openPageNotice}
-                onToggleRow={toggleRow}
-                onConfirmSetAside={handleConfirmSetAside}
-                onUndoAll={handleUndoAll}
-                onSkipSetAside={handleSkipSetAside}
-                onRefreshPreview={refreshPreview}
-                onOpenPage={handleOpenRowPage}
-              />
+              <StepSection prefix={stepPrefix} step="set-aside">
+                <SetAsideStep
+                  interrupted={interruptedSetAside}
+                  hasWaitingMods={waiting.length > 0}
+                  episodeOpen={episodeOpen}
+                  skipRefused={skipRefused === 'skip-set-aside'}
+                  step={setAsideStep}
+                  optional={setAsideOptional}
+                  isNext={nextStepId === 'set-aside'}
+                  hasScan={scan !== null}
+                  gameVersion={effectiveState.gameVersion}
+                  savesCopied={savesDone}
+                  waitForEa={waitForEa}
+                  otherCount={otherCount}
+                  preview={preview}
+                  previewLoading={previewLoading}
+                  previewRefusal={previewRefusal}
+                  selectedStepIds={selectedStepIds}
+                  isBusy={isBusy}
+                  setAsideBusy={setAsideBusy}
+                  undoBusy={undoBusy}
+                  progress={progress}
+                  loadFailed={loadFailed}
+                  result={setAsideResult}
+                  undoNotice={undoNotice}
+                  openPageNotice={openPageNotice}
+                  onToggleRow={toggleRow}
+                  onConfirmSetAside={handleConfirmSetAside}
+                  onUndoAll={handleUndoAll}
+                  onSkipSetAside={handleSkipSetAside}
+                  onRefreshPreview={refreshPreview}
+                  onOpenPage={handleOpenRowPage}
+                />
+              </StepSection>
 
-              <CacheStep
-                step={cacheStep}
-                isNext={nextStepId === 'caches-cleared'}
-                hasScan={scan !== null}
-                cacheFindingId={cacheFindingId}
-                isBusy={isBusy}
-                cacheBusy={cacheBusy}
-                loadFailed={loadFailed}
-                result={cacheResult}
-                onClearCaches={handleClearCaches}
-                onSkipCaches={handleSkipCaches}
-              />
+              <StepSection prefix={stepPrefix} step="caches-cleared">
+                <CacheStep
+                  key={cacheContext}
+                  episodeOpen={episodeOpen}
+                  skipRefused={skipRefused === 'skip-caches'}
+                  step={cacheStep}
+                  isNext={nextStepId === 'caches-cleared'}
+                  hasScan={scan !== null}
+                  cacheFindingId={cacheFindingId}
+                  isBusy={isBusy}
+                  cacheBusy={cacheBusy}
+                  loadFailed={loadFailed}
+                  result={cacheResult}
+                  onClearCaches={handleClearCaches}
+                  onSkipCaches={handleSkipCaches}
+                />
+              </StepSection>
 
-              <PlayStep
-                step={playStep}
-                isNext={nextStepId === 'played'}
-                episodeOpen={episodeOpen}
-                cachesNeedClear={cacheStep.state === 'not-yet'}
-                cacheFindingId={cacheFindingId}
-                disabled={isBusy || guardState.starting || savingCopy || !store}
-                spinning={playBusy || guardState.starting}
-                savingCopy={savingCopy}
-                isBusy={isBusy}
-                loadFailed={loadFailed}
-                finishRefused={finishRefused}
-                onPlay={handlePlay}
-                onClearAndPlay={handleClearAndPlay}
-                onAllDone={handleAllDone}
-              />
+              <StepSection prefix={stepPrefix} step="played">
+                <PlayStep
+                  key={`${cacheContext}:${playStep.state}:${effectiveState.episode?.toVersion}:${effectiveState.episode?.noticedAt}`}
+                  step={playStep}
+                  isNext={nextStepId === 'played'}
+                  episodeOpen={episodeOpen}
+                  interruptedSetAside={interruptedSetAside}
+                  cachesNeedClear={cacheStep.state === 'not-yet'}
+                  cacheFindingId={cacheFindingId}
+                  disabled={isBusy || guardState.starting || savingCopy || !store}
+                  spinning={playBusy || guardState.starting}
+                  savingCopy={savingCopy}
+                  isBusy={isBusy}
+                  loadFailed={loadFailed}
+                  finishRefused={finishRefused}
+                  onPlay={handlePlay}
+                  onClearAndPlay={handleClearAndPlay}
+                  onAllDone={handleAllDone}
+                />
+              </StepSection>
 
-              <PutBackStep
-                waiting={waiting}
-                waitingFailed={waitingFailed}
-                notice={waitingNotice}
-                busyId={waitingBusyId}
-                confirmClear={confirmClear}
-                isBusy={isBusy}
-                onTurnBackOn={(mod) => void handleTurnBackOn(mod)}
-                onPutBackAll={(mods) => void handlePutBackAll(mods)}
-                onAskClear={askClear}
-                onCancelClear={cancelClear}
-                onConfirmClear={(mod) => void handleConfirmClearHolding(mod)}
-                onRetryWaiting={retryLoad}
-              />
+              <StepSection prefix={stepPrefix} step="put-back">
+                <PutBackStep
+                  interrupted={interruptedSetAside}
+                  waiting={waiting}
+                  waitingFailed={waitingFailed}
+                  notice={waitingNotice}
+                  busyId={waitingBusyId}
+                  confirmClear={confirmClear}
+                  isBusy={isBusy}
+                  onTurnBackOn={(mod) => void handleTurnBackOn(mod)}
+                  onPutBackAll={(mods) => void handlePutBackAll(mods)}
+                  onAskClear={askClear}
+                  onCancelClear={cancelClear}
+                  onConfirmClear={(mod) => void handleConfirmClearHolding(mod)}
+                  onRetryWaiting={retryLoad}
+                />
+              </StepSection>
             </div>
           )}
         </>

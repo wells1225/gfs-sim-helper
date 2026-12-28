@@ -9,6 +9,7 @@ import { WaitingOnSection } from '../parts/WaitingOnSection.tsx'
 import type { WaitingNotice } from '../parts/script-items.ts'
 
 export interface PutBackStepProps {
+  interrupted: boolean
   waiting: WaitingOnMod[]
   waitingFailed: boolean
   notice: WaitingNotice | null
@@ -24,6 +25,7 @@ export interface PutBackStepProps {
 }
 
 export function PutBackStep({
+  interrupted,
   waiting,
   waitingFailed,
   notice,
@@ -66,8 +68,8 @@ export function PutBackStep({
           onTurnBackOn={onTurnBackOn}
           onAskClear={onAskClear}
           heading={PATCH_DAY_COPY.putBackTitle}
-          intro={PATCH_DAY_COPY.putBackIntro}
-          emptyText={PATCH_DAY_COPY.putBackNothing}
+          intro={interrupted ? 'Check History for the unfinished mod change.' : PATCH_DAY_COPY.putBackIntro}
+          emptyText={interrupted ? null : PATCH_DAY_COPY.putBackNothing}
           headerAction={
             updatedRows.length >= 2 ? (
               <Button size="sm" disabled={isBusy} onClick={() => onPutBackAll(updatedRows)}>

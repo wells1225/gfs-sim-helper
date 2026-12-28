@@ -8,10 +8,12 @@ import { Button } from '../../components/ui/button.tsx'
 export function UpdateNoteBanner({
   note,
   disabled,
+  linkFailed,
   onOpenSource
 }: {
   note: PatchDayUpdateNote
   disabled: boolean
+  linkFailed: boolean
   onOpenSource: () => void
 }) {
   const meta = updateNoteMeta(note)
@@ -37,6 +39,7 @@ export function UpdateNoteBanner({
               </Button>
             </div>
           )}
+          {linkFailed && <p role="status" className="text-sm">{PATCH_DAY_COPY.openPageRefused}</p>}
         </div>
       </div>
     </Alert>

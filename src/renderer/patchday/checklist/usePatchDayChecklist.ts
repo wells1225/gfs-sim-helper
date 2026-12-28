@@ -61,20 +61,24 @@ export function usePatchDayChecklist(enabled: boolean) {
   const [setAsideResult, setSetAsideResult] = useState<SetAsideResult | null>(null)
   const [undoNotice, setUndoNotice] = useState<UndoSetAsideNotice | null>(null)
   const [cacheResult, setCacheResult] = useState<CacheStepResult | null>(null)
-  const [openPageNotice, setOpenPageNotice] = useState<string | null>(null)
-  const [finishRefused, setFinishRefused] = useState(false)
+  const [failedPage, setFailedPage] = useState<PatchDayOpenPage['which'] | null>(null)
+  const [refusedAck, setRefusedAck] = useState<PatchDayAck | null>(null)
   const [waitingNotice, setWaitingNotice] = useState<WaitingNotice | null>(null)
   const [confirmClear, setConfirmClear] = useState<WaitingOnMod | null>(null)
 
   const mountedRef = useRef(true)
   const busyRef = useRef(false)
+  const loadSeqRef = useRef(0)
   const previewSeqRef = useRef(0)
-  const prevCopyStatusRef = useRef(guardState.autoSaveCopy.status)
+  const openingPageRef = useRef(false)
+  const prevCopyRef = useRef(guardState.autoSaveCopy)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      loadSeqRef.current++
+      previewSeqRef.current++
     }
   }, [])
 
@@ -88,9 +92,10 @@ export function usePatchDayChecklist(enabled: boolean) {
       setLoading(false)
       return
     }
+    const seq = ++loadSeqRef.current
     try {
       const [stateRes, waitingRes] = await Promise.allSettled([actions.getState(), actions.getWaiting()])
-      if (!mountedRef.current) return
+      if (!mountedRef.current || seq !== loadSeqRef.current) return
       if (stateRes.status === 'fulfilled') {
         setState(stateRes.value)
         setLoadFailed(false)
@@ -99,12 +104,17 @@ export function usePatchDayChecklist(enabled: boolean) {
       }
       if (waitingRes.status === 'fulfilled') {
         setWaiting(waitingRes.value)
+        setConfirmClear((current) =>
+          waitingRes.value.find((row) => row.entryId === current?.entryId && row.state === 'back-in-mods') ?? null
+        )
         setWaitingFailed(false)
       } else {
+        setConfirmClear(null)
         setWaitingFailed(true)
       }
+      return stateRes.status === 'fulfilled' ? stateRes.value : null
     } finally {
-      if (mountedRef.current) setLoading(false)
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false)
     }
   }, [enabled, actions])
 
@@ -122,6 +132,17 @@ export function usePatchDayChecklist(enabled: boolean) {
   const waitForEa = state?.note?.kind === 'wait-for-ea'
   const episodeVersion = state?.episode && state.episode.closedAt === null ? state.episode.toVersion : null
 
+  // The launch request returns before the game writes its version file. Read again
+  // on return, keeping older reads from replacing a newer action or acknowledgement.
+  useEffect(() => {
+    if (!enabled || !episodeVersion) return
+    const refresh = () => {
+      if (!busyRef.current) void loadAll()
+    }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [enabled, episodeVersion, loadAll])
+
   // Step 1: auto-run save copy once when an update episode is open and saves are not copied yet.
   useEffect(() => {
     if (!enabled || !store || !state?.ready || !episodeVersion) return
@@ -131,18 +152,17 @@ export function usePatchDayChecklist(enabled: boolean) {
 
   // Reload authoritative state whenever a save copy finishes in this session.
   useEffect(() => {
-    const prev = prevCopyStatusRef.current
-    const curr = guardState.autoSaveCopy.status
-    prevCopyStatusRef.current = curr
-    if (enabled && prev === 'running' && curr === 'done') {
-      void loadAll()
-    }
-  }, [enabled, guardState.autoSaveCopy.status, loadAll])
+    const copy = guardState.autoSaveCopy
+    const changed = prevCopyRef.current !== copy
+    prevCopyRef.current = copy
+    if (enabled && changed && copy.status === 'done') void loadAll()
+  }, [enabled, guardState.autoSaveCopy, loadAll])
 
   const loadPreview = useCallback(
     async (scanId: string, holdPreTicks: boolean) => {
       if (!actions) return
       const seq = ++previewSeqRef.current
+      setPreview(null)
       setPreviewLoading(true)
       setPreviewRefusal(null)
       try {
@@ -174,20 +194,16 @@ export function usePatchDayChecklist(enabled: boolean) {
 
   const scanId = scan?.id ?? null
   useEffect(() => {
-    if (!enabled || !state?.ready || !scanId) {
-      setPreview(null)
-      setPreviewRefusal(null)
-      setSelectedStepIds(new Set())
-      return
-    }
-    if (setAsideStep.state === 'not-needed') {
+    if (!enabled || !state?.ready || !scanId || setAsideStep.state === 'not-needed') {
+      previewSeqRef.current++
+      setPreviewLoading(false)
       setPreview(null)
       setPreviewRefusal(null)
       setSelectedStepIds(new Set())
       return
     }
     void loadPreview(scanId, waitForEa)
-  }, [enabled, state?.ready, scanId, setAsideStep.state, waitForEa, loadPreview])
+  }, [enabled, state?.ready, scanId, episodeVersion, setAsideStep.state, waitForEa, loadPreview])
 
   const isBusy =
     setAsideBusy || undoBusy || cacheBusy || playBusy || ackBusy || waitingBusyId !== null
@@ -213,15 +229,14 @@ export function usePatchDayChecklist(enabled: boolean) {
 
   const openPage = useCallback(
     async (req: PatchDayOpenPage) => {
-      if (!actions) return
-      setOpenPageNotice(null)
+      if (!actions || openingPageRef.current) return
+      openingPageRef.current = true
+      setFailedPage(null)
       try {
-        const res = await actions.openPage(req)
-        if (mountedRef.current && res !== 'opened') {
-          setOpenPageNotice(PATCH_DAY_COPY.openPageRefused)
-        }
-      } catch {
-        if (mountedRef.current) setOpenPageNotice(PATCH_DAY_COPY.openPageRefused)
+        const result = await actions.openPage(req).catch(() => 'refused')
+        if (mountedRef.current && result !== 'opened') setFailedPage(req.which)
+      } finally {
+        openingPageRef.current = false
       }
     },
     [actions]
@@ -241,13 +256,12 @@ export function usePatchDayChecklist(enabled: boolean) {
 
   const handleConfirmSetAside = useCallback(
     async (stepIds: string[]) => {
-      if (!actions || !preview || busyRef.current || stepIds.length === 0) return
+      if (!actions || !preview || preview.scanId !== scan?.id || busyRef.current || stepIds.length === 0) return
       busyRef.current = true
       setSetAsideBusy(true)
       setSetAsideResult(null)
       setUndoNotice(null)
       const startedScanId = preview.scanId
-      const startedFolderPath = scan?.folder.path ?? null
       try {
         const outcome = await actions.applySetAside(preview.scanId, preview.planId, stepIds)
         if (!mountedRef.current) return
@@ -257,21 +271,14 @@ export function usePatchDayChecklist(enabled: boolean) {
         }
         const run = outcome.run
         if (run.status === 'done') {
-          setScan((prev) => {
-            if (!prev) return run.scan
-            if (prev.id === startedScanId) return run.scan
-            if (startedFolderPath && sameFolder(prev.folder.path, startedFolderPath)) return run.scan
-            return prev
-          })
+          setScan((prev) => (prev?.id === startedScanId ? run.scan : prev))
           setSetAsideResult({ kind: 'done', count: run.entries.length, runId: run.runId })
           await loadAll()
         } else if (run.status === 'refused') {
           setSetAsideResult({ kind: 'fix-refused', refusal: run.refusal })
         } else {
-          if (run.scan) {
-            setScan(run.scan)
-          } else if (run.entries.length > 0 && startedFolderPath) {
-            setScan((prev) => (prev && sameFolder(prev.folder.path, startedFolderPath) ? null : prev))
+          if (run.scan || run.entries.length > 0) {
+            setScan((prev) => (prev?.id === startedScanId ? run.scan : prev))
           }
           setSetAsideResult({ kind: 'stopped', detail: run.detail, runId: run.runId })
           await loadAll()
@@ -294,6 +301,9 @@ export function usePatchDayChecklist(enabled: boolean) {
       setUndoNotice(null)
       const startedFolderPath = scan?.folder.path ?? null
       try {
+        // A manual update may have arrived while this page stayed in focus.
+        const fresh = await loadAll()
+        if (!fresh?.ready || stepOf(fresh, 'set-aside').runId !== runId) return
         const undone = await actions.undoSetAside(runId)
         if (!mountedRef.current) return
         if (undone.status === 'done' || (undone.status === 'stopped-part-way' && undone.entries.length > 0)) {
@@ -303,12 +313,14 @@ export function usePatchDayChecklist(enabled: boolean) {
               : startedFolderPath
                 ? [startedFolderPath]
                 : []
-          setScan((prev) => (prev && restoredFolders.some((fp) => sameFolder(prev.folder.path, fp)) ? null : prev))
+          setScan((prev) =>
+            prev && prev.id === scan?.id && restoredFolders.some((fp) => sameFolder(prev.folder.path, fp)) ? null : prev
+          )
         }
         if (undone.status === 'done') {
           setSetAsideResult(null)
-          setUndoNotice({ kind: 'done' })
-          await loadAll()
+          const refreshed = await loadAll()
+          if (refreshed) setUndoNotice({ kind: 'done' })
         } else if (undone.status === 'refused') {
           setUndoNotice({ kind: 'refused', refusal: undone.refusal })
         } else {
@@ -327,34 +339,52 @@ export function usePatchDayChecklist(enabled: boolean) {
 
   const sendAck = useCallback(
     async (ack: PatchDayAck): Promise<boolean> => {
-      if (!actions || busyRef.current) return false
+      if (!actions || !episodeVersion || busyRef.current) return false
       busyRef.current = true
       setAckBusy(true)
-      if (ack === 'all-done') setFinishRefused(false)
+      setRefusedAck(null)
       try {
+        // The player may click before the focus refresh sees a newly installed hotfix.
+        const fresh = await loadAll()
+        if (!fresh?.ready || fresh.episode?.toVersion !== episodeVersion || fresh.episode.closedAt !== null) {
+          if (mountedRef.current) setRefusedAck(ack)
+          return false
+        }
+        // A finish click only applies to the warning and episode she saw.
+        // loadAll has already refreshed the checklist for her next choice.
+        if (ack === 'all-done' && (
+          fresh.episode.noticedAt !== state?.episode?.noticedAt ||
+          stepOf(fresh, 'put-back').blockedBy !== putBackStep.blockedBy
+        )) {
+          setRefusedAck(ack)
+          return false
+        }
         const answer = await actions.ack(ack)
         if (answer.ok && ack === 'all-done') void store?.loadWatch(true)
         if (!mountedRef.current) return false
         if (answer.ok) {
+          loadSeqRef.current++
+          setLoading(false)
           setState(answer.value)
           return true
         }
-        if (ack === 'all-done') setFinishRefused(true)
+        if (answer.refusal.why === 'no-episode' || answer.refusal.why === 'out-of-date') await loadAll()
+        if (mountedRef.current) setRefusedAck(ack)
         return false
       } catch {
-        if (mountedRef.current && ack === 'all-done') setFinishRefused(true)
+        if (mountedRef.current) setRefusedAck(ack)
         return false
       } finally {
         busyRef.current = false
         if (mountedRef.current) setAckBusy(false)
       }
     },
-    [actions, store]
+    [actions, store, episodeVersion, state?.episode?.noticedAt, putBackStep.blockedBy, loadAll]
   )
 
   const handleClearCaches = useCallback(
     async (findingId: string): Promise<boolean> => {
-      if (!actions || busyRef.current) return false
+      if (!actions || busyRef.current || loadFailed) return false
       busyRef.current = true
       setCacheBusy(true)
       setCacheResult(null)
@@ -363,8 +393,14 @@ export function usePatchDayChecklist(enabled: boolean) {
         if (!mountedRef.current) return false
         if (outcome.status === 'done') {
           setCacheResult({ kind: 'done' })
-          await loadAll()
-          return true
+          const fresh = await loadAll()
+          // Clear and play must not launch against a new episode or a newly blocked step.
+          return (
+            !!fresh?.ready &&
+            fresh.gameVersion === state?.gameVersion &&
+            fresh.episode?.closedAt === state?.episode?.closedAt &&
+            stepOf(fresh, 'played').state !== 'blocked'
+          )
         }
         if (outcome.status === 'refused') {
           setCacheResult({ kind: 'refused', refusal: outcome.refusal })
@@ -381,13 +417,13 @@ export function usePatchDayChecklist(enabled: boolean) {
         if (mountedRef.current) setCacheBusy(false)
       }
     },
-    [actions, loadAll]
+    [actions, loadAll, loadFailed, state?.gameVersion, state?.episode?.closedAt]
   )
 
   const savingCopy = guardState.autoSaveCopy.status === 'running'
 
   const handlePlay = useCallback(async () => {
-    if (!store || busyRef.current || savingCopy) return
+    if (!store || busyRef.current || savingCopy || playStep.state === 'blocked' || loadFailed) return
     busyRef.current = true
     setPlayBusy(true)
     try {
@@ -398,7 +434,7 @@ export function usePatchDayChecklist(enabled: boolean) {
       busyRef.current = false
       if (mountedRef.current) setPlayBusy(false)
     }
-  }, [store, savingCopy, loadAll])
+  }, [store, savingCopy, playStep.state, loadFailed, loadAll])
 
   const handleClearAndPlay = useCallback(
     async (findingId: string) => {
@@ -496,14 +532,27 @@ export function usePatchDayChecklist(enabled: boolean) {
     [state]
   )
 
+  // Undo reopens review. After play and put-back, repeating it is a choice,
+  // provided both reads agree and no mod action still needs attention.
+  const setAsideOptional =
+    !!state?.episode && state.gameVersion === state.episode.toVersion &&
+    !loadFailed && !waitingFailed && !previewRefusal &&
+    setAsideStep.state === 'not-yet' && setAsideStep.runId === null &&
+    playStep.state === 'done' && putBackStep.state === 'done' && waiting.length === 0 &&
+    !steps.some((step) => step.state === 'blocked' || step.blockedBy !== null) &&
+    (!setAsideResult || setAsideResult.kind === 'done') &&
+    (!undoNotice || undoNotice.kind === 'done') &&
+    (!waitingNotice || waitingNotice.kind === 'enabled' || waitingNotice.kind === 'cleared')
+
   const nextStepId = useMemo<PatchDayStepId | null>(() => {
+    if (!episodeVersion) return null
     for (const s of steps) {
       if (s.state !== 'not-yet') continue
-      if (s.id === 'set-aside' && waitForEa) continue
+      if (s.id === 'set-aside' && (waitForEa || setAsideOptional)) continue
       return s.id
     }
     return null
-  }, [steps, waitForEa])
+  }, [steps, waitForEa, setAsideOptional, episodeVersion])
 
   return {
     scan,
@@ -514,6 +563,7 @@ export function usePatchDayChecklist(enabled: boolean) {
     steps,
     savesStep,
     setAsideStep,
+    setAsideOptional,
     cacheStep,
     playStep,
     putBackStep,
@@ -539,8 +589,10 @@ export function usePatchDayChecklist(enabled: boolean) {
     setAsideResult,
     undoNotice,
     cacheResult,
-    openPageNotice,
-    finishRefused,
+    openPageNotice: failedPage && failedPage !== 'update-note' ? PATCH_DAY_COPY.openPageRefused : null,
+    noteLinkFailed: failedPage === 'update-note',
+    finishRefused: refusedAck === 'all-done',
+    skipRefused: episodeVersion && refusedAck !== 'all-done' ? refusedAck : null,
     waitingNotice,
     waitingBusyId,
     confirmClear,
