@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PATCH_DAY_COPY } from '../../../shared/copy/patchday.ts'
@@ -141,6 +141,160 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(screen.queryByRole('button', { name: 'Play without mods today' })).not.toBeInTheDocument()
     expect(api.calls.filter((c) => c.channel === 'playsets:mods-off')).toHaveLength(0)
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
+  })
+
+  it.each(['idle', 'finished'] as const)('keeps useful actions but drops skips and next prompts when %s', async (phase) => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    const api = renderChecklist(scan, {
+      'patchday:state': pdState({
+        episode: phase === 'idle' ? null : { ...pdState().episode!, closedAt: '2026-12-08T12:00:00.000Z' }
+      }),
+      'patchday:set-aside-preview': { ok: true, value: makePreview([makeRow()]) }
+    })
+    if (phase === 'finished') {
+      await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.showStepsButton }))
+    }
+    const creator = await screen.findByRole('button', { name: "Creator's page" })
+    expect(screen.queryByText(PATCH_DAY_COPY.keepThemButton)).not.toBeInTheDocument()
+    expect(screen.queryByText(PATCH_DAY_COPY.skipStepButton)).not.toBeInTheDocument()
+    expect(screen.queryByText(PATCH_DAY_COPY.nextChip)).not.toBeInTheDocument()
+    expect(screen.queryByText(PATCH_DAY_COPY.allDoneButton)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: PATCH_DAY_COPY.cacheButton })).toBeEnabled()
+    creator.focus()
+    await user.keyboard('{Enter}')
+    expect(api.calls.filter((c) => c.channel === 'patchday:open-page')).toHaveLength(1)
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(0)
+  })
+
+  it('does not show a session backup for a different folder when main still requires a copy', async () => {
+    renderChecklist(sampleScan(), {
+      'patchday:state': pdState({ steps: makeSteps({ played: { state: 'blocked', blockedBy: 'saves-copied' } }) }),
+      'savecopies:make': { kind: 'done', copy: {
+        id: 'elsewhere', at: '2026-12-08T10:05:00.000Z', reason: 'game-updated',
+        gameVersion: '1.131.15.1020', saves: [], trayFiles: 1, bytes: 100, status: 'checked'
+      } }
+    })
+    const card = await screen.findByTestId('patch-day-step-saves-copied')
+    expect(await within(card).findByRole('button', { name: PATCH_DAY_COPY.copyNowButton })).toBeEnabled()
+    expect(card).not.toHaveTextContent('Your saves and households are backed up.')
+  })
+
+  it('keeps Play available without asking for an empty backup again', async () => {
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': pdState({ steps: makeSteps({ 'saves-copied': { state: 'not-needed' } }) })
+    })
+    const card = await screen.findByTestId('patch-day-step-saves-copied')
+    expect(card).not.toHaveTextContent('Copy your saves first')
+    expect(card).not.toHaveTextContent('backed up')
+    expect(screen.getByRole('button', { name: "I'm ready, let's play" })).toBeEnabled()
+    expect(api.calls.filter((c) => c.channel === 'savecopies:make')).toHaveLength(0)
+  })
+
+  it('refreshes on return from the game and ignores a slow older reply after finishing', async () => {
+    const user = userEvent.setup()
+    let resolveOld!: (state: PatchDayState) => void
+    const old = new Promise<PatchDayState>((resolve) => { resolveOld = resolve })
+    let reads = 0
+    const played = pdState({ steps: makeSteps({ 'saves-copied': { state: 'done' }, played: { state: 'done' } }) })
+    const closed = { ...played, episode: { ...played.episode!, closedAt: '2026-12-08T12:00:00.000Z' } }
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => ++reads === 1 ? pdState() : reads === 2 ? played : old,
+      'patchday:ack': { ok: true, value: closed }
+    })
+    await screen.findByTestId('patch-day-rail')
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(screen.getByTestId('patch-day-rail-played')).toHaveTextContent('Played.')
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(reads).toBe(3)
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.allDoneButton }))
+    await act(async () => { resolveOld(pdState()) })
+    expect(screen.getByTestId('patch-day-phase-line')).toHaveTextContent('Patch Day is done')
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(1)
+  })
+
+  it('drops the previous run notice and Undo after clearing its last old copy', async () => {
+    const user = userEvent.setup()
+    const scan = sampleScan()
+    let stage: 'before' | 'aside' | 'cleared' = 'before'
+    const api = renderChecklist(scan, {
+      'patchday:state': () => pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done' },
+        'set-aside': { state: stage === 'before' ? 'not-yet' : 'done', runId: stage === 'aside' ? 'run-1' : null }
+      }) }),
+      'patchday:set-aside-preview': { ok: true, value: makePreview([makeRow()]) },
+      'patchday:set-aside': () => {
+        stage = 'aside'
+        return { ok: true, run: { status: 'done', runId: 'run-1', issue: 'after-update',
+          entries: [sampleJournalEntry()], skippedNotes: [], scan } }
+      },
+      'patchguard:waiting': () => stage === 'aside' ? [{
+        entryId: 'old-1', groupId: 'cf:1001', label: 'UI Cheats Extension', state: 'back-in-mods',
+        setAsideAt: '2026-12-08T10:05:00.000Z', updatedAt: '2026-12-08T10:06:00.000Z'
+      }] : [],
+      'patchguard:clear-holding': () => {
+        stage = 'cleared'
+        return { kind: 'done' }
+      }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Set aside 1 mod' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Set aside' }))
+    await user.click(await screen.findByRole('button', { name: 'Clear the old copy' }))
+    await user.click(await screen.findByRole('button', { name: 'Yes, clear old copy' }))
+    await waitFor(() => expect(screen.queryByText('Clear the old copy')).not.toBeInTheDocument())
+    expect(screen.queryByText(PATCH_DAY_COPY.undoAllButton)).not.toBeInTheDocument()
+    expect(screen.queryByText(PATCH_DAY_COPY.setAsideDoneDetail)).not.toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'patchguard:clear-holding')).toHaveLength(1)
+  })
+
+  it('sends one skip while a reply is pending and explains a refusal', async () => {
+    const user = userEvent.setup()
+    let refuse!: () => void
+    const pending = new Promise<void>((resolve) => { refuse = resolve })
+    const api = renderChecklist(sampleScan(), {
+      'patchday:ack': async () => {
+        await pending
+        return { ok: false, refusal: { why: 'out-of-date' } }
+      }
+    })
+    const skip = await screen.findByRole('button', { name: PATCH_DAY_COPY.skipStepButton })
+    await user.dblClick(skip)
+    expect(skip).toBeDisabled()
+    expect(api.calls.filter((c) => c.channel === 'patchday:ack')).toHaveLength(1)
+    await act(async () => { refuse() })
+    expect(screen.getByTestId('patch-day-step-caches-cleared')).toHaveTextContent(PATCH_DAY_COPY.finishRefused)
+    expect(skip).toBeEnabled()
+  })
+
+  it('closes the Play prompt if progress refreshes with a blocked step', async () => {
+    const user = userEvent.setup()
+    let blocked = false
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => blocked
+        ? pdState({ steps: makeSteps({ played: { state: 'blocked', blockedBy: 'saves-copied' } }) })
+        : pdState(),
+      'savecopies:make': { kind: 'refused', why: 'no-folder' }
+    })
+    await user.click(await screen.findByRole('button', { name: "I'm ready, let's play" }))
+    expect(await screen.findByTestId('patch-day-play-cache-prompt')).toBeInTheDocument()
+    blocked = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(screen.queryByTestId('patch-day-play-cache-prompt')).not.toBeInTheDocument()
+    expect(api.calls.filter((c) => c.channel === 'patchguard:play')).toHaveLength(0)
+  })
+
+  it('keeps a failed update link notice with the note even when steps are collapsed', async () => {
+    const user = userEvent.setup()
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': pdState({
+        episode: { ...pdState().episode!, closedAt: '2026-12-08T12:00:00.000Z' },
+        note: { versionPrefix: '1.131', kind: 'heads-up', title: 'Patch news', body: 'Check your mods.', hasSource: true }
+      }),
+      'patchday:open-page': 'refused'
+    })
+    await user.click(await screen.findByRole('button', { name: PATCH_DAY_COPY.updateNoteSourceButton }))
+    expect(screen.getByTestId('patch-day-update-note')).toHaveTextContent(PATCH_DAY_COPY.openPageRefused)
+    expect(api.calls.filter((c) => c.channel === 'patchday:open-page')).toHaveLength(1)
   })
 
   it('shows load failure with Try again when patchday:state rejects', async () => {

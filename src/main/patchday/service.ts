@@ -30,13 +30,13 @@ import {
 } from '../../shared/patchday.ts'
 import type { PlannedAutoFixStep, StoredAutoFixPlan } from '../autofix/index.ts'
 import { readGameVersionFromTxt } from '../locate/game-install.ts'
-import { isAllowedStatusUrl, matchKnownMod } from '../modstatus/catalog.ts'
 import { checkModStatus } from '../modstatus/index.ts'
+import { curseForgePageFor, resolveStatusPage } from '../modstatus/links.ts'
 import { listWaitingOnMods } from '../patchguard/waiting.ts'
 import { locateCurrentInstall, readGameVersionState } from '../patchguard/watch.ts'
 import { CACHE_NAMES, type AppContext } from '../ports.ts'
 import { samePath } from '../safety/where.ts'
-import { listSaveCopies } from '../savecopies/store.ts'
+import { listSaveCopies, readCopyFolderPath } from '../savecopies/store.ts'
 import {
   readPatchDayState,
   readSavedFolderPath,
@@ -77,11 +77,7 @@ function normalizeVersion(raw: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-/** Builds a CurseForge project page URL from a validated positive integer id, or null. */
-export function curseForgeProjectUrl(projectId: unknown): string | null {
-  if (typeof projectId !== 'number' || !Number.isSafeInteger(projectId) || projectId <= 0) return null
-  return `https://www.curseforge.com/projects/${projectId}`
-}
+export { curseForgeProjectUrl } from '../modstatus/links.ts'
 
 function isBrokenForExactVersion(entry: ModStatusEntry, gameVersion: string | null): boolean {
   return (
@@ -133,23 +129,9 @@ function canOpenForGroup(
   removalRisk: { note: string; hasSource: boolean } | null
 ): PatchDayPageKind[] {
   const kinds: PatchDayPageKind[] = []
-  const hasCatalog = entries.some(
-    (entry) =>
-      entry.patch?.canOpen.includes('catalog') === true ||
-      (entry.knownModId !== null && isAllowedStatusUrl(entry.checkUrl) !== null)
-  )
-  if (hasCatalog) kinds.push('catalog')
-
-  const cfUrl = curseForgeProjectUrl(group.curseForge?.addonId)
-  if (cfUrl !== null && isAllowedStatusUrl(cfUrl) !== null) {
-    kinds.push('curseforge')
-  }
-
-  const hasRemovalSource =
-    removalRisk?.hasSource === true || entries.some((entry) => entry.patch?.canOpen.includes('removal-source') === true)
-  if (hasRemovalSource && removalRisk?.hasSource === true) {
-    kinds.push('removal-source')
-  }
+  if (entries.some((entry) => entry.patch?.canOpen.includes('catalog'))) kinds.push('catalog')
+  if (curseForgePageFor(group, null) !== null) kinds.push('curseforge')
+  if (removalRisk?.hasSource) kinds.push('removal-source')
   return kinds
 }
 
@@ -412,6 +394,27 @@ function fiveNotYetSteps(): PatchDayStep[] {
   return PATCH_DAY_STEPS.map((id) => ({ id, state: 'not-yet', at: null, runId: null, blockedBy: null }))
 }
 
+// The copy's gameVersion comes from GameVersion.txt, which can still name the PREVIOUS
+// patch (or be missing) until the first play. Use the dated, checked folder record for
+// backup progress. Only the game's own subsequent version file can establish play.
+async function checkedEpisodeCopies(
+  ctx: AppContext,
+  folderPath: string | null,
+  sinceMs: number,
+  nowMs: number
+): Promise<SaveCopy[]> {
+  if (folderPath === null) return []
+  const copies = await listSaveCopies(ctx.paths)
+  const checked: SaveCopy[] = []
+  for (const copy of copies) {
+    const at = Date.parse(copy.at)
+    if (copy.status !== 'checked' || !(at >= sinceMs && at <= nowMs)) continue
+    const origin = await readCopyFolderPath(ctx.paths, copy.id)
+    if (origin !== null && samePath(origin, folderPath)) checked.push(copy)
+  }
+  return checked
+}
+
 function deriveSteps(input: {
   toVersion: string
   sinceMs: number
@@ -423,7 +426,7 @@ function deriveSteps(input: {
   journal: readonly JournalEntry[]
   waiting: readonly WaitingOnMod[]
   cacheDisk: CacheDiskFact
-  storedGameVersion: { version: string; seenAt: IsoTime } | null
+  nowMs: number
   gameVersionTxt: GameVersionTxtFact | null
 }): PatchDayStep[] {
   const {
@@ -437,19 +440,25 @@ function deriveSteps(input: {
     journal,
     waiting,
     cacheDisk,
-    storedGameVersion,
+    nowMs,
     gameVersionTxt
   } = input
 
-  const inFolder = (entry: JournalEntry): boolean => folderPath === null || samePath(entry.folderPath, folderPath)
+  const inFolder = (entry: JournalEntry): boolean => folderPath !== null && samePath(entry.folderPath, folderPath)
 
   // Step 1: save copy made and checked since the episode was noticed.
-  const checkedCopy = copies.find((copy) => copy.status === 'checked' && Date.parse(copy.at) >= sinceMs)
-  const step1: PatchDayStep = checkedCopy
-    ? { id: STEP_SAVE_COPY, state: 'done', at: checkedCopy.at, runId: null, blockedBy: null }
-    : { id: STEP_SAVE_COPY, state: 'not-yet', at: null, runId: null, blockedBy: null }
+  const checkedCopy = copies[0]
+  const nothingToCopy = checkedCopy && checkedCopy.saves.length === 0 && checkedCopy.trayFiles === 0
+  const step1: PatchDayStep = {
+    id: STEP_SAVE_COPY,
+    state: !checkedCopy ? 'not-yet' : nothingToCopy ? 'not-needed' : 'done',
+    at: nothingToCopy ? null : checkedCopy?.at ?? null,
+    runId: null,
+    blockedBy: null
+  }
 
-  // Step 2: 'after-update' auto-fix run journal state (reverts to not-yet if undone via autofix:undo-run).
+  // Step 2: Undo leaves the original can-undo flag. Clearing an obsolete holding copy
+  // instead settles the entry as undone/cannot-undo, with the replacement still in Mods.
   const afterUpdateEntries = journal.filter(
     (entry) =>
       entry.origin.by === 'auto-fix' &&
@@ -458,20 +467,34 @@ function deriveSteps(input: {
       inFolder(entry) &&
       Date.parse(entry.at) >= sinceMs
   )
-  const activeAfterUpdate = afterUpdateEntries.find((entry) => entry.status === 'done')
+  const completed = afterUpdateEntries.find(
+    (entry) => entry.status === 'done' || (entry.status === 'undone' && entry.undo === 'cannot-undo')
+  )
+  // Undo all acts on a whole run. Never offer it over a replacement already in Mods.
+  const backInMods = new Set(waiting.filter((row) => row.state === 'back-in-mods').map((row) => row.entryId))
+  const replacedRuns = new Set(afterUpdateEntries.flatMap((entry) =>
+    entry.origin.by === 'auto-fix' && backInMods.has(entry.id) ? [entry.origin.runId] : []
+  ))
+  const undoable = afterUpdateEntries.find((entry) =>
+    entry.origin.by === 'auto-fix' && !replacedRuns.has(entry.origin.runId) &&
+    entry.undo === 'can-undo' && (entry.status === 'done' || entry.status === 'needs-attention')
+  )
+  const runId = undoable?.origin.by === 'auto-fix' ? undoable.origin.runId : null
   const latestAfterUpdateMs = afterUpdateEntries.reduce((max, entry) => {
     const ms = Date.parse(entry.at)
     return Number.isFinite(ms) && ms > max ? ms : max
   }, -Infinity)
   let step2: PatchDayStep
-  if (activeAfterUpdate && activeAfterUpdate.origin.by === 'auto-fix') {
+  if (completed) {
     step2 = {
       id: STEP_SET_ASIDE,
       state: 'done',
-      at: activeAfterUpdate.at,
-      runId: activeAfterUpdate.origin.runId,
+      at: completed.at,
+      runId,
       blockedBy: null
     }
+  } else if (runId !== null) {
+    step2 = { id: STEP_SET_ASIDE, state: 'not-yet', at: null, runId, blockedBy: null }
   } else if (acks.skipSetAsideAt && Date.parse(acks.skipSetAsideAt) >= latestAfterUpdateMs) {
     step2 = { id: STEP_SET_ASIDE, state: 'skipped', at: acks.skipSetAsideAt, runId: null, blockedBy: null }
   } else if (scan !== null && report !== null && collectCandidates(scan, report).length === 0) {
@@ -519,19 +542,16 @@ function deriveSteps(input: {
   if (step1.state !== 'done' && step1.state !== 'not-needed') {
     step4 = { id: STEP_PLAYED, state: 'blocked', at: null, runId: null, blockedBy: STEP_SAVE_COPY }
   } else {
-    const seenAt =
-      storedGameVersion !== null &&
-      storedGameVersion.version === toVersion &&
-      Date.parse(storedGameVersion.seenAt) >= sinceMs
-        ? storedGameVersion.seenAt
-        : null
-    const txtAt =
-      gameVersionTxt !== null && gameVersionTxt.version === toVersion && gameVersionTxt.mtimeMs > sinceMs
+    // A later backup must not erase an earlier play. Watch initialization, banner
+    // dismissal and even a before-play copy can all occur without the game opening.
+    const playedAt =
+      gameVersionTxt !== null &&
+      gameVersionTxt.version === toVersion &&
+      gameVersionTxt.mtimeMs > sinceMs &&
+      gameVersionTxt.mtimeMs <= nowMs &&
+      copies.some((copy) => Date.parse(copy.at) < gameVersionTxt.mtimeMs)
         ? gameVersionTxt.mtimeIso
         : null
-    const beforePlayAt =
-      copies.find((copy) => copy.reason === 'before-play' && Date.parse(copy.at) >= sinceMs)?.at ?? null
-    const playedAt = newestIsoOf([seenAt, txtAt, beforePlayAt])
     step4 = playedAt
       ? { id: STEP_PLAYED, state: 'done', at: playedAt, runId: null, blockedBy: null }
       : { id: STEP_PLAYED, state: 'not-yet', at: null, runId: null, blockedBy: null }
@@ -616,8 +636,10 @@ export async function derivePatchDayState(
     }
   }
 
+  const sinceMs = Date.parse(resolved.episode.noticedAt)
+  const nowMs = Date.parse(nowIso)
   const [copies, journal, waiting, cacheDisk, gameVersionTxt] = await Promise.all([
-    listSaveCopies(ctx.paths).catch(() => []),
+    checkedEpisodeCopies(ctx, folderPath, sinceMs, nowMs),
     ctx.safety.listJournal().catch(() => []),
     listWaitingOnMods(ctx).catch(() => []),
     readCacheDiskFact(folderPath),
@@ -626,7 +648,7 @@ export async function derivePatchDayState(
 
   const steps = deriveSteps({
     toVersion: resolved.episode.toVersion,
-    sinceMs: Date.parse(resolved.episode.noticedAt),
+    sinceMs,
     acks: resolved.acks,
     folderPath,
     scan,
@@ -635,7 +657,7 @@ export async function derivePatchDayState(
     journal,
     waiting,
     cacheDisk,
-    storedGameVersion,
+    nowMs,
     gameVersionTxt
   })
 
@@ -658,35 +680,26 @@ export async function resolveUpdateNoteUrl(
   if (links?.updateNoteUrl) {
     return (await links.updateNoteUrl(ctx)) ?? null
   }
-  return null
+  return resolveStatusPage(ctx.session.scan, null, 'update-note')
 }
 
-export async function resolveCatalogUrl(
+// A folder may contain several known mods. Match the same report entry used for
+// the displayed creator link or warning, then have the catalog recheck its id.
+export async function resolveRowUrl(
   ctx: AppContext,
   scan: Scan,
   group: ModGroup,
+  which: PatchDayPageKind,
   links?: PatchDayLinkLookup
 ): Promise<string | null> {
-  if (links?.catalogUrl) {
-    return (await links.catalogUrl(scan, group)) ?? null
-  }
+  if (which === 'curseforge') return resolveStatusPage(scan, group.id, which)
+  const lookup = which === 'catalog' ? links?.catalogUrl : links?.removalSourceUrl
+  if (lookup) return await lookup(scan, group)
   const report = await checkModStatus(scan, { checkedAt: ctx.clock.now().toISOString() }).catch(() => null)
-  const fromReport = report?.entries.find(
-    (entry) => entry.groupId === group.id && entry.knownModId !== null && entry.checkUrl !== null
-  )?.checkUrl
-  if (fromReport) return fromReport
-  const groupFiles = scan.inventory.files.filter((file) => file.groupId === group.id)
-  return matchKnownMod(group, groupFiles)?.checkUrl ?? null
-}
-
-export async function resolveRemovalSourceUrl(
-  _ctx: AppContext,
-  scan: Scan,
-  group: ModGroup,
-  links?: PatchDayLinkLookup
-): Promise<string | null> {
-  if (links?.removalSourceUrl) {
-    return (await links.removalSourceUrl(scan, group)) ?? null
-  }
-  return null
+  const entry = report?.entries.find((item) => {
+    if (item.groupId !== group.id) return false
+    return which === 'catalog' ? item.patch?.canOpen.includes(which) : !!item.patch?.removalRisk
+  })
+  if (!entry?.knownModId || !entry.patch?.canOpen.includes(which)) return null
+  return resolveStatusPage(scan, group.id, which, entry.knownModId)
 }

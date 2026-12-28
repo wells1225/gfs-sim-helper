@@ -43,6 +43,8 @@ export type UndoSetAsideNotice =
 
 export interface SetAsideStepProps {
   step: PatchDayStep
+  episodeOpen: boolean
+  skipRefused: boolean
   isNext: boolean
   hasScan: boolean
   gameVersion: string | null
@@ -71,6 +73,8 @@ export interface SetAsideStepProps {
 
 export function SetAsideStep({
   step,
+  episodeOpen,
+  skipRefused,
   isNext,
   hasScan,
   gameVersion,
@@ -97,18 +101,18 @@ export function SetAsideStep({
   onOpenPage
 }: SetAsideStepProps) {
   const { go } = useNav()
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [confirmPlan, setConfirmPlan] = useState<string | null>(null)
 
   const rows = preview?.rows ?? []
   const selectedRows = rows.filter((r) => selectedStepIds.has(r.stepId))
-  const undoRunId =
-    step.runId ??
-    (result && (result.kind === 'done' || result.kind === 'stopped') ? result.runId : null)
+  // A later put-back or clear can settle the whole run while this card remains mounted.
+  const undoRunId = step.runId
+  const showSuccess = result?.kind === 'done' && result.runId === undoRunId
   const prog = progressCopy(progress)
 
   const handleConfirm = async () => {
     const ids = selectedRows.map((r) => r.stepId)
-    setConfirmOpen(false)
+    setConfirmPlan(null)
     if (ids.length > 0) await onConfirmSetAside(ids)
   }
 
@@ -126,6 +130,11 @@ export function SetAsideStep({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-3">
+        {skipRefused && (
+          <Alert variant="warn">
+            <AlertDescription>{PATCH_DAY_COPY.finishRefused}</AlertDescription>
+          </Alert>
+        )}
         {undoNotice && (
           <Alert variant={undoNotice.kind === 'done' ? 'ok' : 'warn'}>
             <div className="flex items-start gap-2.5">
@@ -158,7 +167,7 @@ export function SetAsideStep({
           </Alert>
         )}
 
-        {result && result.kind === 'done' && (
+        {showSuccess && (
           <Alert variant="ok" data-testid="patch-day-set-aside-done">
             <div className="flex items-start gap-2.5">
               <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -264,7 +273,7 @@ export function SetAsideStep({
           </Alert>
         )}
 
-        {(!result || result.kind !== 'done') && undoRunId && (
+        {!showSuccess && result?.kind !== 'stopped' && undoRunId && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-sm">
             <span className="text-muted-foreground">You set mods aside in this step.</span>
             <Button
@@ -381,11 +390,11 @@ export function SetAsideStep({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <Button
                 disabled={selectedRows.length === 0 || isBusy || loadFailed}
-                onClick={() => setConfirmOpen(true)}
+                onClick={() => setConfirmPlan(preview?.planId ?? null)}
               >
                 {setAsideButtonLabel(selectedRows.length)}
               </Button>
-              {step.state === 'not-yet' && (
+              {episodeOpen && step.state === 'not-yet' && (
                 <Button
                   variant="outline"
                   disabled={isBusy || loadFailed}
@@ -401,12 +410,12 @@ export function SetAsideStep({
         {otherCount > 0 && <p className="text-sm text-muted-foreground">{otherCcLine(otherCount)}</p>}
 
         <SetAsideConfirmDialog
-          open={confirmOpen}
+          open={!loadFailed && confirmPlan !== null && confirmPlan === preview?.planId}
           rows={selectedRows}
           savesCopied={savesCopied}
-          busy={setAsideBusy}
+          busy={isBusy}
           onOpenRemovalSource={(groupId) => onOpenPage(groupId, 'removal-source')}
-          onCancel={() => setConfirmOpen(false)}
+          onCancel={() => setConfirmPlan(null)}
           onConfirm={() => void handleConfirm()}
         />
       </CardContent>

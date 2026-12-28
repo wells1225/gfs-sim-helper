@@ -24,11 +24,9 @@ import type { AppContext } from '../ports.ts'
 import { oneAtATime } from '../safety/lock.ts'
 import {
   buildSetAsidePreview,
-  curseForgeProjectUrl,
   derivePatchDayState,
   readExeMtimeIso,
-  resolveCatalogUrl,
-  resolveRemovalSourceUrl,
+  resolveRowUrl,
   resolveUpdateNoteUrl,
   type PatchDayLinkLookup
 } from './service.ts'
@@ -190,6 +188,7 @@ export function patchDayHandlers(
       const now = ctx.clock.now()
       const checkStatus = opts.checkStatus ?? checkModStatus
       const report = await checkStatus(scan, { checkedAt: now.toISOString() })
+      if (ctx.session.scan !== scan) return { ok: false, refusal: { why: 'no-scan' } }
       const planId = ctx.newId()
       const { stored, preview } = buildSetAsidePreview(scan, report, planId)
       rememberPlan(stored, now.getTime())
@@ -261,7 +260,9 @@ export function patchDayHandlers(
       if (!isPlainObject(req)) return 'refused'
 
       if (req.which === 'update-note') {
+        const scan = ctx.session.scan
         const raw = await resolveUpdateNoteUrl(ctx, opts.links)
+        if (ctx.session.scan !== scan) return 'refused'
         const url = isAllowedStatusUrl(raw)
         if (!url) return 'refused'
         return await ctx.openWeb(url)
@@ -275,28 +276,12 @@ export function patchDayHandlers(
       const group = scan.inventory.groups.find((g) => g.id === groupId)
       if (!group) return 'refused'
 
-      if (req.which === 'catalog') {
-        const raw = await resolveCatalogUrl(ctx, scan, group, opts.links)
-        const url = isAllowedStatusUrl(raw)
-        if (!url) return 'refused'
-        return await ctx.openWeb(url)
-      }
-
-      if (req.which === 'curseforge') {
-        const raw = curseForgeProjectUrl(group.curseForge?.addonId)
-        const url = isAllowedStatusUrl(raw)
-        if (!url) return 'refused'
-        return await ctx.openWeb(url)
-      }
-
-      if (req.which === 'removal-source') {
-        const raw = await resolveRemovalSourceUrl(ctx, scan, group, opts.links)
-        const url = isAllowedStatusUrl(raw)
-        if (!url) return 'refused'
-        return await ctx.openWeb(url)
-      }
-
-      return 'refused'
+      if (req.which !== 'catalog' && req.which !== 'curseforge' && req.which !== 'removal-source') return 'refused'
+      const raw = await resolveRowUrl(ctx, scan, group, req.which, opts.links)
+      if (ctx.session.scan !== scan) return 'refused'
+      const url = isAllowedStatusUrl(raw)
+      if (!url) return 'refused'
+      return await ctx.openWeb(url)
     }
   }
 }

@@ -63,7 +63,9 @@ export function ChecklistRail({
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-foreground">
-                      {index + 1}. {stepTitle(step.id, step.state)}
+                      {index + 1}. {step.id === 'saves-copied' && step.state === 'not-needed'
+                        ? 'Saves and households'
+                        : stepTitle(step.id, step.state)}
                     </span>
                     {isNext && <Badge variant="default">{PATCH_DAY_COPY.nextChip}</Badge>}
                   </div>

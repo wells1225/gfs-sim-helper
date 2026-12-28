@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { generateFixture, loadSpec } from '../../../scripts/fixtures/make-fixture.ts'
 import type {
   JournalEntry,
   ModGroup,
@@ -13,9 +14,17 @@ import type {
 } from '../../shared/model.ts'
 import { PATCH_DAY_CAPS, PATCH_DAY_STEPS } from '../../shared/patchday.ts'
 import { sampleScan } from '../../shared/testing/sample.ts'
+import { appPaths } from '../app-paths.ts'
+import { sha256File } from '../fs-read.ts'
+import { createFixtureHost } from '../locate/fixture-host.ts'
 import type { Host } from '../locate/host.ts'
+import { playGame } from '../patchguard/play.ts'
+import { clearHoldingEntry, listWaitingOnMods } from '../patchguard/waiting.ts'
+import { markGameVersionSeen } from '../patchguard/watch.ts'
 import type { AppContext } from '../ports.ts'
-import { COPY_FILE } from '../savecopies/store.ts'
+import { makeSaveCopy } from '../savecopies/index.ts'
+import { COPY_FILE, COPY_META_FILE, listSaveCopies } from '../savecopies/store.ts'
+import { createContext } from '../services.ts'
 import { buildAfterUpdatePlan, buildSetAsidePreview, curseForgeProjectUrl, derivePatchDayState } from './service.ts'
 import { PATCH_DAY_FILE, type StoredPatchDayState } from './store.ts'
 
@@ -57,9 +66,26 @@ function makeReport(entries: ModStatusEntry[], gameVersion: string | null = '1.1
   }
 }
 
-async function writeSaveCopy(saveCopiesDir: string, copy: SaveCopy): Promise<void> {
+function checkedCopy(overrides: Partial<SaveCopy> = {}): SaveCopy {
+  return {
+    id: '20261202-183000-aaaa',
+    at: '2026-12-02T18:30:00.000Z',
+    reason: 'game-updated',
+    gameVersion: '1.130.60.1030', // GameVersion.txt still names the last version played before the update.
+    saves: [{
+      name: 'Slot_00000002.save', bytes: 42, sha256: 'a'.repeat(64), savedAt: '2026-11-20T18:00:00.000Z'
+    }],
+    trayFiles: 0,
+    bytes: 42,
+    status: 'checked',
+    ...overrides
+  }
+}
+
+async function writeSaveCopy(saveCopiesDir: string, copy: SaveCopy, folderPath: string | null): Promise<void> {
   const dir = join(saveCopiesDir, copy.id)
   await mkdir(dir, { recursive: true })
+  if (folderPath) await writeFile(join(dir, COPY_META_FILE), JSON.stringify({ folderPath }))
   await writeFile(join(dir, COPY_FILE), JSON.stringify(copy))
 }
 
@@ -139,7 +165,7 @@ async function makeDiskFixture(options: {
   }
 
   for (const copy of options.copies ?? []) {
-    await writeSaveCopy(saveCopiesDir, copy)
+    await writeSaveCopy(saveCopiesDir, copy, simsDir)
   }
 
   const gameVersion = options.gameVersion === undefined ? '1.131.15.1020' : options.gameVersion
@@ -382,6 +408,30 @@ describe('buildAfterUpdatePlan and buildSetAsidePreview', () => {
   })
 })
 
+async function patchDayFixture() {
+  const root = join(await realpath(await makeTempDir()), 'pc')
+  const spec = await loadSpec(join(import.meta.dirname, '../../../scripts/fixtures/specs/v011-patch-day.json'))
+  await generateFixture(spec, root)
+  const player = join(root, 'Users', 'Player')
+  const folder = join(root, spec.userFolders[0]!.relPath)
+  const paths = appPaths({
+    localAppData: join(player, 'AppData', 'Local'),
+    appData: join(player, 'AppData', 'Roaming'),
+    desktopDir: join(player, 'Desktop')
+  })
+  await mkdir(paths.desktopDir, { recursive: true })
+  await writeFile(join(paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: folder }))
+  const ctx = createContext({
+    host: createFixtureHost(root),
+    paths,
+    clock: { now: () => new Date('2026-12-02T19:00:00.000Z') },
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
+    emit: () => {},
+    reveal: () => {}
+  })
+  return { ctx, folder, paths, root }
+}
+
 describe('derivePatchDayState', () => {
   it('derives all five steps cleanly on a fresh patch day without writing anything', async () => {
     const patchDate = new Date('2026-12-02T18:00:00.000Z')
@@ -411,23 +461,120 @@ describe('derivePatchDayState', () => {
     ])
   })
 
+  it('does not credit the real before-play backup, a failed launch or a dismissed banner as play', async () => {
+    const { ctx } = await patchDayFixture()
+    const read = () => derivePatchDayState(ctx, { ready: true })
+    const initial = await read()
+    expect(initial.episode).toMatchObject({ fromVersion: '1.130.60.1030', toVersion: '1.131.15.1020' })
+    expect(initial.steps[3]!.state).toBe('blocked')
+    // No game opener in the fixture. This fails after the real backup has finished.
+    const result = await playGame(ctx, { ignoreUpdate: true })
+    expect(await listSaveCopies(ctx.paths)).toMatchObject([{ status: 'checked', reason: 'before-play' }])
+    expect(result).toEqual({ kind: 'refused', why: 'error' })
+    const failed = await read()
+    expect(failed.steps[0]!.state).toBe('done')
+    expect(failed.steps[3]!.state).toBe('not-yet')
+    await markGameVersionSeen(ctx)
+    expect((await read()).steps[3]!.state).toBe('not-yet')
+  })
+
+  it('does not offer Undo over a replacement, and keeps step 2 complete after Clear the old copy', async () => {
+    const { ctx, folder, paths } = await patchDayFixture()
+    await ctx.startupRecovery()
+    const id = '20261202-183000-f001'
+    const from = join(folder, 'Mods', 'MCCC', 'mc_cmd_center.ts4script')
+    const to = join(paths.holdingDir, id, 'Mods', 'MCCC', 'mc_cmd_center.ts4script')
+    const replacement = await sha256File(from)
+    await mkdir(dirname(to), { recursive: true })
+    await writeFile(to, 'old')
+    const entry = makeJournalEntry({
+      id, action: 'disable-group', at: '2026-12-02T18:30:00.000Z', folderPath: folder,
+      groupId: 'cf:110101', groupLabel: 'MCCC',
+      steps: [{ kind: 'move', from, to, state: 'applied', bytes: 3, sha256: await sha256File(to) }]
+    })
+    await mkdir(paths.journalDir, { recursive: true })
+    await writeFile(join(paths.journalDir, id + '.json'), JSON.stringify(entry))
+    expect(await listWaitingOnMods(ctx)).toMatchObject([{ entryId: id, state: 'back-in-mods' }])
+    const step = async () => (await derivePatchDayState(ctx)).steps[1]
+    expect(await step()).toMatchObject({ state: 'done', runId: null })
+    expect(await clearHoldingEntry(ctx, id)).toEqual({ kind: 'done' })
+    expect(await listWaitingOnMods(ctx)).toEqual([])
+    expect(await step()).toMatchObject({ state: 'done', runId: null })
+    expect(await sha256File(from)).toBe(replacement)
+  })
+
+  it.each(['other folder', 'missing metadata', 'broken', 'old', 'future'] as const)(
+    'rejects a copy with %s even alongside a matching game version file',
+    async (reason) => {
+      const { ctx, simsDir, root, saveCopiesDir } = await makeDiskFixture({
+        exeMtime: new Date('2026-12-02T18:00:00Z'),
+        gameVersionTxt: { version: '1.131.15.1020', mtime: new Date('2026-12-02T19:00:00Z') }
+      })
+      const copy = checkedCopy({ reason: 'before-play' })
+      if (reason === 'broken') copy.status = 'broken'
+      if (reason === 'old') copy.at = '2026-12-02T17:59:59.000Z'
+      if (reason === 'future') copy.at = '2026-12-02T20:00:01.000Z'
+      await writeSaveCopy(saveCopiesDir, copy,
+        reason === 'other folder' ? join(root, 'Other') : reason === 'missing metadata' ? null : simsDir)
+      const state = await derivePatchDayState(ctx, { ready: true })
+      expect(state.steps[0]!.state).toBe('not-yet')
+      expect(state.steps[3]!.state).toBe('blocked')
+    }
+  )
+
+  it.each([
+    ['1.130.60.1030', '19:00:00'],
+    ['1.131.15.1020', '18:00:00'],
+    ['1.131.15.1020', '18:29:59'],
+    ['1.131.15.1020', '20:00:01']
+  ])('requires fresh game evidence, not a seen timestamp or %s at %s', async (version, time) => {
+    const { ctx } = await makeDiskFixture({
+      exeMtime: new Date('2026-12-02T18:00:00Z'),
+      gameVersionJson: { version: '1.131.15.1020', seenAt: '2026-12-02T19:00:00.000Z' },
+      gameVersionTxt: { version, mtime: new Date(`2026-12-02T${time}Z`) },
+      copies: [checkedCopy()]
+    })
+    expect((await derivePatchDayState(ctx)).steps[3]!.state).toBe('not-yet')
+  })
+
+  it('uses the earliest eligible backup for play evidence while displaying the newest backup', async () => {
+    const { ctx, root, saveCopiesDir } = await makeDiskFixture({
+      exeMtime: new Date('2026-12-02T18:00:00Z'),
+      gameVersionTxt: { version: '1.131.15.1020', mtime: new Date('2026-12-02T19:00:00Z') },
+      copies: [
+        checkedCopy(),
+        checkedCopy({ id: 'later', at: '2026-12-02T19:05:00.000Z', gameVersion: '1.131.15.1020' }),
+        checkedCopy({ id: 'broken', at: '2026-12-02T19:10:00.000Z', status: 'broken', reason: 'before-play' })
+      ]
+    })
+    await writeSaveCopy(saveCopiesDir, checkedCopy({
+      id: 'other', at: '2026-12-02T19:15:00.000Z', reason: 'before-play'
+    }), join(root, 'Other'))
+    const state = await derivePatchDayState(ctx)
+    expect(state.steps[0]).toMatchObject({ state: 'done', at: '2026-12-02T19:05:00.000Z' })
+    expect(state.steps[3]).toMatchObject({ state: 'done', at: '2026-12-02T19:00:00.000Z' })
+  })
+
+  it('accepts an empty checked copy without claiming there were saves to protect', async () => {
+    const { ctx, root, paths } = await patchDayFixture()
+    const folder = join(root, 'New player')
+    await mkdir(folder)
+    await writeFile(join(folder, 'Options.ini'), '[options]')
+    await writeFile(join(paths.stateDir, 'settings.json'), JSON.stringify({ folderPath: folder }))
+    expect(await makeSaveCopy(ctx, folder, 'game-updated')).toMatchObject({
+      kind: 'done', copy: { status: 'checked', saves: [], trayFiles: 0, gameVersion: null }
+    })
+    const state = await derivePatchDayState(ctx)
+    expect(state.steps[0]!.state).toBe('not-needed')
+    expect(state.steps[3]!.state).toBe('not-yet')
+  })
+
   it('marks step 1 done on a checked copy since noticedAt, unblocking step 4, and ticks step 4 when played', async () => {
     const patchDate = new Date('2026-12-02T18:00:00.000Z')
     const { ctx } = await makeDiskFixture({
       exeMtime: patchDate,
       gameVersionTxt: { version: '1.131.15.1020', mtime: new Date('2026-12-02T19:30:00.000Z') },
-      copies: [
-        {
-          id: '20261202-183000-aaaa',
-          at: '2026-12-02T18:30:00.000Z',
-          reason: 'game-updated',
-          gameVersion: '1.130.60.1030',
-          saves: [],
-          trayFiles: 0,
-          bytes: 0,
-          status: 'checked'
-        }
-      ]
+      copies: [checkedCopy()]
     })
 
     const state = await derivePatchDayState(ctx, { ready: true })
@@ -475,7 +622,8 @@ describe('derivePatchDayState', () => {
 
     // Simulate autofix:undo-run marking every entry of the run undone
     entry.status = 'undone'
-    entry.undo = 'cannot-undo'
+    // safety/actions.ts preserves the original undo capability on a genuine reversal.
+    expect(entry.undo).toBe('can-undo')
     entry.undoneAt = '2026-12-02T18:45:00.000Z'
 
     const afterUndo = await derivePatchDayState(fixture.ctx, { ready: true })
@@ -487,6 +635,35 @@ describe('derivePatchDayState', () => {
       blockedBy: null
     })
     expect(afterUndo.steps[4]!.state).toBe('not-needed')
+  })
+
+  it('keeps a settled old copy complete, with Undo only while the run still has an active change', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, simsDir } = await makeDiskFixture({ exeMtime: new Date('2026-12-02T18:00:00Z'), journal })
+    const entry = makeJournalEntry({
+      id: '20261202-184000-0001', action: 'disable-group', at: '2026-12-02T18:40:00.000Z', folderPath: simsDir,
+      status: 'undone', undo: 'cannot-undo', undoneAt: '2026-12-02T19:45:00.000Z'
+    })
+    journal.push(entry)
+    const step = async () => (await derivePatchDayState(ctx)).steps[1]
+    expect(await step()).toMatchObject({ state: 'done', at: entry.at, runId: null })
+    journal.push(makeJournalEntry({
+      id: '20261202-184100-0002', action: 'disable-group', at: '2026-12-02T18:41:00.000Z', folderPath: simsDir
+    }))
+    expect(await step()).toMatchObject({ state: 'done', runId: 'run-1' })
+    journal[1]!.status = 'undone'
+    journal[1]!.undoneAt = '2026-12-02T19:50:00.000Z'
+    expect(await step()).toMatchObject({ state: 'done', runId: null })
+  })
+
+  it('keeps Undo available for an interrupted run without claiming that step 2 finished', async () => {
+    const journal: JournalEntry[] = []
+    const { ctx, simsDir } = await makeDiskFixture({ exeMtime: new Date('2026-12-02T18:00:00Z'), journal })
+    journal.push(makeJournalEntry({
+      id: '20261202-184000-0001', action: 'disable-group', at: '2026-12-02T18:40:00.000Z', folderPath: simsDir,
+      status: 'needs-attention'
+    }))
+    expect((await derivePatchDayState(ctx)).steps[1]).toMatchObject({ state: 'not-yet', runId: 'run-1' })
   })
 
   it('detects stale cache after mod removal even when cache mtime is newer than the patch, and marks done after clear-caches', async () => {
@@ -574,18 +751,8 @@ describe('derivePatchDayState', () => {
     const fixture = await makeDiskFixture({
       exeMtime: patchDate,
       gameVersionJson: { version: '1.131.15.1020', seenAt: '2026-12-02T19:15:00.000Z' },
-      copies: [
-        {
-          id: '20261202-183000-aaaa',
-          at: '2026-12-02T18:30:00.000Z',
-          reason: 'game-updated',
-          gameVersion: '1.130.60.1030',
-          saves: [],
-          trayFiles: 0,
-          bytes: 0,
-          status: 'checked'
-        }
-      ],
+      gameVersionTxt: { version: '1.131.15.1020', mtime: new Date('2026-12-02T19:15:00.000Z') },
+      copies: [checkedCopy()],
       journal: [entry]
     })
     entry.folderPath = fixture.simsDir
