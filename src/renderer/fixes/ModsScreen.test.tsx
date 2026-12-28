@@ -359,6 +359,62 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     return { promise, resolve }
   }
 
+  it('shows progress beside only the busy switch from Space through backup and refresh', async () => {
+    const write = pending<FixOutcome>()
+    const read = pending<ScanResult>()
+    const fake = api({ 'fix:apply': () => write.promise, 'scan:run': () => read.promise })
+    const user = open(fake)
+    const toggle = await screen.findByRole('switch', { name: 'Set CAS aside' })
+    const card = toggle.closest<HTMLElement>('[data-slot="card"]')!
+    const otherToggle = screen.getByRole('switch', { name: 'Set BuildBuy aside' })
+    const otherCard = otherToggle.closest<HTMLElement>('[data-slot="card"]')!
+    const main = screen.getByRole('main')
+    // The Downloads inbox already has a separate live region for file inspections.
+    const liveRegions = () => Array.from(main.querySelectorAll('[aria-live="polite"]'))
+    const before = liveRegions()
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toBeDisabled()
+    act(() => fake.emitProgress({ task: 'backup', stage: 'copying', done: 386, total: 1039 }))
+
+    const strip = within(card).getByTestId('mods-row-progress')
+    expect(card).toHaveAttribute('aria-busy', 'true')
+    expect(strip).toHaveAttribute('aria-hidden', 'true')
+    expect(strip).toHaveTextContent('Making a safety copy first…')
+    expect(strip).toHaveTextContent('Copying 386 of 1,039 files')
+    expect(otherCard).not.toHaveAttribute('aria-busy')
+    expect(within(otherCard).queryByTestId('mods-row-progress')).toBeNull()
+    const progressBar = within(main).getByRole('progressbar')
+    expect(progressBar).toHaveAttribute('aria-valuenow', '37')
+    const added = liveRegions().filter((region) => !before.includes(region))
+    expect(added).toHaveLength(1)
+    expect(added[0]).toContainElement(progressBar)
+    // Disabling a focused switch can leave focus on it or return it to the body.
+    expect([toggle, document.body]).toContain(document.activeElement)
+
+    await act(async () => write.resolve({ status: 'done', entry: cas }))
+    expect(strip).toHaveTextContent('Refreshing your mod list…')
+    expect(strip).not.toHaveTextContent('Copying')
+    expect([toggle, document.body]).toContain(document.activeElement)
+    await act(async () => read.resolve(fresh('aside', 'dir:cas')))
+    expect(screen.queryByTestId('mods-row-progress')).toBeNull()
+    expect(card).not.toHaveAttribute('aria-busy')
+    expect(screen.getByRole('switch', { name: 'Turn CAS back on' })).toHaveFocus()
+  })
+
+  it('respects a move to search while the active row shows progress', async () => {
+    const read = pending<ScanResult>()
+    const fake = api({ 'fix:apply': { status: 'done', entry: cas }, 'scan:run': () => read.promise })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    await user.type(search, 'CAS')
+    expect(screen.getByTestId('mods-row-progress')).toHaveTextContent('Refreshing your mod list…')
+    expect(search).toHaveFocus()
+    await act(async () => read.resolve(fresh('aside', 'dir:cas')))
+    expect(search).toHaveFocus()
+  })
+
   it('publishes 3 on / 1 set aside, then 4 on, before the very next switch', async () => {
     const second = pending<ScanResult>()
     const results = [fresh('aside', 'dir:cas'), second.promise, fresh('next', 'dir:buildbuy')]

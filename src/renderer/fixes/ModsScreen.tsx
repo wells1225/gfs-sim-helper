@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronRight, Code2, Info, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Code2, Info, Loader2, Package, Search, ShieldAlert, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { DisabledGroup, FixRefusal, IsoTime, JournalEntry, ModFile, ModGroup, Progress, Scan } from '../../shared/model.ts'
@@ -739,7 +739,7 @@ export function ModsScreen() {
             const isOpen = expanded.has(item.groupId)
             const listId = fileListId(index)
             return (
-              <Card key={item.groupId} className="gap-0 px-4 py-3.5">
+              <Card key={item.groupId} aria-busy={isBusy || undefined} className="gap-0 px-4 py-3.5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -815,6 +815,29 @@ export function ModsScreen() {
                     />
                   )}
                 </div>
+
+                {/* Keep feedback beside the switch when the live banner is above the viewport. */}
+                {isBusy && (
+                  <div aria-hidden="true" data-testid="mods-row-progress" className="mt-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-sm wrap-anywhere">
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                        <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
+                        {progressText.heading}
+                      </span>
+                      {progressText.detail && (
+                        <span className="text-muted-foreground tabular-nums">{progressText.detail}</span>
+                      )}
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary">
+                      <div
+                        className={`h-full rounded-full bg-primary ${progressText.percent === null ? 'motion-progress-indeterminate' : ''}`}
+                        style={progressText.percent === null ? undefined : {
+                          width: `${Math.max(0, Math.min(100, progressText.percent))}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {item.files.length > 0 && (
                   <div className="mt-2 flex flex-col gap-1.5">
