@@ -70,12 +70,43 @@ describe('nav back stack (v0.11.0 contract)', () => {
     expect(stack[stack.length - 1]).toEqual({ screen: 'ask-tyler', initialText: '29' })
   })
 
-  it('go and back keep the same identity across renders', () => {
+  it('caps Forward at 20 even after fallback backs and caps Back on the return trip', () => {
+    const nav = mount({ screen: 'mods', query: '0' })
+    for (let i = 1; i <= 25; i++) act(() => nav.latest().back({ screen: 'mods', query: String(i) }))
+    for (let i = 24; i >= 5; i--) {
+      expect(nav.latest().canGoForward).toBe(true)
+      act(() => nav.latest().forward())
+      expect(nav.latest().route).toEqual({ screen: 'mods', query: String(i) })
+    }
+    expect(nav.latest().canGoForward).toBe(false)
+    act(() => nav.latest().forward())
+    expect(nav.latest().route).toEqual({ screen: 'mods', query: '5' })
+    for (let i = 0; i < 19; i++) act(() => nav.latest().back())
+    expect(nav.latest().canGoBack).toBe(false)
+    expect(nav.latest().route).toEqual({ screen: 'mods', query: '24' })
+  })
+
+  it.each([false, true])('drops Forward on a new go with replace=%s', replace => {
+    const nav = mount({ screen: 'history' })
+    const route: Route = { screen: 'studio3d', initialPrompt: 'oak desk' }
+    act(() => nav.latest().go(route))
+    act(() => nav.latest().back())
+    act(() => nav.latest().forward())
+    expect(nav.latest().route).toBe(route)
+    act(() => nav.latest().back())
+    act(() => nav.latest().go({ screen: 'about' }, { replace }))
+    expect(nav.latest().canGoForward).toBe(false)
+    act(() => nav.latest().forward())
+    expect(nav.latest().route.screen).toBe('about')
+  })
+
+  it('go, back and forward keep the same identity across renders', () => {
     const nav = mount({ screen: 'what-happened' })
     const first = nav.seen[0]!
     act(() => nav.latest().go({ screen: 'mods' }))
     act(() => nav.latest().back())
     expect(nav.latest().go).toBe(first.go)
     expect(nav.latest().back).toBe(first.back)
+    expect(nav.latest().forward).toBe(first.forward)
   })
 })

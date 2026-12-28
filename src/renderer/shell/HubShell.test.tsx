@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Route } from '../nav.tsx'
 import { HUB_OF, TITLE_OF } from './hubs.ts'
@@ -30,6 +30,31 @@ describe('HubShell', () => {
       expect(container.querySelectorAll('main')).toHaveLength(0)
       cleanup()
     }
+  })
+
+  it.each(['start', 'welcome'] as const)('locks the brand on %s while keeping the hubs accessible', initial => {
+    renderHubShell(render, { initialRoute: { screen: initial } })
+    expect(screen.getByRole('button', { name: 'Sims Helper home' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Home' })).toBeEnabled()
+  })
+
+  it('keeps one stage and alternates the phase only on screen changes', () => {
+    const { getNav, rerenderShell } = renderHubShell(render)
+    const brand = screen.getByRole('button', { name: 'Sims Helper home' })
+    const stage = screen.getByTestId('screen-stage')
+    expect(stage).toHaveClass('motion-page-enter-a')
+    act(() => getNav().go({ screen: 'mods', query: 'lamp' }))
+    expect(stage).toHaveClass('motion-page-enter-b')
+    act(() => getNav().go({ screen: 'mods', query: 'rug' }))
+    expect(stage).toHaveClass('motion-page-enter-b')
+    fireEvent.click(brand)
+    fireEvent.click(brand)
+    expect(brand).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('screen-stage')).toBe(stage)
+    expect(stage).toHaveClass('motion-page-enter-a')
+    expect(getNav().canGoBack).toBe(false)
+    rerenderShell({ recoveryPending: true })
+    expect(brand).toBeDisabled()
   })
 
   it('gates screen, banners, playButton, and all buttons while recoveryPending is true, then hands off cleanly', () => {

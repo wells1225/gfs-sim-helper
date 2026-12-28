@@ -2,6 +2,7 @@ import { Settings } from 'lucide-react'
 import type { HubId } from '../../shared/patchday.ts'
 import { Button } from '../components/ui/button.tsx'
 import type { Route } from '../nav.tsx'
+import { moveNavFocus } from './useShellKeys.ts'
 import { hubCurrent, hubTarget, type ResolvedHub } from './visible-hubs.ts'
 
 export interface HubNavProps {
@@ -18,7 +19,11 @@ export interface HubNavProps {
  */
 export function HubNav({ hubs, route, lastSub, disabled, onSelectHub }: HubNavProps) {
   return (
-    <nav aria-label="Primary" className="flex items-center gap-1">
+    <nav
+      aria-label="Primary"
+      className="flex max-w-full min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden pb-1.5 [scrollbar-width:thin] sm:gap-1"
+      onKeyDown={moveNavFocus}
+    >
       {hubs.map((hub) => {
         const current = hubCurrent(hub, route)
         const active = current !== undefined
@@ -27,7 +32,8 @@ export function HubNav({ hubs, route, lastSub, disabled, onSelectHub }: HubNavPr
             key={hub.id}
             variant={active ? 'secondary' : 'ghost'}
             size="sm"
-            className="whitespace-nowrap"
+            className="motion-nav-item shrink-0 whitespace-nowrap px-2 focus-visible:-outline-offset-2 sm:px-2.5"
+            onFocus={event => event.currentTarget.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })}
             disabled={disabled}
             aria-current={current}
             onClick={() => onSelectHub(hubTarget(hub, lastSub))}

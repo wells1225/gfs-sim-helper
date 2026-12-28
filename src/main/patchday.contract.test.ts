@@ -527,9 +527,9 @@ const PATCHDAY_CHANNELS = [
 ] as const satisfies readonly (keyof IpcInvoke)[]
 
 describe('v0.11.0 contract (docs/plan/v0.11.0-patch-day.md)', () => {
-  it('C1: ships HUBS_READY and PATCH_DAY_READY false, and model.ts re-exports both', () => {
-    expect([HUBS_READY, PATCH_DAY_READY]).toEqual([false, false])
-    expect([model.HUBS_READY, model.PATCH_DAY_READY]).toEqual([false, false])
+  it('C1: ships hubs with the Patch Day checklist off, and model.ts re-exports both', () => {
+    expect([HUBS_READY, PATCH_DAY_READY]).toEqual([true, false])
+    expect([model.HUBS_READY, model.PATCH_DAY_READY]).toEqual([true, false])
   })
 
   it('C2: keeps WriteRequest["reason"], WRITE_ZONES and GUARDED_ZONES in gate.ts unchanged', async () => {

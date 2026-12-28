@@ -255,7 +255,7 @@ async function nextFrame(page: Page): Promise<void> {
 }
 
 // ── Navigation helpers (v0.11.0 Contract PR). Specs name the old destination labels; these helpers find them
-// in the flat Primary nav today and in hub → Section nav once HUBS_READY flips. The flip changes only this block.
+// in the hub and Section rows, or the flat Primary nav when hubs are off.
 
 export const HUB = {
   home: 'Home',
@@ -272,6 +272,7 @@ export const sectionNav = (page: Page): Locator => page.getByRole('navigation', 
 
 /** Old destination label → where it lives in the hub shell. Kept in step with src/renderer/shell/hubs.ts. */
 const PLACE = {
+  'What happened?': { hub: HUB.home, tab: 'What happened?' },
   'Check-up': { hub: HUB.home, tab: 'Check-up' },
   'Your mods': { hub: HUB.modsCc, tab: 'Your mods' },
   'Custom content': { hub: HUB.modsCc, tab: 'Custom content' },
@@ -325,6 +326,10 @@ export async function currentEntry(page: Page, label: NavLabel): Promise<Locator
 /** About sits in the header before and after the flip. */
 export async function openAbout(page: Page): Promise<void> {
   await page.getByRole('banner').getByRole('button', { name: 'About', exact: true }).click()
+}
+
+export async function openAiHelpers(page: Page): Promise<void> {
+  await page.getByRole('banner').getByRole('button', { name: 'AI helpers', exact: true }).click()
 }
 
 /** A `settings:get` stub for a player who has seen the welcome screen. */

@@ -1,6 +1,7 @@
 import { Button } from '../components/ui/button.tsx'
 import type { Route } from '../nav.tsx'
 import { SUBTAB_OF } from './hubs.ts'
+import { moveNavFocus } from './useShellKeys.ts'
 import type { ResolvedHub } from './visible-hubs.ts'
 
 export interface HubSubTabsProps {
@@ -19,7 +20,7 @@ export function HubSubTabs({ hub, route, disabled, onSelectTab }: HubSubTabsProp
   const activeTab = SUBTAB_OF[route.screen]
 
   return (
-    <nav aria-label="Section" className="flex flex-wrap items-center gap-1">
+    <nav aria-label="Section" className="flex min-w-0 flex-wrap items-center gap-1" onKeyDown={moveNavFocus}>
       {hub.tabs.map((tab) => {
         const active = activeTab === tab.screen
         return (
@@ -27,6 +28,7 @@ export function HubSubTabs({ hub, route, disabled, onSelectTab }: HubSubTabsProp
             key={tab.screen}
             variant={active ? 'secondary' : 'ghost'}
             size="sm"
+            className="motion-nav-item px-2 sm:px-2.5"
             disabled={disabled}
             aria-current={active ? 'page' : undefined}
             onClick={() => onSelectTab(tab.screen)}

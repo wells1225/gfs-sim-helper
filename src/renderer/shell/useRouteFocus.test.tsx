@@ -17,6 +17,8 @@ describe('findScreenHeading and useRouteFocus', () => {
       <h1 hidden>Hidden H1</h1>
       <div aria-hidden="true"><h1>Aria hidden H1</h1></div>
       <div role="dialog"><h1>Dialog H1</h1></div>
+      <div role="alertdialog"><h1>Alert title</h1></div>
+      <div role="menu"><h1>Menu title</h1></div>
       <h2 id="real-h2">Real H2</h2>
       <h3 data-slot="card-title">Card Title</h3>
     `
@@ -27,6 +29,15 @@ describe('findScreenHeading and useRouteFocus', () => {
 
     root.innerHTML = `<p>Loading...</p>`
     expect(findScreenHeading(root)).toBe(root)
+  })
+
+  it('aligns the stage when navigation starts below a scrolled-away header', () => {
+    const { getNav } = renderHubShell(render)
+    const root = screen.getByTestId('screen-stage')
+    root.getBoundingClientRect = () => new DOMRect(0, -250, 430, 860)
+    root.scrollIntoView = vi.fn()
+    act(() => getNav().go({ screen: 'history' }))
+    expect(root.scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
   })
 
   it('does not move focus on cold launch or start redirect, then focuses h1 or card-title on navigation', async () => {

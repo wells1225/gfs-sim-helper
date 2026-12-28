@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { PATCH_DAY_COPY } from '../../../src/shared/copy/patchday.ts'
 import type { AutoFixPlanPreview, GameVersionWatch, StartupRecovery, WaitingOnMod } from '../../../src/shared/model.ts'
 import {
+  HUBS_READY,
   PATCH_DAY_READY,
   PATCH_DAY_STEPS,
   type PatchDaySetAsidePreview,
@@ -124,7 +125,7 @@ const SAMPLE_WAITING: WaitingOnMod[] = [
 
 async function openPatchDay(running: LaunchedApp): Promise<void> {
   await running.page.addInitScript({ content: NO_TRANSITIONS })
-  const getReady = running.page.getByRole('button', { name: 'Get ready' })
+  const getReady = running.page.getByRole('button', { name: HUBS_READY ? 'Open Patch Day' : 'Get ready', exact: true })
   if ((await getReady.count()) > 0) {
     await getReady.click()
   } else {

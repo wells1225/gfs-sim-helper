@@ -9,7 +9,7 @@ function isSkippedElement(el: Element, root: HTMLElement): boolean {
     if (
       cursor.hasAttribute('hidden') ||
       cursor.getAttribute('aria-hidden') === 'true' ||
-      cursor.getAttribute('role') === 'dialog'
+      cursor.matches('[role="dialog"], [role="alertdialog"], [role="menu"]')
     ) {
       return true
     }
@@ -19,7 +19,7 @@ function isSkippedElement(el: Element, root: HTMLElement): boolean {
 }
 
 /**
- * Find the first visible screen heading in document order, skipping anything hidden, aria-hidden, or inside a dialog:
+ * Find the first visible screen heading in document order, skipping anything hidden, aria-hidden, or inside a dialog or menu:
  * 1. h1  2. h2  3. [data-slot="card-title"]  4. root (#screen) itself.
  */
 export function findScreenHeading(root: HTMLElement): HTMLElement {
@@ -58,7 +58,7 @@ export interface UseRouteFocusOptions {
   route: Route
   pending: boolean
   screenRef: RefObject<HTMLDivElement | null>
-  isBack: boolean
+  restoreScroll: boolean
   restoreScrollY: number | null
 }
 
@@ -67,9 +67,9 @@ export interface UseRouteFocusOptions {
  * - skips first mount, startup recovery wait, and the boot redirect out of 'start'
  * - never steals focus if a screen already focused an element inside #screen
  * - watches up to LATE_HEADING_MS for a late heading when only #screen matched initially
- * - scrolls to top on push/hub navigation, or restores saved scrollY after 2 rAFs on Back
+ * - scrolls to top on push/hub navigation, or restores saved scrollY after 2 rAFs on Back or Forward
  */
-export function useRouteFocus({ route, pending, screenRef, isBack, restoreScrollY }: UseRouteFocusOptions): void {
+export function useRouteFocus({ route, pending, screenRef, restoreScroll, restoreScrollY }: UseRouteFocusOptions): void {
   const initializedRef = useRef(false)
   const prevScreenRef = useRef<Route['screen'] | null>(null)
   const prevRouteRef = useRef<Route>(route)
@@ -138,7 +138,7 @@ export function useRouteFocus({ route, pending, screenRef, isBack, restoreScroll
       }
     }
 
-    if (isBack && restoreScrollY !== null) {
+    if (restoreScroll && restoreScrollY !== null) {
       let cancelled = false
       let raf2 = 0
       const raf1 = requestAnimationFrame(() => {
@@ -152,6 +152,8 @@ export function useRouteFocus({ route, pending, screenRef, isBack, restoreScroll
         cancelAnimationFrame(raf1)
         if (raf2) cancelAnimationFrame(raf2)
       })
+    } else if (root.getBoundingClientRect().top < 0) {
+      root.scrollIntoView?.({ block: 'start' })
     } else {
       safeScrollTo(0)
     }
@@ -159,5 +161,5 @@ export function useRouteFocus({ route, pending, screenRef, isBack, restoreScroll
     return () => {
       for (const cleanup of cleanups) cleanup()
     }
-  }, [route, pending, screenRef, isBack, restoreScrollY])
+  }, [route, pending, screenRef, restoreScroll, restoreScrollY])
 }

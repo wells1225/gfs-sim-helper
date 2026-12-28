@@ -5,6 +5,7 @@ import type {
   StartupRecovery,
   WaitingOnMod
 } from '../../../src/shared/model.ts'
+import { HUBS_READY } from '../../../src/shared/patchday.ts'
 import { sampleScan } from '../../../src/shared/testing/sample.ts'
 import { launchApp, shoot, stubIpc, type LaunchedApp } from '../support/app.ts'
 
@@ -113,7 +114,7 @@ test('captures light and dark screenshots for patch day guard and Play button', 
     'savecopies:make': { kind: 'done', copy: UPDATE_SAVE_COPY }
   })
   await expect(page.getByText(/The Sims 4 updated/)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Get ready' })).toBeVisible()
+  await expect(page.getByRole('button', { name: HUBS_READY ? 'Open Patch Day' : 'Get ready', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible()
   await page.mouse.move(480, 650)
   await shoot(page, SLUG, 'banner')
@@ -121,7 +122,7 @@ test('captures light and dark screenshots for patch day guard and Play button', 
   // 2. Patch day screen with the three steps (after running a quick check-up so Step 2 lists script mods)
   await page.getByRole('button', { name: /closes by itself/i }).click()
   await expect(page.getByRole('heading', { name: 'Do this first', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Get ready' }).click()
+  await page.getByRole('button', { name: HUBS_READY ? 'Open Patch Day' : 'Get ready', exact: true }).click()
   await expect(page.getByTestId('patch-day-step-1')).toBeVisible()
   await expect(page.getByText('Your saves and households are backed up.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Set aside all script mods' })).toBeVisible()

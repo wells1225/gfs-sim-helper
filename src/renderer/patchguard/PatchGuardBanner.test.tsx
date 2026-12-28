@@ -43,7 +43,7 @@ describe('PatchGuardBanner', () => {
     expect(api.calls.map((c) => c.channel)).toEqual(['patchguard:watch'])
   })
 
-  it('shows the update banner with Get ready and Not now, and never calls patchguard:seen on Not now', async () => {
+  it('shows the update banner with Open Patch Day and Not now, and never calls patchguard:seen on Not now', async () => {
     const user = userEvent.setup()
     const api = renderBanner({
       'patchguard:watch': {
@@ -59,12 +59,13 @@ describe('PatchGuardBanner', () => {
     ).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
 
+    expect(screen.getByRole('button', { name: 'Open Patch Day' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Not now' }))
     expect(screen.queryByText(/The Sims 4 updated/)).not.toBeInTheDocument()
     expect(api.calls.filter((c) => c.channel === 'patchguard:seen')).toHaveLength(0)
   })
 
-  it('navigates to patch-day when Get ready is clicked', async () => {
+  it('keeps Get ready when hubs are explicitly disabled', async () => {
     const user = userEvent.setup()
     renderBanner({
       'patchguard:watch': {
@@ -73,13 +74,13 @@ describe('PatchGuardBanner', () => {
         changed: true,
         seenAt: '2026-11-20T10:00:00.000Z'
       }
-    })
+    }, false)
 
     await user.click(await screen.findByRole('button', { name: 'Get ready' }))
     expect(screen.getByTestId('route')).toHaveTextContent('patch-day')
   })
 
-  it('labels the button "Open Patch Day" once hubs are enabled and navigates to patch-day', async () => {
+  it('labels the button "Open Patch Day" by default and navigates to patch-day', async () => {
     const user = userEvent.setup()
     renderBanner(
       {
@@ -89,8 +90,7 @@ describe('PatchGuardBanner', () => {
           changed: true,
           seenAt: '2026-11-20T10:00:00.000Z'
         }
-      },
-      true
+      }
     )
 
     await user.click(await screen.findByRole('button', { name: 'Open Patch Day' }))

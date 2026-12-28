@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fakeApi } from '../testing/fake-api.ts'
@@ -37,6 +37,32 @@ describe('HubNav and AboutButton', () => {
       'Create',
       'History'
     ])
+  })
+
+  it.each(['Primary', 'Section'])('moves focus in %s without activating entries or removing Tab stops', name => {
+    const { getNav } = renderHubShell(render, { initialRoute: { screen: 'mods' }, flags: ALL_FLAGS })
+    const row = screen.getByRole('navigation', { name })
+    const buttons = within(row).getAllByRole('button')
+    expect(buttons.every(button => button.tabIndex === 0)).toBe(true)
+    expect(buttons.every(button => button.classList.contains('motion-nav-item'))).toBe(true)
+    const first = buttons[0]!
+    const last = buttons.at(-1)!
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowRight', shiftKey: true })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+    expect(buttons[1]).toHaveFocus()
+    fireEvent.keyDown(buttons[1]!, { key: 'End' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'Home' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'ArrowLeft' })
+    expect(last).toHaveFocus()
+    buttons[1]!.setAttribute('disabled', '')
+    fireEvent.keyDown(last, { key: 'Home' })
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+    expect(buttons[2]).toHaveFocus()
+    expect(getNav().route.screen).toBe('mods')
   })
 
   it('sets aria-current="true" on tabbed hubs, aria-current="page" on single-screen hubs and About, and none on key-setup', async () => {
