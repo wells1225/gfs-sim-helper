@@ -288,4 +288,168 @@ describe('findScreenHeading and useRouteFocus', () => {
     await user.click(skip)
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'What happened?' }))
   })
+
+  it('reveals a focused heading clipped below a short 384px viewport on ordinary navigation with minimum scroll', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('innerHeight', 384)
+    vi.stubGlobal('scrollY', 0)
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+
+    renderHubShell(render, {
+      initialRoute: { screen: 'what-happened' },
+      renderScreen: (route) => {
+        if (route.screen === 'about') {
+          return (
+            <main>
+              <h3
+                data-slot="card-title"
+                ref={(el) => {
+                  if (el) el.getBoundingClientRect = () => new DOMRect(40, 371.25, 420, 41.25)
+                }}
+              >
+                Sims Helper
+              </h3>
+            </main>
+          )
+        }
+        return (
+          <main>
+            <h1>Welcome, Lila</h1>
+          </main>
+        )
+      }
+    })
+
+    await user.click(within(screen.getByRole('banner')).getByRole('button', { name: 'About' }))
+    const title = screen.getByRole('heading', { name: 'Sims Helper' })
+    expect(document.activeElement).toBe(title)
+    // Minimum necessary scroll: 412.5 - 384 = 28.5 -> ceil 29 + 8px focus-ring margin = 37px
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 37)
+  })
+
+  it('SkipToScreen reveals a heading below or above a short viewport and does not jump when already visible', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('innerHeight', 384)
+    let currentY = 0
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentY })
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation((_x, y) => {
+      if (typeof y === 'number') currentY = y
+    })
+
+    renderHubShell(render, {
+      initialRoute: { screen: 'about' },
+      renderScreen: () => (
+        <main>
+          <h3 data-slot="card-title">Sims Helper</h3>
+        </main>
+      )
+    })
+
+    const title = screen.getByRole('heading', { name: 'Sims Helper' })
+    // 1. Heading clipped below 384px (780x384 About with game update banner: 356..397)
+    title.getBoundingClientRect = () => new DOMRect(40, 356, 700, 41)
+    const skip = screen.getByRole('button', { name: 'Skip to screen' })
+    await user.click(skip)
+    expect(document.activeElement).toBe(title)
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 21)
+
+    // 2. Heading already fully visible -> no jump!
+    scrollTo.mockClear()
+    title.getBoundingClientRect = () => new DOMRect(40, 120, 700, 41)
+    await user.click(skip)
+    expect(document.activeElement).toBe(title)
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // 3. Heading scrolled above viewport -> scrolls back up just enough
+    currentY = 300
+    title.getBoundingClientRect = () => new DOMRect(40, -120, 700, 41)
+    await user.click(skip)
+    expect(document.activeElement).toBe(title)
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 172)
+  })
+
+  it('reveals a late slow-scan heading below a short viewport only if user has not interacted, and does not override Back scroll restore', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('innerHeight', 384)
+    vi.stubGlobal('scrollY', 0)
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+
+    function SlowBelowFold() {
+      const [loaded, setLoaded] = useState(false)
+      useEffect(() => {
+        const id = setTimeout(() => setLoaded(true), 2500)
+        return () => clearTimeout(id)
+      }, [])
+      return loaded ? (
+        <h1
+          ref={(el) => {
+            if (el) el.getBoundingClientRect = () => new DOMRect(20, 370, 440, 40)
+          }}
+        >
+          Slow results
+        </h1>
+      ) : (
+        <div data-slot="card-title">Checking your Sims 4 folder</div>
+      )
+    }
+
+    const { getNav } = renderHubShell(render, {
+      renderScreen: (route) => (route.screen === 'check-up' ? <SlowBelowFold /> : <h1>Home</h1>)
+    })
+
+    act(() => getNav().go({ screen: 'check-up' }))
+    scrollTo.mockClear()
+
+    await act(async () => {
+      vi.advanceTimersByTime(2500)
+    })
+    expect(screen.getByRole('heading', { name: 'Slow results' })).toHaveFocus()
+    // 410 - 384 = 26 + 8 = 34px minimum scroll
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 34)
+  })
+
+  it('does not override Back scroll restoration when the destination heading sits below a short viewport', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('innerHeight', 384)
+    let currentY = 180
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentY })
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation((_x, y) => {
+      if (typeof y === 'number') currentY = y
+    })
+    const rafs: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafs.push(cb)
+      return rafs.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    const { getNav } = renderHubShell(render, {
+      initialRoute: { screen: 'about' },
+      renderScreen: (route) => (
+        <main>
+          <h3
+            data-slot="card-title"
+            ref={(el) => {
+              if (el) el.getBoundingClientRect = () => new DOMRect(40, 371.25, 420, 41.25)
+            }}
+          >
+            {route.screen === 'about' ? 'About card' : 'Other card'}
+          </h3>
+        </main>
+      )
+    })
+
+    act(() => getNav().go({ screen: 'mods' }))
+    currentY = 0
+    scrollTo.mockClear()
+
+    await user.click(screen.getByRole('button', { name: 'Back to About' }))
+    // Must not jump immediately for reveal; waits for 2 rAFs to restore saved scrollY (180).
+    expect(scrollTo).not.toHaveBeenCalled()
+    act(() => { rafs.shift()?.(16) })
+    expect(scrollTo).not.toHaveBeenCalled()
+    act(() => { rafs.shift()?.(32) })
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    expect(scrollTo).toHaveBeenCalledWith(0, 180)
+  })
 })
