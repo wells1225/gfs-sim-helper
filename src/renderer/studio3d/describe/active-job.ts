@@ -12,12 +12,16 @@ export interface DescribeJobRunning {
 }
 
 /** How a job ended: the creation to open (if any) and what to tell her. */
-export interface DescribeJobDone {
+interface DescribeResult {
   projectId: string | null
   note: string | null
   problem: string | null
   /** True when it finished cleanly, so her words can be cleared for the next one. */
   finished: boolean
+}
+
+export interface DescribeJobDone extends DescribeResult {
+  jobId: string
 }
 
 interface Slot {
@@ -91,7 +95,7 @@ export function startDescribeJob(api: SimsHelperApi, jobId: string): boolean {
   }
 
   /** Built, but the look-over ended early: main keeps it as it is (job-cancel lets main end the session now). */
-  async function kept(projectId: string, note: string): Promise<DescribeJobDone> {
+  async function kept(projectId: string, note: string): Promise<DescribeResult> {
     try {
       await api.invoke('studio3d:job-cancel', { jobId })
     } catch {
@@ -100,7 +104,7 @@ export function startDescribeJob(api: SimsHelperApi, jobId: string): boolean {
     return { projectId, note, problem: null, finished: false }
   }
 
-  async function run(): Promise<DescribeJobDone> {
+  async function run(): Promise<DescribeResult> {
     let projectId: string | null = null // set once something was built
     try {
       let result: Studio3dCreateResult = await api.invoke('studio3d:create', { previewId: jobId })
@@ -127,7 +131,7 @@ export function startDescribeJob(api: SimsHelperApi, jobId: string): boolean {
 
   void run().then((done) => {
     slot.active = null
-    slot.done = done
+    slot.done = { ...done, jobId }
     tell(slot)
   })
   return true
