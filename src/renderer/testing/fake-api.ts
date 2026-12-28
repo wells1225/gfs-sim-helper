@@ -210,7 +210,7 @@ export function sampleStudio3dPcCheck(overrides: Partial<Studio3dPcCheckResult> 
     ],
     headline: 'Your PC is ready for the 3D furniture & decor add-on',
     summary:
-      'We checked your PC and picked the best 3D add-on for building mods (about 7.5 GB, you have 142 GB free). The download will unlock in the next update.',
+      'We recommend these optional 3D tools for your PC (about 7.5 GB, you have 142 GB free). You choose what to download in Make furniture.',
     tip: null,
     ...overrides
   }

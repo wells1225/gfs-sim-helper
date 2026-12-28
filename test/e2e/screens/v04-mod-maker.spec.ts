@@ -366,3 +366,38 @@ test('shot: checkup-fix-this-mod', async () => {
     await running.close()
   }
 })
+
+test('opens the free furniture builder by keyboard with no account in a compact window', async () => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    const { page } = running
+    await page.setViewportSize({ width: 500, height: 520 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openScreen(page, 'Make a mod')
+    await expect(page.getByRole('button', { name: 'Open Key Setup' })).toBeVisible()
+    const open = page.getByRole('button', { name: 'Open Make furniture' })
+    await expect(open).toBeInViewport({ ratio: 1 })
+    await page.getByRole('button', { name: 'Optional PC setup' }).click()
+    await expect(page.getByTestId('setup-wizard')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start guided setup' })).toBeEnabled()
+    await openScreen(page, 'Make a mod')
+    const idea = 'A tall blue vase with a gold rim'
+    const prompt = page.getByLabel('Describe the mod you want')
+    await prompt.fill(idea)
+    await page.getByRole('button', { name: 'Preview what gets sent' }).click()
+    await expect(page.getByText(/Nothing has been sent or charged/)).toBeVisible()
+    await page.getByRole('button', { name: 'Edit idea' }).click()
+    await expect(prompt).toHaveValue(idea)
+    await open.focus()
+    await page.keyboard.press('Enter')
+    await expect(await currentEntry(page, 'Make furniture')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByLabel('2. Describe it')).toHaveValue(idea)
+    await expect(page.getByTestId('studio3d-addon-setup')).toHaveCount(1)
+    const builder = page.getByTestId('studio3d-builder')
+    await builder.getByRole('button', { name: 'Start building' }).click()
+    await expect(builder.getByText('1. What should it be?')).toBeVisible()
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})

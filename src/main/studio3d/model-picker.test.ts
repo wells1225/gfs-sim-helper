@@ -19,6 +19,9 @@ function assertPlainLanguage(rec: ReturnType<typeof pickStudio3dModel>): void {
     rec.tip ?? '',
     ...rec.recommendedItems.flatMap((i) => [i.name, i.description, i.sizeLabel])
   ].join(' ')
+  expect(rec.summary).toContain('Make furniture')
+  expect(rec.summary).toMatch(/optional/i)
+  expect(rec.summary).not.toMatch(/coming soon|next update/i)
   expect(herText).not.toMatch(FORBIDDEN_HER_JARGON)
   expect(herText).not.toMatch(/[\u2014\u2013]/)
   expect(herText).not.toMatch(/email|tyler|drive|relay/i)
@@ -110,6 +113,12 @@ describe('studio3d model-picker', () => {
     expect(rec.warnings).toEqual([])
     expect(rec.tip).toBeNull()
     expect(rec.summary).toContain('about 7.5 GB')
+    expect(rec.recommendedItems.map((item) => item.name)).toEqual([
+      '3D Model Builder (trellis.cpp)',
+      '3D Texture Painter (MV-Adapter)',
+      '3D Cleanup & Materials (Portable Blender)',
+      'Mesh Smoother (AutoRemesher)'
+    ])
     assertPlainLanguage(rec)
   })
 
