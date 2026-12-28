@@ -69,7 +69,7 @@ export function evaluateNvidiaGpu(raw: {
 function buildFriendlySummary(downloadLabel: string, freeDiskGB: number | null): string {
   const spaceNote =
     freeDiskGB !== null ? `${downloadLabel}, you have ${Math.floor(freeDiskGB)} GB free` : downloadLabel
-  return `We checked your PC and picked the best 3D add-on for building mods (${spaceNote}). The download will unlock in the next update.`
+  return `We recommend these optional 3D tools for your PC (${spaceNote}). You choose what to download in Make furniture.`
 }
 
 interface TierSpec {

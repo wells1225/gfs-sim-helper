@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { useLayoutEffect, type ReactNode } from 'react'
@@ -96,6 +96,10 @@ describe('ModMakerScreen', () => {
     expect(screen.getByText('Better to Ask Tyler instead')).toBeVisible()
     expect(screen.getByText(/Speed and balance tweaks/i)).toBeVisible()
     expect(screen.getByText(/Clothes, hair, and makeup/i)).toBeVisible()
+    expect(screen.getByText(/chairs, tables, lamps and decor, try Build your own in Make furniture/i)).toBeVisible()
+    const examples = screen.getAllByRole('listitem').map((item) => item.textContent).join(' ')
+    expect(examples).toMatch(/wallpaper.*flooring.*recolors of existing custom content/i)
+    expect(examples).not.toMatch(/furniture|new build\/buy items/i)
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
     expect(document.body.textContent).not.toMatch(FORBIDDEN_JARGON)
   })
@@ -104,7 +108,7 @@ describe('ModMakerScreen', () => {
     const user = userEvent.setup()
 
     const first = renderMaker({ 'maker:status': sampleMakerStatus({ keyStatus: 'not-set' }) })
-    expect(await screen.findByText('Mod Maker is not set up on this PC yet')).toBeInTheDocument()
+    expect(await screen.findByText('No Claude API key on this PC')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Open Key Setup' }))
     expect(screen.getByTestId('route')).toHaveTextContent('"screen":"key-setup"')
     first.unmount()
@@ -130,6 +134,79 @@ describe('ModMakerScreen', () => {
     })
     expect(await screen.findByText('Budget check paused for safety')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Preview what gets sent' })).toBeDisabled()
+  })
+
+  it('opens Make furniture with her exact idea without a key, a preview or a paid call', async () => {
+    const user = userEvent.setup()
+    const { api } = renderMaker({ 'maker:status': sampleMakerStatus({ keyStatus: 'not-set' }) })
+    const box = await screen.findByLabelText('Describe the mod you want')
+    expect(document.body).toHaveTextContent(/separate Claude API key.*can cost money/i)
+    const idea = '  A blue lamp 🌿  '
+    await user.type(box, idea)
+    expect(screen.queryByRole('button', { name: 'Optional PC setup' })).toBeNull()
+    expect(document.body).toHaveTextContent(/Describe it.*nothing is sent or charged/i)
+    const open = screen.getByRole('button', { name: 'Open Make furniture' })
+    expect(open).toHaveAccessibleDescription(/Build your own.*free.*Describe it.*Claude.*can cost money/i)
+    expect(open).toHaveAccessibleDescription(/nothing is sent or charged when you open it/i)
+    await user.click(open)
+    expect(JSON.parse(screen.getByTestId('route').textContent!)).toEqual({ screen: 'studio3d', initialPrompt: idea })
+    expect(api.calls.map((call) => call.channel)).toEqual(['maker:status', 'maker:list'])
+  })
+
+  it('offers optional PC setup separately without starting a check or download', async () => {
+    const user = userEvent.setup()
+    const { api } = renderMaker({ 'maker:status': sampleMakerStatus({ keyStatus: 'not-set' }) })
+    await user.click(await screen.findByRole('button', { name: 'Optional PC setup' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"setup-wizard"')
+    expect(api.calls.map((call) => call.channel)).toEqual(['maker:status', 'maker:list'])
+  })
+
+  it('keeps both destinations disabled if the desktop bridge is unavailable', () => {
+    render(
+      <SessionProvider>
+        <NavProvider initial={{ screen: 'mod-maker' }}>
+          <ModMakerScreen />
+        </NavProvider>
+      </SessionProvider>
+    )
+    expect(screen.getByRole('button', { name: 'Open Make furniture' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Optional PC setup' })).toBeDisabled()
+  })
+
+  it('keeps a long draft intact until the whole idea fits in Describe it', async () => {
+    const user = userEvent.setup()
+    renderMaker()
+    const box = await screen.findByLabelText('Describe the mod you want')
+    const idea = 'a'.repeat(1499) + '🌿'
+    fireEvent.change(box, { target: { value: idea } })
+    const open = screen.getByRole('button', { name: 'Open Make furniture' })
+    expect(open).toBeDisabled()
+    expect(open).toHaveAccessibleDescription(/1,500/)
+    await user.click(open)
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"mod-maker"')
+    expect(box).toHaveValue(idea)
+    fireEvent.change(box, { target: { value: idea.slice(1) } })
+    expect(open).toBeEnabled()
+  })
+
+  it('disables the shortcut during preview and hands off a furniture suggestion once with her words', async () => {
+    const user = userEvent.setup()
+    let finish!: (result: ReturnType<typeof sampleMakerBuildPreview>) => void
+    const { api } = renderMaker({ 'maker:preview': () => new Promise((resolve) => { finish = resolve }) })
+    const idea = 'A blue vase'
+    await user.type(await screen.findByLabelText('Describe the mod you want'), idea)
+    await user.click(screen.getByRole('button', { name: 'Preview what gets sent' }))
+    expect(screen.getByRole('button', { name: 'Open Make furniture' })).toBeDisabled()
+    await act(async () => finish(sampleMakerBuildPreview({
+      eligibility: { kind: 'ask-tyler', why: 'use-3d-creator', message: 'Try the 3D Creator.' }
+    })))
+    expect(screen.queryByRole('button', { name: 'Build my mod' })).toBeNull()
+    expect(screen.queryByText('Here is exactly what will be sent')).toBeNull()
+    expect(screen.getByText(/nothing has been sent or charged/i)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Edit idea' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Open Make furniture' }))
+    expect(JSON.parse(screen.getByTestId('route').textContent!)).toEqual({ screen: 'studio3d', initialPrompt: idea })
+    expect(api.calls.some((call) => call.channel === 'maker:build')).toBe(false)
   })
 
   it('walks through Describe -> Preview -> Build -> Install -> Undo cleanly', async () => {

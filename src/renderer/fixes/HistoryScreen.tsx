@@ -201,7 +201,7 @@ export function HistoryScreen() {
   )
 
   const handleUndoAutoFixRun = useCallback(
-    async (runId: string) => {
+    async ({ runId, interruptedCount }: Extract<HistoryRow, { kind: 'auto-fix' }>) => {
       if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
       undoBusyRef.current = true
       const runKey = `run:${runId}`
@@ -222,7 +222,12 @@ export function HistoryScreen() {
           const updatedById = new Map(outcome.entries.map((e) => [e.id, e]))
           setEntries((prev) => prev.map((e) => updatedById.get(e.id) ?? e))
           setBackupRefreshKey((n) => n + 1)
-          toast('Auto-fix undone', { description: 'Put everything back from this guided fix run.' })
+          const count = outcome.entries.length
+          toast(count === 1 ? '1 step undone' : `${count} steps undone`, {
+            description: interruptedCount > 0
+              ? 'Check the details in History to undo interrupted steps separately.'
+              : undefined
+          })
           return
         }
         if (outcome.status === 'refused') {
@@ -265,7 +270,7 @@ export function HistoryScreen() {
     }
 
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
         {(entry.status === 'needs-attention' || entry.status === 'in-progress') && (
           <Badge variant="warn">Needs attention</Badge>
         )}
@@ -438,7 +443,7 @@ export function HistoryScreen() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <span className="text-[0.9375rem] font-semibold text-foreground">
+                      <span className="text-[0.9375rem] font-semibold wrap-anywhere text-foreground">
                         {entry.summary}
                       </span>
                       <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
@@ -494,13 +499,13 @@ export function HistoryScreen() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col items-end gap-2">
                       {!row.allUndone && row.canUndoCount > 0 && (
                         <Button
                           variant="outline"
                           size="sm"
                           disabled={undoingId !== null || pruningBackups}
-                          onClick={() => void handleUndoAutoFixRun(row.runId)}
+                          onClick={() => void handleUndoAutoFixRun(row)}
                         >
                           <Undo2 className="size-4" aria-hidden="true" />
                           {undoingId === `run:${row.runId}` ? 'Undoing…' : 'Undo this fix'}
@@ -521,6 +526,15 @@ export function HistoryScreen() {
                     </div>
                   </div>
 
+                  {row.interruptedCount > 0 && (
+                    <p className="text-sm text-foreground">
+                      {row.canUndoCount > 0 && 'Undo this fix skips interrupted steps. '}
+                      {expanded
+                        ? 'Save and close The Sims 4, then choose Undo beside each step marked Needs attention.'
+                        : 'Save and close The Sims 4. Choose Show details, then Undo beside each step marked Needs attention.'}
+                    </p>
+                  )}
+
                   {expanded && (
                     <div className="motion-expand-enter flex flex-col gap-3">
                       <Separator />
@@ -530,15 +544,15 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                            className="flex items-center justify-between gap-2 text-sm outline-hidden"
                           >
-                            <div className="flex flex-col gap-0.5">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                               <span className="font-medium text-foreground">{entry.summary}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatEntryTimestamp(entry.at)}
                               </span>
                             </div>
-                            <div>{renderEntryStatus(entry)}</div>
+                            <div className="shrink-0">{renderEntryStatus(entry)}</div>
                           </div>
                         ))}
                       </div>
@@ -604,9 +618,9 @@ export function HistoryScreen() {
                             key={entry.id}
                             id={`history-entry-${entry.id}`}
                             tabIndex={-1}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                            className="flex items-center justify-between gap-2 text-sm outline-hidden"
                           >
-                            <div className="flex flex-col gap-0.5">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                               <span className="font-medium text-foreground">{entry.summary}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatEntryTimestamp(entry.at)}
@@ -615,7 +629,7 @@ export function HistoryScreen() {
                                   : ''}
                               </span>
                             </div>
-                            <div>{renderEntryStatus(entry)}</div>
+                            <div className="shrink-0">{renderEntryStatus(entry)}</div>
                           </div>
                         ))}
                       </div>
@@ -686,16 +700,16 @@ export function HistoryScreen() {
                           key={entry.id}
                           id={`history-entry-${entry.id}`}
                           tabIndex={-1}
-                          className="flex flex-wrap items-center justify-between gap-2 text-sm outline-hidden"
+                          className="flex items-center justify-between gap-2 text-sm outline-hidden"
                         >
-                          <div className="flex flex-col gap-0.5">
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                             <span className="font-medium text-foreground">{entry.summary}</span>
                             <span className="text-muted-foreground tabular-nums">
                               {entry.origin.by === 'fifty-fifty' ? `Round ${entry.origin.round} · ` : ''}
                               {formatEntryTimestamp(entry.at)}
                             </span>
                           </div>
-                          <div>{renderEntryStatus(entry)}</div>
+                          <div className="shrink-0">{renderEntryStatus(entry)}</div>
                         </div>
                       ))}
                     </div>
