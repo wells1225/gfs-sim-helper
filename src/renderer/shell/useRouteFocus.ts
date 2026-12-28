@@ -1,7 +1,8 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import type { Route } from '../nav.tsx'
 
 export const LATE_HEADING_MS = 1500
+const SLOW_HEADING_MS = 60_000
 
 function isSkippedElement(el: Element, root: HTMLElement): boolean {
   let cursor: Element | null = el
@@ -9,7 +10,7 @@ function isSkippedElement(el: Element, root: HTMLElement): boolean {
     if (
       cursor.hasAttribute('hidden') ||
       cursor.getAttribute('aria-hidden') === 'true' ||
-      cursor.getAttribute('role') === 'dialog'
+      cursor.matches('[role="dialog"], [role="alertdialog"], [role="menu"]')
     ) {
       return true
     }
@@ -19,7 +20,7 @@ function isSkippedElement(el: Element, root: HTMLElement): boolean {
 }
 
 /**
- * Find the first visible screen heading in document order, skipping anything hidden, aria-hidden, or inside a dialog:
+ * Find the first visible screen heading in document order, skipping anything hidden, aria-hidden, or inside a dialog or menu:
  * 1. h1  2. h2  3. [data-slot="card-title"]  4. root (#screen) itself.
  */
 export function findScreenHeading(root: HTMLElement): HTMLElement {
@@ -35,14 +36,101 @@ export function findScreenHeading(root: HTMLElement): HTMLElement {
   return root
 }
 
-/** Focus the screen heading (or #screen), adding tabindex="-1" only when the element has none. */
-export function focusScreenTarget(root: HTMLElement): HTMLElement {
-  const target = findScreenHeading(root)
+function focusTarget(target: HTMLElement): void {
   if (!target.hasAttribute('tabindex')) {
     target.setAttribute('tabindex', '-1')
   }
   target.focus({ preventScroll: true })
+}
+
+const FOCUS_REVEAL_MARGIN_PX = 8
+
+/**
+ * Scroll by the minimum vertical amount needed to bring `target` (and a small focus-ring margin)
+ * inside the viewport. Does nothing when the element is already fully visible or unlaid out.
+ */
+export function revealTargetIfClipped(target: HTMLElement): void {
+  if (typeof window === 'undefined') return
+  const viewportHeight = window.innerHeight
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return
+  const rect = target.getBoundingClientRect()
+  if (rect.height <= 0) return
+  if (rect.top >= 0 && rect.bottom <= viewportHeight) return
+
+  let delta = 0
+  if (rect.top < 0 || rect.height >= viewportHeight) {
+    const targetTop =
+      rect.height >= viewportHeight
+        ? 0
+        : Math.min(FOCUS_REVEAL_MARGIN_PX, Math.max(0, viewportHeight - rect.height))
+    delta = Math.round(rect.top - targetTop)
+  } else if (rect.bottom > viewportHeight) {
+    const overflow = Math.ceil(rect.bottom - viewportHeight)
+    const extra = Math.min(FOCUS_REVEAL_MARGIN_PX, Math.max(0, Math.floor(rect.top) - overflow))
+    delta = overflow + extra
+  }
+
+  if (delta !== 0) {
+    const currentY = typeof window.scrollY === 'number' ? window.scrollY : 0
+    safeScrollTo(Math.max(0, currentY + delta))
+  }
+}
+
+/** Focus the screen heading (or #screen), adding tabindex="-1" only when the element has none. */
+export function focusScreenTarget(root: HTMLElement, options?: { reveal?: boolean }): HTMLElement {
+  const target = findScreenHeading(root)
+  focusTarget(target)
+  if (options?.reveal) revealTargetIfClipped(target)
   return target
+}
+
+function watchScreenFocus(root: HTMLElement, focusedTarget: HTMLElement, revealOnUpgrade: boolean): () => void {
+  function stop() {
+    observer.disconnect()
+    document.removeEventListener('focusin', onFocusIn, true)
+    document.removeEventListener('keydown', stop, true)
+    document.removeEventListener('pointerdown', stop, true)
+    clearTimeout(timer)
+  }
+
+  function onFocusIn(event: FocusEvent) {
+    if (event.target !== focusedTarget) stop()
+  }
+
+  const observer = new MutationObserver(() => {
+    const active = document.activeElement
+    if (focusedTarget === root) {
+      if (active !== root) return
+    } else {
+      if (focusedTarget.isConnected) return
+      if (active && active !== root && active !== document.body && active !== document.documentElement) return stop()
+    }
+
+    const next = findScreenHeading(root)
+    if (next === focusedTarget) return
+    if (next === root) {
+      // Loading and results may be separate commits. Allow a short gap for the heading.
+      focusedTarget = root
+      clearTimeout(timer)
+      timer = setTimeout(stop, LATE_HEADING_MS)
+      focusTarget(next)
+    } else {
+      stop()
+      focusTarget(next)
+      if (revealOnUpgrade) revealTargetIfClipped(next)
+    }
+  })
+  observer.observe(root, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['hidden', 'aria-hidden']
+  })
+  let timer = setTimeout(stop, focusedTarget === root ? LATE_HEADING_MS : SLOW_HEADING_MS)
+  document.addEventListener('focusin', onFocusIn, true)
+  document.addEventListener('keydown', stop, true)
+  document.addEventListener('pointerdown', stop, true)
+  return stop
 }
 
 function safeScrollTo(y: number): void {
@@ -58,23 +146,26 @@ export interface UseRouteFocusOptions {
   route: Route
   pending: boolean
   screenRef: RefObject<HTMLDivElement | null>
-  isBack: boolean
+  restoreScroll: boolean
   restoreScrollY: number | null
+  departedScrollY: number
 }
 
 /**
  * Moves focus to the new screen's heading on route changes without editing any screen or nav.tsx:
  * - skips first mount, startup recovery wait, and the boot redirect out of 'start'
  * - never steals focus if a screen already focused an element inside #screen
- * - watches up to LATE_HEADING_MS for a late heading when only #screen matched initially
- * - scrolls to top on push/hub navigation, or restores saved scrollY after 2 rAFs on Back
+ * - waits briefly for a late heading, or up to a minute for an untouched loading title to be replaced
+ * - aligns the screen on navigation from a scrolled page, or restores scrollY after 2 rAFs on Back or Forward
  */
-export function useRouteFocus({ route, pending, screenRef, isBack, restoreScrollY }: UseRouteFocusOptions): void {
+export function useRouteFocus({
+  route, pending, screenRef, restoreScroll, restoreScrollY, departedScrollY
+}: UseRouteFocusOptions): void {
   const initializedRef = useRef(false)
   const prevScreenRef = useRef<Route['screen'] | null>(null)
   const prevRouteRef = useRef<Route>(route)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pending) return
 
     // Cold launch (or first render after startup recovery finishes): record baseline without moving focus.
@@ -102,43 +193,18 @@ export function useRouteFocus({ route, pending, screenRef, isBack, restoreScroll
 
     const active = document.activeElement
     const screenFocusedChild = active instanceof Node && active !== root && root.contains(active)
+    const isRestore = restoreScroll && restoreScrollY !== null
+    let focusedTarget: HTMLElement | null = null
 
     if (!screenFocusedChild) {
-      const target = focusScreenTarget(root)
+      focusedTarget = focusScreenTarget(root)
 
-      if (target === root && typeof MutationObserver !== 'undefined') {
-        const observer = new MutationObserver(() => {
-          if (document.activeElement !== root) {
-            observer.disconnect()
-            return
-          }
-          const heading = findScreenHeading(root)
-          if (heading !== root) {
-            observer.disconnect()
-            clearTimeout(timer)
-            if (!heading.hasAttribute('tabindex')) {
-              heading.setAttribute('tabindex', '-1')
-            }
-            heading.focus({ preventScroll: true })
-          }
-        })
-        observer.observe(root, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['hidden', 'aria-hidden']
-        })
-        const timer = setTimeout(() => {
-          observer.disconnect()
-        }, LATE_HEADING_MS)
-        cleanups.push(() => {
-          observer.disconnect()
-          clearTimeout(timer)
-        })
+      if (typeof MutationObserver !== 'undefined') {
+        cleanups.push(watchScreenFocus(root, focusedTarget, !isRestore))
       }
     }
 
-    if (isBack && restoreScrollY !== null) {
+    if (isRestore) {
       let cancelled = false
       let raf2 = 0
       const raf1 = requestAnimationFrame(() => {
@@ -153,11 +219,19 @@ export function useRouteFocus({ route, pending, screenRef, isBack, restoreScroll
         if (raf2) cancelAnimationFrame(raf2)
       })
     } else {
-      safeScrollTo(0)
+      const { height, top } = root.getBoundingClientRect()
+      if (height > 0 && (top < 0 || departedScrollY > 0)) {
+        root.scrollIntoView?.({ block: 'start' })
+      } else {
+        safeScrollTo(0)
+      }
+      if (focusedTarget !== null) {
+        revealTargetIfClipped(focusedTarget)
+      }
     }
 
     return () => {
       for (const cleanup of cleanups) cleanup()
     }
-  }, [route, pending, screenRef, isBack, restoreScrollY])
+  }, [route, pending, screenRef, restoreScroll, restoreScrollY, departedScrollY])
 }

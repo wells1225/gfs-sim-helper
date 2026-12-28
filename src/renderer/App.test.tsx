@@ -1,15 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_TITLE } from '../shared/app.ts'
 import type { StartupRecovery } from '../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../shared/testing/sample.ts'
 import { ApiProvider } from './api.tsx'
 import { App } from './App.tsx'
-import { FIXES_READY } from './fixes/feature.ts'
-import { MAKER_READY } from './maker/feature.ts'
-import { REQUESTS_READY } from './requests/feature.ts'
-import { SAVE_COPIES_READY } from './savecopies/feature.ts'
-import { SHARE_READY } from './share/feature.ts'
 import type { Route } from './nav.tsx'
 import { fakeApi } from './testing/fake-api.ts'
 
@@ -57,19 +53,135 @@ function renderApp(initialRoute?: Route) {
 }
 
 describe('App shell', () => {
-  it('opens a first run with the header, the safety footer, and nav items that follow FIXES_READY', async () => {
+  it('opens a first run with the six hubs, ready sections, header actions and safety footer', async () => {
     renderApp()
+    expect(await screen.findByTestId('wizard-step-welcome')).toBeInTheDocument()
+    expect(screen.getByText(FOOTER)).toBeInTheDocument()
+    const header = within(screen.getByRole('banner'))
+    expect(header.getByText(APP_TITLE)).toBeInTheDocument()
+    for (const name of ['About', 'AI helpers', 'Play']) {
+      expect(header.getByRole('button', { name })).toBeEnabled()
+    }
+    const hubs = within(header.getByRole('navigation', { name: 'Primary' }))
+    const sections = {
+      Home: ['What happened?', 'Check-up'],
+      'Patch Day': [],
+      'Mods & CC': ['Your mods', 'Custom content', 'Play sets'],
+      Saves: ['Save copies'],
+      Create: ['Make a mod', 'Make furniture', 'Theme Packs', 'Ask Tyler for a mod'],
+      History: []
+    }
+    expect(hubs.getAllByRole('button').map(btn => btn.textContent)).toEqual(Object.keys(sections))
+    for (const [name, labels] of Object.entries(sections)) {
+      fireEvent.click(hubs.getByRole('button', { name }))
+      const section = header.queryByRole('navigation', { name: 'Section' })
+      if (labels.length) {
+        expect(section).toBeInTheDocument()
+        expect(within(section!).getAllByRole('button').map(btn => btn.textContent)).toEqual(labels)
+      } else {
+        expect(section).toBeNull()
+      }
+      expect(header.queryByRole('button', { name: 'Share saves' })).toBeNull()
+    }
+  })
 
-    expect(await screen.findByText(FOOTER)).toBeInTheDocument()
-    expect(screen.getByText(APP_TITLE)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check-up' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'About' })).toBeInTheDocument()
-    expect(screen.queryAllByRole('button', { name: 'Your mods' })).toHaveLength(FIXES_READY ? 1 : 0)
-    expect(screen.queryAllByRole('button', { name: 'History' })).toHaveLength(FIXES_READY ? 1 : 0)
-    expect(screen.queryAllByRole('button', { name: 'Share saves' })).toHaveLength(SHARE_READY ? 1 : 0)
-    expect(screen.queryAllByRole('button', { name: 'Save copies' })).toHaveLength(SAVE_COPIES_READY ? 1 : 0)
-    expect(screen.queryAllByRole('button', { name: 'Make a mod' })).toHaveLength(MAKER_READY ? 1 : 0)
-    expect(screen.queryAllByRole('button', { name: 'Ask Tyler for a mod' })).toHaveLength(REQUESTS_READY ? 1 : 0)
+  it('displays a toast through the mounted shell', async () => {
+    renderApp({ screen: 'about' })
+    await screen.findByTestId('screen-stage')
+    const id = toast.success('Test backup complete')
+    expect(await screen.findByText('Test backup complete')).toBeVisible()
+    toast.dismiss(id)
+  })
+
+  it('opens the legacy script check from Patch Day and the home card', async () => {
+    renderApp({ screen: 'what-happened' })
+    await screen.findByRole('heading', { name: 'What happened?' })
+    fireEvent.click(screen.getByRole('button', { name: 'Patch Day' }))
+    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
+    expect(screen.getByRole('note', { name: 'Before you play' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Sims Helper home' }))
+    fireEvent.click(await screen.findByRole('button', { name: /The Sims 4 just updated/ }))
+    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to What happened?' })).toBeEnabled()
+  })
+
+  it.each([0, 2])('returns straight home from folder selection when Check-up finds %i folders', async count => {
+    const folders = [
+      { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date(0) },
+      { path: SIMS_FOLDER.replace('Documents', 'OneDrive\\Documents'), inOneDrive: true, newestFileAt: new Date(1) }
+    ].slice(0, count)
+    const api = fakeApi({
+      'settings:get': { welcome: 'not-seen', folderPath: null },
+      'locate:run': { folders, game: null, gameRunning: 'not-running' }
+    })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'what-happened' }} />
+      </ApiProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Check my game' }))
+    await screen.findByText(count === 0 ? "We couldn't find your Sims 4 folder" : 'Which Sims 4 folder do you play in?')
+    const stage = screen.getByTestId('screen-stage')
+    expect(stage).toHaveAttribute('aria-label', 'Choose your game folder')
+    expect(screen.queryByRole('button', { name: 'Back to Check-up' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to What happened?' }))
+    expect(await screen.findByRole('heading', { name: 'What happened?' })).toBeVisible()
+    expect(stage).toHaveAttribute('aria-label', 'What happened?')
+    expect(screen.queryByRole('button', { name: /^Back to / })).toBeNull()
+  })
+
+  it('opens the same legacy script check from the game update banner', async () => {
+    const api = fakeApi({
+      'patchguard:watch': {
+        current: '1.130.12.1020',
+        lastSeen: '1.129.39.1030',
+        changed: true,
+        seenAt: '2026-11-20T10:00:00.000Z'
+      }
+    })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'about' }} />
+      </ApiProvider>
+    )
+    const banner = await screen.findByRole('status', { name: 'Game update' })
+    fireEvent.click(within(banner).getByRole('button', { name: 'Open Patch Day' }))
+    expect(await screen.findByRole('heading', { name: 'Patch-day script check' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to About' })).toBeEnabled()
+    expect(api.calls.filter(call => call.channel.startsWith('patchday:'))).toEqual([])
+  })
+
+  it('keeps Updates and the Setup guide in About', async () => {
+    renderApp({ screen: 'what-happened' })
+    await screen.findByTestId('screen-stage')
+    fireEvent.click(screen.getByRole('button', { name: 'About' }))
+    expect(await screen.findByRole('region', { name: 'Updates' })).toBeInTheDocument()
+    expect(screen.getByTestId('setup-guide-card')).toHaveTextContent('Setup guide')
+  })
+
+  it('opens the offline modular builder from Create without an add-on', async () => {
+    renderApp({ screen: 'what-happened' })
+    await screen.findByTestId('screen-stage')
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    const section = within(screen.getByRole('navigation', { name: 'Section' }))
+    fireEvent.click(section.getByRole('button', { name: 'Make furniture' }))
+    const builder = within(await screen.findByTestId('studio3d-builder'))
+    fireEvent.click(builder.getByRole('button', { name: 'Start building' }))
+    expect(builder.getByRole('heading', { name: '1. What should it be?' })).toBeInTheDocument()
+  })
+
+  it.each(['dialog', 'alertdialog', 'menu'])('keeps key setup closed behind a %s', async role => {
+    renderApp({ screen: 'about' })
+    const stage = await screen.findByTestId('screen-stage')
+    const overlay = document.createElement('div')
+    overlay.setAttribute('role', role)
+    stage.appendChild(overlay)
+    fireEvent.keyDown(window, { key: 'K', ctrlKey: true, shiftKey: true })
+    fireEvent.keyDown(window, { key: 'K', metaKey: true, shiftKey: true })
+    expect(stage).toHaveAttribute('aria-label', 'About')
+    overlay.remove()
+    fireEvent.keyDown(window, { key: 'K', metaKey: true, shiftKey: true })
+    expect(stage).toHaveAttribute('aria-label', 'AI key setup')
   })
 
   it('opens AI helpers without a stored API key and routes a plan question to ChatGPT', async () => {
@@ -222,7 +334,10 @@ describe('App shell', () => {
     expect(screen.queryByText('Checking your last session...')).toBeNull()
     expect(api.calls.filter((c) => c.channel === 'journal:recovery')).toHaveLength(1)
     expect(screen.getByText('A change was cut off, so we put things back as they were.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check-up' })).not.toBeDisabled()
+    const primary = within(screen.getByRole('navigation', { name: 'Primary' }))
+    expect(primary.getByRole('button', { name: 'Home' })).toBeEnabled()
+    fireEvent.click(primary.getByRole('button', { name: 'Home' }))
+    expect(screen.getByRole('button', { name: 'Check-up' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'About' })).not.toBeDisabled()
 
     // Ctrl+Shift+K now works

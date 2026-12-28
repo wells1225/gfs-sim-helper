@@ -1,6 +1,6 @@
-import { useCallback, useLayoutEffect, useRef } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import type { HubId } from '../../shared/patchday.ts'
-import { NAV_STACK_MAX, useNav, type Route } from '../nav.tsx'
+import { useNav, useNavHistory, type Route } from '../nav.tsx'
 import { HUB_OF, PARENT_OF, SUBTAB_OF } from './hubs.ts'
 
 type Screen = Route['screen']
@@ -10,26 +10,20 @@ interface ShadowEntry {
   scrollY: number
 }
 
-type PendingOp =
-  | { kind: 'open-hub'; target: Route }
-  | { kind: 'replace'; target: Route }
-  | { kind: 'back'; restoreScrollY: number }
-
-interface PendingNormalize {
-  pops: number
-  target: Route
-}
-
 export interface ShellHistory {
   route: Route
   lastSub: Partial<Record<HubId, Screen>>
   canGoBack: boolean
   backTarget: Route | null
-  lastNavWasBack: boolean
+  canGoForward: boolean
+  forwardTarget: Route | null
+  lastNavRestoresScroll: boolean
   restoreScrollY: number | null
+  departedScrollY: number
   openHub(target: Route): void
   openTab(targetScreen: Screen): void
   goBack(): void
+  goForward(): void
 }
 
 /** Deep equality over Route, covering every route param. */
@@ -76,206 +70,101 @@ function recordLastSub(map: Partial<Record<HubId, Screen>>, screen: Screen): voi
   }
 }
 
-function clampShadow(entries: ShadowEntry[]): ShadowEntry[] {
-  return entries.length > NAV_STACK_MAX ? entries.slice(entries.length - NAV_STACK_MAX) : entries
+function isBoot(route: Route): boolean {
+  return route.screen === 'start' || route.screen === 'welcome'
 }
 
-/**
- * Shell-level navigation state layered cleanly over frozen nav.tsx:
- * - tracks per-hub lastSub (session memory, component-scoped)
- * - tracks shadow stack with saved scrollY for BackBar labels and scroll restore
- * - collapses start/welcome redirects so neither is ever a Back target
- * - clears the stack on hub clicks and replaces on sibling sub-tab clicks
- */
+/** Mirror the provider's two bounded stacks, attaching scroll positions to the original route objects. */
 export function useShellHistory(): ShellHistory {
-  const { route, go, back, canGoBack: navCanGoBack } = useNav()
-
-  const shadowRef = useRef<ShadowEntry[]>([{ route, scrollY: 0 }])
+  const { route, go, back, forward } = useNav()
+  const history = useNavHistory()
+  const shadowRef = useRef<ShadowEntry[]>([])
+  const forwardRef = useRef<ShadowEntry[]>([])
   const lastSubRef = useRef<Partial<Record<HubId, Screen>>>({})
-  const lastRouteRef = useRef<Route>(route)
-  const pendingOpRef = useRef<PendingOp | null>(null)
-  const pendingNormalizeRef = useRef<PendingNormalize | null>(null)
-  const lastNavWasBackRef = useRef(false)
-  const restoreScrollYRef = useRef<number | null>(null)
+  const scrollRef = useRef<{ restoreScrollY: number | null; departedScrollY: number }>({
+    restoreScrollY: null, departedScrollY: 0
+  })
 
-  // Seed initial route's lastSub once (idempotent).
-  if (lastRouteRef.current === route && shadowRef.current.length === 1 && shadowRef.current[0]?.route === route) {
-    recordLastSub(lastSubRef.current, route.screen)
-  }
+  // Read scroll before React replaces the old screen and the browser clamps the document height.
+  const { shadow, ahead, restoreScrollY, departedScrollY, pops, lastSub } = useMemo(() => {
+    const previous = shadowRef.current
+    const departed = previous.at(-1)
+    const saved = new Map([...previous, ...forwardRef.current].map(entry => [entry.route, entry.scrollY]))
+    let departedScrollY = departed ? currentScrollY() : 0
+    if (departed) saved.set(departed.route, departedScrollY)
+    const entryFor = (item: Route): ShadowEntry => ({ route: item, scrollY: saved.get(item) ?? 0 })
+    const ahead = history.forwardStack.map(entryFor)
+    const stack = history.stack
+    const below = stack.at(-2)
+    const returning = departed !== undefined && ahead.at(-1)?.route === departed.route
+    const advancing = forwardRef.current.at(-1)?.route === route
+    let restoreScrollY = returning || advancing ? entryFor(route).scrollY : null
+    let pops = 0
 
-  // Reconcile shadow stack when route changes (guarded by lastRouteRef so StrictMode double-render is idempotent).
-  if (lastRouteRef.current !== route) {
-    const prevRoute = lastRouteRef.current
-    const op = pendingOpRef.current
-    pendingOpRef.current = null
-    lastRouteRef.current = route
-    recordLastSub(lastSubRef.current, route.screen)
-
-    const shadow = shadowRef.current
-    const savedScroll = currentScrollY()
-
-    if (op?.kind === 'open-hub') {
-      shadowRef.current = [{ route, scrollY: 0 }]
-      lastNavWasBackRef.current = false
-      restoreScrollYRef.current = null
-    } else if (op?.kind === 'replace') {
-      const next = [...shadow.slice(0, -1), { route, scrollY: 0 }]
-      shadowRef.current = clampShadow(next)
-      lastNavWasBackRef.current = false
-      restoreScrollYRef.current = null
-    } else if (op?.kind === 'back') {
-      if (shadow.length >= 2) {
-        shadowRef.current = shadow.slice(0, -1)
-      } else {
-        shadowRef.current = [{ route, scrollY: 0 }]
+    if (departed?.route === route && below !== route) {
+      // A normalization below commits the same destination again.
+      restoreScrollY = scrollRef.current.restoreScrollY
+      departedScrollY = scrollRef.current.departedScrollY
+    } else if (below && !returning && !advancing) {
+      if (isBoot(below)) {
+        // A batched start → welcome → destination redirect can contain both boot entries.
+        while (pops < stack.length - 1 && isBoot(stack.at(-2 - pops)!)) pops++
+      } else if (routesEqual(route, below)) {
+        pops = 1
+      } else if (below === departed?.route && stack.length >= 3 && routesEqual(route, stack.at(-3)!)) {
+        // An in-screen link back to the previous destination collapses the round trip.
+        pops = 2
+        restoreScrollY = saved.get(stack.at(-3)!) ?? 0
       }
-      lastNavWasBackRef.current = true
-      restoreScrollYRef.current = op.restoreScrollY
-    } else if (prevRoute.screen === 'start' || prevRoute.screen === 'welcome') {
-      // S5: leaving start or welcome replaces so neither is ever a Back target.
-      const onlyBootBelow = shadow.every((e) => e.route.screen === 'start' || e.route.screen === 'welcome')
-      if (onlyBootBelow) {
-        if (navCanGoBack) {
-          pendingNormalizeRef.current = { pops: shadow.length, target: route }
-        }
-        shadowRef.current = [{ route, scrollY: 0 }]
-      } else {
-        if (navCanGoBack) {
-          pendingNormalizeRef.current = { pops: 1, target: route }
-        }
-        shadowRef.current = [...shadow.slice(0, -1), { route, scrollY: 0 }]
-      }
-      lastNavWasBackRef.current = false
-      restoreScrollYRef.current = null
-    } else if (shadow.length >= 2 && shadow[shadow.length - 2]!.route === route) {
-      // External nav.back() call returned the exact prior route object.
-      const restored = shadow[shadow.length - 2]!
-      shadowRef.current = shadow.slice(0, -1)
-      lastNavWasBackRef.current = true
-      restoreScrollYRef.current = restored.scrollY
-    } else if (routesEqual(route, prevRoute)) {
-      // S2: external go() to same route as top; collapse duplicate in nav stack.
-      const top = shadow[shadow.length - 1]!
-      shadowRef.current = [...shadow.slice(0, -1), { route, scrollY: top.scrollY }]
-      if (navCanGoBack) {
-        pendingNormalizeRef.current = { pops: 1, target: route }
-      }
-      lastNavWasBackRef.current = false
-      restoreScrollYRef.current = null
-    } else if (shadow.length >= 2 && routesEqual(route, shadow[shadow.length - 2]!.route)) {
-      // S3: external go() back to entry right below top; pop instead of growing the stack.
-      const below = shadow[shadow.length - 2]!
-      shadowRef.current = [...shadow.slice(0, -2), { route, scrollY: below.scrollY }]
-      if (navCanGoBack) {
-        pendingNormalizeRef.current = { pops: 2, target: route }
-      }
-      lastNavWasBackRef.current = true
-      restoreScrollYRef.current = below.scrollY
-    } else {
-      // Standard push from a screen's go() call: save previous screen's scrollY.
-      const updated = shadow.map((entry, idx) =>
-        idx === shadow.length - 1 ? { ...entry, scrollY: savedScroll } : entry
-      )
-      shadowRef.current = clampShadow([...updated, { route, scrollY: 0 }])
-      lastNavWasBackRef.current = false
-      restoreScrollYRef.current = null
     }
-  }
+    const shadow = stack.slice(0, -1 - pops).map(entryFor)
+    shadow.push({ route, scrollY: restoreScrollY ?? 0 })
+    const lastSub = { ...lastSubRef.current }
+    recordLastSub(lastSub, route.screen)
+    return { shadow, ahead, restoreScrollY, departedScrollY, pops, lastSub }
+  }, [history, route])
 
   useLayoutEffect(() => {
-    const norm = pendingNormalizeRef.current
-    if (!norm) return
-    pendingNormalizeRef.current = null
-    for (let i = 0; i < norm.pops; i += 1) {
-      back()
+    shadowRef.current = shadow
+    forwardRef.current = ahead
+    lastSubRef.current = lastSub
+    scrollRef.current = { restoreScrollY, departedScrollY }
+    if (pops) {
+      for (let i = 0; i < pops; i++) back()
+      go(route, { replace: true })
     }
-    go(norm.target, { replace: true })
-  }, [route, navCanGoBack, back, go])
+  }, [shadow, ahead, lastSub, restoreScrollY, departedScrollY, pops, back, go, route])
 
-  const shadow = shadowRef.current
-  const parentScreen = PARENT_OF[route.screen]
-  const backTarget: Route | null =
-    shadow.length >= 2
-      ? shadow[shadow.length - 2]!.route
-      : parentScreen !== null
-        ? ({ screen: parentScreen } as Route)
-        : null
-  const canGoBack = backTarget !== null
+  const parent = PARENT_OF[route.screen]
+  const backTarget = shadow.at(-2)?.route ?? (parent ? { screen: parent } : null)
+  const forwardTarget = ahead.at(-1)?.route ?? null
 
-  const openHub = useCallback(
-    (target: Route) => {
-      const current = lastRouteRef.current
-      if (routesEqual(current, target) && !navCanGoBack && shadowRef.current.length <= 1) {
-        return
-      }
-      pendingOpRef.current = { kind: 'open-hub', target }
-      // Clear any stacked entries in frozen nav.tsx; extra back() calls on a 1-entry stack are no-ops.
-      for (let i = 0; i < NAV_STACK_MAX - 1; i += 1) {
-        back()
-      }
-      go(target, { replace: true })
-    },
-    [back, go, navCanGoBack]
-  )
+  const openHub = useCallback((target: Route) => {
+    go(target, { reset: true })
+  }, [go])
 
   const goBack = useCallback(() => {
-    const current = lastRouteRef.current
-    const entries = shadowRef.current
-    if (entries.length >= 2) {
-      const restore = entries[entries.length - 2]!.scrollY
-      pendingOpRef.current = { kind: 'back', restoreScrollY: restore }
-      back()
-      return
-    }
-    const parent = PARENT_OF[current.screen]
-    if (parent !== null) {
-      pendingOpRef.current = { kind: 'back', restoreScrollY: 0 }
-      back({ screen: parent } as Route)
-    }
-  }, [back])
+    back(parent ? { screen: parent } : undefined)
+  }, [back, parent])
 
-  const openTab = useCallback(
-    (targetScreen: Screen) => {
-      const current = lastRouteRef.current
-      const target = { screen: targetScreen } as Route
-      // S2: clicking the already-active tab screen is a no-op.
-      if (routesEqual(current, target)) return
-
-      const entries = shadowRef.current
-      const below = entries.length >= 2 ? entries[entries.length - 2]!.route : null
-
-      // If current screen is a tab root of the same hub, replace so Back doesn't cycle through sibling tabs.
-      if (SUBTAB_OF[current.screen] === current.screen) {
-        // S4: if replacing would duplicate the entry below, pop instead.
-        if (below && routesEqual(below, target)) {
-          goBack()
-          return
-        }
-        pendingOpRef.current = { kind: 'replace', target }
-        go(target, { replace: true })
-        return
-      }
-
-      // Deeper screen (e.g. send-to-tyler -> Check-up): S3 pop if target is right below top.
-      if (below && routesEqual(below, target)) {
-        goBack()
-        return
-      }
-
-      go(target)
-    },
-    [go, goBack]
-  )
+  const openTab = useCallback((screen: Screen) => {
+    // Sibling tabs share one entry. A deeper screen links back to its owning tab.
+    go({ screen } as Route, { replace: SUBTAB_OF[route.screen] === route.screen })
+  }, [go, route.screen])
 
   return {
     route,
-    lastSub: lastSubRef.current,
-    canGoBack,
+    lastSub,
+    canGoBack: backTarget !== null,
     backTarget,
-    lastNavWasBack: lastNavWasBackRef.current,
-    restoreScrollY: restoreScrollYRef.current,
+    canGoForward: forwardTarget !== null,
+    forwardTarget,
+    lastNavRestoresScroll: restoreScrollY !== null,
+    restoreScrollY,
+    departedScrollY,
     openHub,
     openTab,
-    goBack
+    goBack,
+    goForward: forward
   }
 }

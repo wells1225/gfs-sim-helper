@@ -43,6 +43,7 @@ import { SetupWizard } from './setup/SetupWizard.tsx'
 import { WhatHappened } from './screens/WhatHappened.tsx'
 import { SessionProvider } from './session.tsx'
 import { HubShell } from './shell/index.tsx'
+import { hasOpenOverlay } from './shell/useShellKeys.ts'
 import { SHARE_READY } from './share/feature.ts'
 import { OldSavesScreen } from './share/OldSavesScreen.tsx'
 import { SetupScreen } from './share/SetupScreen.tsx'
@@ -207,6 +208,7 @@ function Shell() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (recoveryPendingRef.current) return
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+        if (event.defaultPrevented || hasOpenOverlay()) return
         event.preventDefault()
         go({ screen: 'key-setup' })
       }
@@ -251,8 +253,7 @@ function Shell() {
   const homeDisabled = recoveryPending || route.screen === 'start' || route.screen === 'welcome'
   const progressCopy = recoveryProgressCopy(recoveryProgress)
 
-  // v0.11.0: the six-hub shell, once HUBS_READY (docs/plan/v0.11.0-patch-day.md). The flat nav below stays exactly as
-  // it was while the flag is false; the Release PR deletes it.
+  // The flat layout remains available if the shell flag is switched off.
   if (HUBS_READY) {
     return (
       <HubShell
@@ -274,7 +275,7 @@ function Shell() {
                   </CardHeader>
                   {progressCopy && (
                     <CardContent className="text-sm text-muted-foreground">
-                      <p className="font-medium text-foreground">{progressCopy.label}</p>
+                      <StatusText as="p" text={progressCopy.label} className="font-medium text-foreground" />
                       {progressCopy.detail && <p>{progressCopy.detail}</p>}
                     </CardContent>
                   )}

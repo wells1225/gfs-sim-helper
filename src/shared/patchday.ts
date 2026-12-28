@@ -2,8 +2,8 @@
 // The window never sends a path, a folder or a URL on any patchday:* channel, and never gets a URL back.
 import type { AutoFixPlanPreview, AutoFixRunOutcome, IsoTime } from './model.ts'
 
-// ── Readiness flags. Both false until the Release PR (after L11-1 and L11-2 on Tylers_PC).
-export const HUBS_READY: boolean = false // false: today's flat nav exactly; true: the six-hub shell
+// ── Navigation and the new Patch Day checklist roll out independently.
+export const HUBS_READY: boolean = true // Six-hub navigation, independent of the Patch Day checklist
 export const PATCH_DAY_READY: boolean = false // false: every patchday:* channel answers not-ready, the old PatchDayScreen shows
 
 // ── The six hubs (plan §2.2). Order is the order on screen. The gear (About, key setup, updates) is not a hub.

@@ -227,7 +227,7 @@ export function CheckUp() {
           if (cancelled) return
 
           if (located.folders.length === 0 || located.folders.length > 1) {
-            go({ screen: 'pick-folder' })
+            go({ screen: 'pick-folder' }, { replace: true })
             return
           }
           folderPath = located.folders[0]!.path

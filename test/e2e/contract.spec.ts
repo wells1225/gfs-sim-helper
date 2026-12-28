@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { FIXES_READY } from '../../src/renderer/fixes/feature.ts'
 import type { SimsHelperApi } from '../../src/shared/ipc.ts'
-import { inOrder, launchApp, navEntry, setColorScheme, stubIpc } from './support/app.ts'
+import { HUB, inOrder, launchApp, navEntry, primaryNav, setColorScheme, stubIpc } from './support/app.ts'
 
 // PR 14 changes this line again when Share saves lands (briefs/pr-14.md, contract request 9).
 const FOOTER = 'Your existing saves and households are never overwritten · A backup is made before any change'
@@ -11,10 +11,14 @@ test('launches a first run against the clean fixture with the shell and an empty
   try {
     await expect(running.page).toHaveTitle('Sims Helper')
     await expect(running.page.getByText(FOOTER)).toBeVisible()
-    await expect(running.page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'Check-up' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'About' })).toBeVisible()
-    await expect(running.page.getByRole('button', { name: 'Your mods' })).toHaveCount(FIXES_READY ? 1 : 0)
+    const primary = primaryNav(running.page)
+    await expect(primary).toBeVisible()
+    await expect(primary.getByRole('button')).toHaveText([
+      HUB.home, HUB.patchDay, HUB.modsCc, HUB.saves, HUB.create, ...(FIXES_READY ? [HUB.history] : [])
+    ])
+    await expect(running.page.getByRole('banner').getByRole('button', { name: 'About', exact: true })).toBeVisible()
+    await expect(await navEntry(running.page, 'Check-up')).toBeVisible()
+    await expect(await navEntry(running.page, 'Your mods')).toHaveCount(FIXES_READY ? 1 : 0)
     await expect(await navEntry(running.page, 'History')).toHaveCount(FIXES_READY ? 1 : 0)
     expect(running.consoleErrors).toEqual([])
   } finally {

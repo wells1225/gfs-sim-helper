@@ -32,11 +32,13 @@ export type Route =
 
 export interface NavContextValue {
   route: Route
-  /** Push by default; with replace, swap the top entry. Existing go(route) calls behave as before. */
-  go(route: Route, opts?: { replace?: boolean }): void
+  /** Push by default. Replace swaps the top entry. Reset starts a new hub with empty history. */
+  go(route: Route, opts?: { replace?: boolean; reset?: boolean }): void
   /** Pop. With one entry left, replace it with fallback when given; otherwise do nothing. */
   back(fallback?: Route): void
   canGoBack: boolean
+  forward(): void
+  canGoForward: boolean
 }
 
 /** The most entries the back stack keeps; the oldest drop first (v0.11.0 contract). */
@@ -55,6 +57,46 @@ export function navReducer(stack: readonly Route[], action: NavAction): readonly
   return stack
 }
 
+export interface NavHistoryState {
+  stack: readonly Route[]
+  forwardStack: readonly Route[]
+}
+
+type HistoryAction = NavAction | { kind: 'forward' } | { kind: 'reset'; route: Route }
+
+export function navHistoryReducer(state: NavHistoryState, action: HistoryAction): NavHistoryState {
+  const { stack, forwardStack } = state
+  switch (action.kind) {
+    case 'reset':
+      return { stack: [action.route], forwardStack: [] }
+    case 'go':
+      return { stack: navReducer(stack, action), forwardStack: [] }
+    case 'back': {
+      const next = navReducer(stack, action)
+      const departed = stack.at(-1)
+      if (next === stack || !departed) return state
+      return { stack: next, forwardStack: [...forwardStack, departed].slice(-NAV_STACK_MAX) }
+    }
+    case 'forward': {
+      const route = forwardStack.at(-1)
+      if (!route) return state
+      return {
+        stack: navReducer(stack, { kind: 'go', route, replace: false }),
+        forwardStack: forwardStack.slice(0, -1)
+      }
+    }
+  }
+}
+
+// The shell needs the entries for destination labels and scroll positions. Screens only need useNav().
+const HistoryContext = createContext<NavHistoryState | null>(null)
+
+export function useNavHistory(): NavHistoryState {
+  const history = useContext(HistoryContext)
+  if (!history) throw new Error('useNavHistory must be used inside NavProvider')
+  return history
+}
+
 const NavContext = createContext<NavContextValue | null>(null)
 
 export function NavProvider({
@@ -64,17 +106,28 @@ export function NavProvider({
   initial?: Route
   children: ReactNode
 }) {
-  const [stack, dispatch] = useReducer(navReducer, [initial])
-  const go = useCallback((next: Route, opts?: { replace?: boolean }) => {
-    dispatch({ kind: 'go', route: next, replace: opts?.replace === true })
+  const [history, dispatch] = useReducer(navHistoryReducer, { stack: [initial], forwardStack: [] })
+  const { stack, forwardStack } = history
+  const go = useCallback((next: Route, opts?: { replace?: boolean; reset?: boolean }) => {
+    if (opts?.reset) dispatch({ kind: 'reset', route: next })
+    else dispatch({ kind: 'go', route: next, replace: opts?.replace === true })
   }, [])
   const back = useCallback((fallback?: Route) => {
     dispatch({ kind: 'back', fallback })
   }, [])
+  const forward = useCallback(() => dispatch({ kind: 'forward' }), [])
   const route = stack[stack.length - 1] ?? initial
   const canGoBack = stack.length >= 2
-  const value = useMemo(() => ({ route, go, back, canGoBack }), [route, go, back, canGoBack])
-  return <NavContext.Provider value={value}>{children}</NavContext.Provider>
+  const canGoForward = forwardStack.length > 0
+  const value = useMemo(
+    () => ({ route, go, back, canGoBack, forward, canGoForward }),
+    [route, go, back, canGoBack, forward, canGoForward]
+  )
+  return (
+    <HistoryContext.Provider value={history}>
+      <NavContext.Provider value={value}>{children}</NavContext.Provider>
+    </HistoryContext.Provider>
+  )
 }
 
 export function useOptionalNav(): NavContextValue | null {

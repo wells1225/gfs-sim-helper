@@ -732,7 +732,8 @@
   pointer-events: none;
 }
 
-.motion-nav-item[aria-current='page']::after {
+.motion-nav-item[aria-current='page']::after,
+.motion-nav-item[aria-current='true']::after {
   opacity: 1;
   transform: scaleX(1);
 }

@@ -10,7 +10,7 @@ import type {
   Studio3dProject
 } from '../../../src/shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../../src/shared/testing/sample.ts'
-import { launchApp, setColorScheme, stubIpc, type LaunchedApp } from '../support/app.ts'
+import { launchApp, openAbout, openScreen, setColorScheme, stubIpc, type LaunchedApp } from '../support/app.ts'
 
 const SHOT_DIR = process.env['PLAYER_MOTION_SHOT_DIR']
   ? resolve(process.env['PLAYER_MOTION_SHOT_DIR'])
@@ -292,7 +292,7 @@ test('About persisted Reduce animations setting and OS preference in built Elect
     await running.page.reload({ waitUntil: 'domcontentloaded' })
     await running.page.emulateMedia({ reducedMotion: 'no-preference' })
 
-    await running.page.getByRole('button', { name: 'About', exact: true }).click()
+    await openAbout(running.page)
     const toggle = running.page.getByRole('switch', { name: 'Reduce animations' })
     await expect(toggle).toBeVisible()
     await expect(toggle).not.toBeChecked()
@@ -313,7 +313,7 @@ test('About persisted Reduce animations setting and OS preference in built Elect
     await running.page.reload({ waitUntil: 'domcontentloaded' })
     await expect(running.page.locator('html')).toHaveAttribute('data-reduce-motion', 'true')
 
-    await running.page.getByRole('button', { name: 'About', exact: true }).click()
+    await openAbout(running.page)
     await expect(running.page.getByRole('switch', { name: 'Reduce animations' })).toBeChecked()
 
     // Turning off respects live OS reduced-motion transitions.
@@ -376,7 +376,7 @@ test('Studio3D favorite persistence, before/after comparison, sort dropdown, and
     await running.page.reload({ waitUntil: 'domcontentloaded' })
     await running.page.emulateMedia({ reducedMotion: 'no-preference' })
 
-    await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+    await openScreen(running.page, 'Make furniture')
     await expect(running.page.getByRole('heading', { name: 'Make furniture', exact: true })).toBeVisible()
 
     await running.page.getByRole('button', { name: 'Choose a picture' }).click()
@@ -445,7 +445,7 @@ test('Studio3D favorite persistence, before/after comparison, sort dropdown, and
 
     // Reload simulates app restart: favorite persists, session-only Before & after hides gracefully.
     await running.page.reload({ waitUntil: 'domcontentloaded' })
-    await running.page.getByRole('button', { name: 'Make furniture', exact: true }).click()
+    await openScreen(running.page, 'Make furniture')
     await expect(running.page.getByRole('button', { name: 'Remove Sage Ceramic Vase from favorites' })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -484,10 +484,10 @@ test('Mods screen undo toast positioning and expandable file list in built Elect
     })
 
     await running.page.emulateMedia({ reducedMotion: 'no-preference' })
-    await running.page.getByRole('button', { name: 'Check-up', exact: true }).click()
+    await openScreen(running.page, 'Check-up')
     await expect(running.page.getByRole('button', { name: 'Check again' })).toBeVisible()
 
-    await running.page.getByRole('button', { name: 'Your mods', exact: true }).click()
+    await openScreen(running.page, 'Your mods')
     await expect(running.page.getByRole('heading', { name: 'Your mods' })).toBeVisible()
 
     // Expandable file list works smoothly.

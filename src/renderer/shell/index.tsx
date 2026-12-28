@@ -1,5 +1,3 @@
-// v0.11.0 hub shell (docs/plan/v0.11.0-patch-day.md). Built against the frozen HubShellProps contract:
-// App.tsx builds every piece and the shell lays them out. Never mounted while HUBS_READY is false.
 import { useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { APP_TITLE } from '../../shared/app.ts'
 import type { BannerId } from '../../shared/patchday.ts'
@@ -50,8 +48,16 @@ export function HubShell({
   const api = useOptionalApi()
   const flagOverrides = useShellFlagOverrides()
   const hubs = useMemo(() => visibleHubs(flagOverrides), [flagOverrides])
-  const { route, lastSub, canGoBack, backTarget, lastNavWasBack, restoreScrollY, openHub, openTab, goBack } =
-    useShellHistory()
+  const {
+    route, lastSub, canGoBack, backTarget, canGoForward, forwardTarget,
+    lastNavRestoresScroll, restoreScrollY, departedScrollY, openHub, openTab, goBack, goForward
+  } = useShellHistory()
+  const previousScreen = useRef(route.screen)
+  const screenPhase = useRef<0 | 1>(0)
+  if (previousScreen.current !== route.screen) {
+    previousScreen.current = route.screen
+    screenPhase.current = screenPhase.current === 0 ? 1 : 0
+  }
 
   const screenRef = useRef<HTMLDivElement | null>(null)
 
@@ -59,39 +65,55 @@ export function HubShell({
     route,
     pending: recoveryPending,
     screenRef,
-    isBack: lastNavWasBack,
-    restoreScrollY
+    restoreScroll: lastNavRestoresScroll,
+    restoreScrollY,
+    departedScrollY
   })
 
   useShellKeys({
     disabled: recoveryPending,
     canGoBack,
-    onBack: goBack
+    canGoForward,
+    onBack: goBack,
+    onForward: goForward
   })
 
   const handleSkipToScreen = useCallback(() => {
     if (screenRef.current) {
-      focusScreenTarget(screenRef.current)
+      focusScreenTarget(screenRef.current, { reveal: true })
     }
   }, [])
 
   const currentHubId = HUB_OF[route.screen]
   const activeHub = currentHubId ? hubs.find((h) => h.id === currentHubId) ?? null : null
   const showBack = canGoBack && backTarget !== null
+  const showForward = canGoForward && forwardTarget !== null
   const showSubTabs = activeHub !== null && activeHub.tabs.length > 0
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div className="flex min-h-screen flex-col text-foreground">
       <SkipToScreen disabled={recoveryPending} onSkip={handleSkipToScreen} />
 
-      <header className="border-b border-border bg-card/80 backdrop-blur-xs">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-5 py-3">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <Emblem className="size-8" />
-              <span className="text-base font-semibold tracking-tight">{APP_TITLE}</span>
-            </div>
-            <div className="flex items-center gap-2">
+      <header className="border-b border-border bg-card/90 shadow-xs">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-1.5 px-3 py-2 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <button
+              type="button"
+              disabled={recoveryPending || route.screen === 'start' || route.screen === 'welcome'}
+              aria-current={route.screen === 'what-happened' ? 'page' : undefined}
+              onClick={() => openHub({ screen: 'what-happened' })}
+              className="group -mx-1.5 flex cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-0.5 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:hover:bg-transparent"
+            >
+              <Emblem className="size-8 sm:size-9" />
+              <span>
+                <span className="block font-display text-xl font-bold leading-tight tracking-tight">{APP_TITLE}</span>
+                <span className="sr-only"> home</span>
+                <span aria-hidden="true" className="hidden text-[0.6875rem] text-muted-foreground sm:block">
+                  Game &amp; mod studio
+                </span>
+              </span>
+            </button>
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               {api && (
                 <Button
                   variant={route.screen === 'ai-helpers' ? 'secondary' : 'ghost'}
@@ -120,11 +142,15 @@ export function HubShell({
             onSelectHub={(targetScreen) => openHub({ screen: targetScreen } as Route)}
           />
 
-          {(showBack || showSubTabs) && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
-              {showBack && backTarget && (
-                <BackBar targetScreen={backTarget.screen} disabled={recoveryPending} onBack={goBack} />
-              )}
+          {(showBack || showForward || showSubTabs) && (
+            <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1">
+              <BackBar
+                backTarget={backTarget}
+                forwardTarget={forwardTarget}
+                disabled={recoveryPending}
+                onBack={goBack}
+                onForward={goForward}
+              />
               {showSubTabs && activeHub && (
                 <HubSubTabs hub={activeHub} route={route} disabled={recoveryPending} onSelectTab={openTab} />
               )}
@@ -133,21 +159,21 @@ export function HubShell({
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-5 py-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-3 py-4 sm:px-5">
         {recoveryPending ? (
           recoveryWait
         ) : (
           <>
             <BannerSlot banners={banners} routeKey={route} />
-            <ScreenFrame ref={screenRef} screen={route.screen}>
+            <ScreenFrame ref={screenRef} screen={route.screen} phase={screenPhase.current}>
               {screen}
             </ScreenFrame>
           </>
         )}
       </div>
 
-      <footer className="border-t border-border bg-card/60">
-        <div className="mx-auto w-full max-w-3xl px-5 py-3 text-center text-sm text-muted-foreground">{footer}</div>
+      <footer className="border-t border-border bg-secondary/70">
+        <div className="mx-auto w-full max-w-4xl px-3 py-3 text-center text-sm text-muted-foreground sm:px-5">{footer}</div>
       </footer>
 
       <RouteAnnouncer route={route} pending={recoveryPending} />
