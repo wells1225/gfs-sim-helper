@@ -143,6 +143,122 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/)
   })
 
+  it('jumps from the heading to the current step and follows progress without making changes', async () => {
+    const user = userEvent.setup()
+    let copied = false
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': () => pdState({ steps: makeSteps({
+        'saves-copied': { state: copied ? 'done' : 'not-yet' },
+        played: copied ? { state: 'not-yet' } : { state: 'blocked', blockedBy: 'saves-copied' }
+      }) }),
+      'savecopies:make': { kind: 'refused', why: 'game-running' }
+    })
+    await screen.findByText('Close The Sims 4 first')
+    const shortcut = screen.getByRole('button', { name: /Jump to step 1.*Save copies/ })
+    expect(shortcut.compareDocumentPosition(screen.getByTestId('patch-day-rail')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const calls = api.calls.length
+    shortcut.focus()
+    await user.keyboard('{Enter}')
+    const saves = screen.getByTestId('patch-day-step-saves-copied')
+    expect(document.activeElement).toContainElement(saves)
+    await user.tab()
+    expect(within(saves).getByRole('button', { name: 'Save a copy of my saves' })).toHaveFocus()
+    expect(api.calls).toHaveLength(calls)
+    copied = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    const next = screen.getByRole('button', { name: /Jump to step 2.*Review mods/ })
+    const refreshedCalls = api.calls.length
+    await user.click(next)
+    expect(document.activeElement).toContainElement(screen.getByTestId('patch-day-step-set-aside'))
+    expect(api.calls).toHaveLength(refreshedCalls)
+  })
+
+  it('focuses each visible card from its rail row without triggering any IPC, even for completed and blocked steps', async () => {
+    const user = userEvent.setup()
+    const api = renderChecklist(sampleScan(), {
+      'patchday:state': pdState({ steps: makeSteps({
+        'saves-copied': { state: 'not-yet' },
+        'set-aside': { state: 'done' },
+        'caches-cleared': { state: 'skipped' },
+        played: { state: 'blocked', blockedBy: 'saves-copied' },
+        'put-back': { state: 'not-needed' }
+      }) }),
+      'savecopies:make': { kind: 'refused', why: 'game-running' }
+    })
+    await screen.findByText('Close The Sims 4 first')
+    const rail = screen.getByTestId('patch-day-rail')
+    const rows = within(rail).getAllByRole('button')
+    expect(rows).toHaveLength(5)
+    const calls = api.calls.length
+    for (const [index, id] of PATCH_DAY_STEPS.entries()) {
+      const row = rows[index]!
+      const target = document.getElementById(row.getAttribute('aria-controls')!)!
+      expect(target).toHaveAttribute('tabindex', '-1')
+      expect(target).toContainElement(screen.getByTestId('patch-day-step-' + id))
+      const scroll = vi.fn()
+      target.scrollIntoView = scroll
+      if (index % 2) {
+        row.focus()
+        await user.keyboard(' ')
+      } else {
+        await user.click(row)
+      }
+      expect(target).toHaveFocus()
+      expect(scroll).toHaveBeenCalledWith({ behavior: 'instant', block: 'start' })
+    }
+    expect(api.calls).toHaveLength(calls)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "I'm ready, let's play" })).toBeDisabled()
+  })
+
+  it('keeps completed steps readable without proposing an action when no step is pending', async () => {
+    renderChecklist(null, {
+      'patchday:state': pdState({ steps: makeSteps({
+        'saves-copied': { state: 'done' },
+        'set-aside': { state: 'skipped' },
+        'caches-cleared': { state: 'not-needed' },
+        played: { state: 'done' },
+        'put-back': { state: 'not-needed' }
+      }) })
+    })
+    const rail = await screen.findByTestId('patch-day-rail')
+    expect(within(rail).getAllByRole('button')).toHaveLength(5)
+    expect(screen.queryByRole('button', { name: /Jump to step/ })).not.toBeInTheDocument()
+    expect(within(rail).queryByText(PATCH_DAY_COPY.nextChip)).not.toBeInTheDocument()
+  })
+
+  it('has no jump targets while finished steps are collapsed, and enables them only while shown', async () => {
+    const user = userEvent.setup()
+    renderChecklist(null, {
+      'patchday:state': pdState({ episode: { ...pdState().episode!, closedAt: '2026-12-08T11:00:00.000Z' } })
+    })
+    const rail = await screen.findByTestId('patch-day-rail')
+    expect(within(rail).queryAllByRole('button')).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.showStepsButton }))
+    expect(within(rail).getAllByRole('button')).toHaveLength(5)
+    expect(screen.queryByRole('button', { name: /Jump to step/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: PATCH_DAY_COPY.hideStepsButton }))
+    expect(within(rail).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('drops stale shortcuts on a failed refresh and restores them on retry', async () => {
+    const user = userEvent.setup()
+    let failed = false
+    renderChecklist(null, { 'patchday:state': () => {
+      if (failed) throw new Error('offline')
+      return pdState()
+    } })
+    const rail = await screen.findByTestId('patch-day-rail')
+    expect(screen.getByRole('button', { name: /Jump to step 2/ })).toBeVisible()
+    failed = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(within(rail).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: /Jump to step/ })).not.toBeInTheDocument()
+    failed = false
+    await user.click(within(screen.getByTestId('patch-day-load-failed')).getByRole('button', { name: PATCH_DAY_COPY.tryAgainButton }))
+    expect(within(rail).getAllByRole('button')).toHaveLength(5)
+  })
+
   it.each(['idle', 'finished'] as const)('keeps useful actions but drops skips and next prompts when %s', async (phase) => {
     const user = userEvent.setup()
     const scan = sampleScan()
@@ -451,6 +567,8 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(await screen.findByTestId('patch-day-phase-line')).toHaveTextContent(
       "We couldn't find The Sims 4 on this PC."
     )
+    expect(within(screen.getByTestId('patch-day-rail')).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: /Jump to step/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Run a check-up' }))
     expect(screen.getByTestId('route')).toHaveTextContent('check-up')
 
@@ -505,6 +623,7 @@ describe('PatchDayChecklist (v0.11.0 5-step UI)', () => {
     expect(noteBanner).toHaveTextContent('Players see <b>loading loops</b> even with no mods.')
     expect(noteBanner).toHaveTextContent(PATCH_DAY_COPY.waitForEaTail)
 
+    expect(screen.getByRole('button', { name: /Jump to step 3/ })).toBeVisible()
     // Pre-ticks dropped when wait-for-ea is active, and hold line is visible
     expect(await screen.findByTestId('patch-day-game-bug-hold')).toBeInTheDocument()
     const checkbox = screen.getByRole('checkbox', { name: 'Set aside UI Cheats Extension' })
