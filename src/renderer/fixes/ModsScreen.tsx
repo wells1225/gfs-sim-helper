@@ -14,6 +14,7 @@ import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
 import { FILE_LIST_CAP, applyModsView, summarizeMods, type ModsFilter, type ModsSort } from './mods-filter.ts'
 import { DownloadsInbox } from './DownloadsInbox.tsx'
+import { HISTORY_UNAVAILABLE, isReadableDisabledGroup, splitHistory } from './history-readability.ts'
 import { useOptionalApi } from './optional-api.ts'
 import {
   LOAD_FAILED_COPY,
@@ -99,6 +100,7 @@ export function ModsScreen() {
   const [disabled, setDisabled] = useState<AsideRow[]>([])
   /** Every set-aside entry for one group: the stuck ones get a row, and the done ones give a script mark. */
   const [groupEntries, setGroupEntries] = useState<JournalEntry[]>([])
+  const [unavailable, setUnavailable] = useState<JournalEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
   const [query, setQuery] = useState(route.screen === 'mods' ? route.query ?? '' : '')
@@ -146,7 +148,9 @@ export function ModsScreen() {
         setDisabled(list.value)
       }
       if (journal.status === 'fulfilled') {
-        setGroupEntries(journal.value.filter((e) => e.action === 'disable-group' && e.groupId !== null))
+        const history = splitHistory(journal.value)
+        setGroupEntries(history.readable.filter((e) => e.action === 'disable-group' && typeof e.groupId === 'string'))
+        setUnavailable(history.unavailable)
       }
       setLoadFailed(list.status === 'rejected' || journal.status === 'rejected')
     } finally {
@@ -205,13 +209,30 @@ export function ModsScreen() {
     })
   }, [api, busyGroupId])
 
-  const items = useMemo<ModListItem[]>(() => {
-    const disabledById = new Map<string, DisabledGroup>()
+  const { items, incomplete } = useMemo(() => {
+    const entriesById = new Map(groupEntries.map((e) => [e.id, e]))
+    const disabledById = new Map<string, AsideRow>()
+    // Neither the scan nor the set-aside list should reintroduce a switch for
+    // a change we can't read. A finished undo no longer affects the mod.
+    const unavailableIds = new Set(unavailable.map((entry) => entry.id))
+    const unavailableGroups = new Set<string>()
+    let incomplete = unavailable.length > 0
     for (const entry of disabled) {
-      disabledById.set(entry.groupId, entry)
+      if (!isReadableDisabledGroup(entry) || unavailableIds.has(entry.entryId)) {
+        incomplete = true
+        if (typeof entry?.groupId === 'string') unavailableGroups.add(entry.groupId)
+      } else {
+        disabledById.set(entry.groupId, entry)
+      }
+    }
+    for (const entry of unavailable) {
+      if (entry.action !== 'disable-group' || typeof entry.groupId !== 'string' || entry.status === 'undone') continue
+      const current = disabledById.get(entry.groupId)
+      const folder = scan?.folder.path ?? (current && entriesById.get(current.entryId)?.folderPath)
+      if (folder && typeof entry.folderPath === 'string' && !sameFolder(entry.folderPath, folder)) continue
+      unavailableGroups.add(entry.groupId)
     }
 
-    const entriesById = new Map(groupEntries.map((e) => [e.id, e]))
     const stuckById = new Map<string, JournalEntry>()
     for (const entry of groupEntries) {
       if (entry.status !== 'needs-attention' && entry.status !== 'in-progress') continue
@@ -231,6 +252,7 @@ export function ModsScreen() {
         else filesByGroup.set(file.groupId, [file])
       }
       for (const group of scan.inventory.groups) {
+        if (unavailableGroups.has(group.id)) continue
         seen.add(group.id)
         const disabledEntry = disabledById.get(group.id) ?? null
         combined.push({
@@ -248,8 +270,8 @@ export function ModsScreen() {
       }
     }
 
-    for (const entry of disabled) {
-      if (seen.has(entry.groupId)) continue
+    for (const entry of disabledById.values()) {
+      if (seen.has(entry.groupId) || unavailableGroups.has(entry.groupId)) continue
       combined.push({
         groupId: entry.groupId,
         label: entry.label,
@@ -282,8 +304,8 @@ export function ModsScreen() {
       })
     }
 
-    return combined
-  }, [disabled, scan, groupEntries])
+    return { items: combined, incomplete }
+  }, [disabled, scan, groupEntries, unavailable])
 
   const gameUpdatedAt = scan?.facts.gameUpdatedAt ?? null
   // The update filter is only offered when the update date is known; a filter that went away falls back to All.
@@ -436,7 +458,7 @@ export function ModsScreen() {
           <h1
             ref={headingRef}
             tabIndex={-1}
-            className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground outline-none"
+            className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground"
           >
             Your mods
           </h1>
@@ -460,6 +482,15 @@ export function ModsScreen() {
           </div>
         )}
       </div>
+
+      {incomplete && (
+        <Alert variant="warn">
+          <AlertTitle>{HISTORY_UNAVAILABLE}</AlertTitle>
+          <AlertDescription>
+            We couldn’t read some changes. Mods affected by those changes may be missing from this list.
+          </AlertDescription>
+        </Alert>
+      )}
 
       <DownloadsInbox key={scan?.id} files={scan?.inventory.files ?? null} />
 
@@ -560,7 +591,20 @@ export function ModsScreen() {
             <div className="flex flex-1 flex-col gap-2">
               <AlertTitle>{LOAD_FAILED_COPY.title}</AlertTitle>
               <AlertDescription>
-                We could not check which mods are set aside. {LOAD_FAILED_COPY.detail}
+                We could not check which mods are set aside.{' '}
+                {rows.some(({ item }) => item.needsAttention) ? (
+                  'Open History'
+                ) : (
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="min-h-6 px-0 underline"
+                    onClick={() => go({ screen: 'history' })}
+                  >
+                    Open History
+                  </Button>
+                )}{' '}
+                to check the changes we could read.
               </AlertDescription>
               <div>
                 <Button
@@ -661,7 +705,7 @@ export function ModsScreen() {
         </div>
       )}
 
-      {!loading && !loadFailed && items.length === 0 && scan && (
+      {!loading && !loadFailed && !incomplete && items.length === 0 && scan && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -675,7 +719,7 @@ export function ModsScreen() {
         </Card>
       )}
 
-      {!loading && !loadFailed && !scan && items.length === 0 && (
+      {!loading && !loadFailed && !incomplete && !scan && items.length === 0 && (
         <p className="text-sm text-muted-foreground">No mods are currently set aside.</p>
       )}
 

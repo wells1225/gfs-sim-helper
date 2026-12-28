@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { useNav } from '../nav.tsx'
 import { sameFolder } from './HistoryScreen.tsx'
+import { HISTORY_UNAVAILABLE, splitHistory } from './history-readability.ts'
 import { useOptionalApi } from './optional-api.ts'
 
 const UNTOUCHED = 'Your saves and households were never touched'
@@ -107,16 +108,20 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
   if (dismissed) return null
 
   const failed = recovery?.status === 'failed'
-  const touched = recovery?.status === 'finished' ? recovery.touched : []
+  const checked = recovery?.status === 'finished' ? recovery.touched : []
+  const listed = Array.isArray(list) ? list : []
+  const { readable: touched } = splitHistory(checked)
+  const { readable: entries } = splitHistory(listed)
+  const incomplete = entries.length !== listed.length || touched.length !== checked.length
   const putBack = touched.filter((entry) => entry.status === 'undone')
-  const entries = Array.isArray(list) ? list : []
-  const listIds = new Set(entries.map((entry) => entry.id))
-  const missing = touched.filter((entry) => !listIds.has(entry.id))
+  // An interruption still matters without an origin. Only readable changes
+  // can support instructions, group counts or confirmation of a restore.
+  const listIds = new Set(listed.map((entry) => entry.id))
+  const flagged = [...listed.filter(isFlagged), ...checked.filter((e) => !listIds.has(e.id) && isFlagged(e))]
   const listedFlags = entries.filter(isFlagged)
-  const flagged = [...listedFlags, ...missing.filter(isFlagged)]
   const allCacheClears = flagged.length > 0 && flagged.every((entry) => entry.action === 'clear-caches')
   const remaining = remainingSteps(entries, [...touched, ...listedFlags])
-  const uncertain = missing.length > 0 || (failed && list === 'failed')
+  const uncertain = touched.some((entry) => !listIds.has(entry.id)) || (failed && list === 'failed')
   const showHistory = list !== 'pending' && (listedFlags.some(canUndo) || remaining.length > 0 || uncertain)
   const cutOffTitle =
     flagged.length === 1
@@ -126,7 +131,8 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
   let title: string
   let description: string
   let tone: 'warn' | 'ok' = 'warn'
-  if (failed || (flagged.length > 0 && !allCacheClears)) {
+  const historyWarning = incomplete ? ` ${HISTORY_UNAVAILABLE}. We couldn’t read some changes.` : ''
+  if (failed || (flagged.length > 0 && (!allCacheClears || incomplete))) {
     title = failed ? 'We could not check for a cut-off change' : cutOffTitle
     description = failed
       ? 'When the app opened, it could not check whether a change was cut off last time.'
@@ -134,10 +140,13 @@ export function RecoveryNotice({ recovery: givenRecovery }: { recovery?: Startup
     if (remaining.length > 0) description += ` ${remainingCopy(remaining)}`
     description += undoGuidance(listedFlags)
     if (remaining.length > 0) description += ` ${RESTORE_REST}`
-    description += ` ${UNTOUCHED}.`
+    description += `${historyWarning} ${UNTOUCHED}.`
   } else if (remaining.length > 0) {
     title = restoredTitle(putBack)
-    description = `${remainingCopy(remaining)} ${RESTORE_REST} ${UNTOUCHED}.`
+    description = `${remainingCopy(remaining)} ${RESTORE_REST}${historyWarning} ${UNTOUCHED}.`
+  } else if (incomplete) {
+    title = HISTORY_UNAVAILABLE
+    description = 'We couldn’t read some changes, so we can’t tell which ones are still in effect.'
   } else if (uncertain) {
     title = restoredTitle(putBack)
     if (list === 'pending') description = 'Checking History for other changes.'
