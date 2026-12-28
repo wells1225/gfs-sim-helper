@@ -32,7 +32,7 @@ test('captures light and dark screenshots of all PR 7 read-only screens', async 
       'settings:get': { welcome: 'not-seen', folderPath: null }
     })
     await expect(
-      page.getByText("Hi Lila! Tyler made this so your game can stop crashing. Let's take a look at your mods.")
+      page.getByText('Hi Lila! Tyler made this to help you check your mods and understand crashes.')
     ).toBeVisible()
     await shoot(page, SLUG, 'welcome')
 

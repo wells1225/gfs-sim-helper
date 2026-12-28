@@ -50,7 +50,7 @@ describe('Welcome', () => {
     )
 
     expect(
-      screen.getByText("Hi Lila! Tyler made this so your game can stop crashing. Let's take a look at your mods.")
+      screen.getByText('Hi Lila! Tyler made this to help you check your mods and understand crashes.')
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /let's take a look/i }))

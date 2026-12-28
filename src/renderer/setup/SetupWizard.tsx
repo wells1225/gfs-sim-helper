@@ -41,7 +41,6 @@ import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge, type BadgeProps } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
-import { Separator } from '../components/ui/separator.tsx'
 import { cn } from '../lib/utils.ts'
 import { useNav } from '../nav.tsx'
 import { useSession } from '../session.tsx'
@@ -142,7 +141,7 @@ export interface SetupWizardProps {
 
 export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_READY }: SetupWizardProps) {
   const api = useApi()
-  const { go } = useNav()
+  const { go, back } = useNav()
   const { setScan } = useSession()
 
   const initialPersisted = useRef(getWizardState())
@@ -253,78 +252,56 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     }
   }, [moveToStep, step])
 
-  const finishToCheckUp = useCallback(
-    async (outcome: 'done' | 'skipped', locateNow: boolean) => {
-      if (exitBusyRef.current) return
+  const exitSetup = useCallback(
+    async (action: 'skip' | 'check-up' | 'studio3d', pointerClick = false) => {
+      if (exitBusyRef.current || (action === 'studio3d' && !studio3dEnabled)) return
       exitBusyRef.current = true
       navSeqRef.current += 1
       setExiting(true)
       try {
-        if (outcome === 'done') {
+        // A fast lookup can put a Home button under the second click of a double-click.
+        // Keep the disabled shortcut there briefly during lookup. Keyboard activation is immediate.
+        const clickSettled = pointerClick ? new Promise<void>((resolve) => setTimeout(resolve, 300)) : null
+        // The welcome shortcut skips the remaining steps, but explicitly asks to open Check-up.
+        if (step === 'first-object') {
           markWizardDone()
         } else {
           markWizardSkipped(step)
         }
-        // Sent at once (main saves settings one at a time, so a folder save still running never undoes it), then a
-        // folder save she started is waited for, so the check-up opens on the folder she chose.
+        // Start this immediately, but let a pending folder choice settle before opening Check-up.
         const welcomeSave =
           mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
         const savedFolder = folderSaveRef.current ? await folderSaveRef.current : null
         await welcomeSave
-        if (mode === 'reopen' && outcome === 'skipped') {
-          if (mountedRef.current) go({ screen: 'about' })
+        if (!mountedRef.current) return
+        if (mode === 'reopen' && action === 'skip') {
+          back({ screen: 'about' })
           return
         }
-        if (selectedFolder !== null || savedFolder !== null) {
-          if (mountedRef.current) go({ screen: 'what-happened' })
+        if (action === 'studio3d') {
+          go({ screen: 'studio3d' })
           return
         }
-        if (detection.kind === 'done' && detection.located) {
-          if (mountedRef.current) {
-            go(detection.located.folders.length > 1 ? { screen: 'pick-folder' } : { screen: 'what-happened' })
-          }
-          return
-        }
-        if (locateNow) {
-          const located = await api.invoke('locate:run').catch(() => null)
+
+        let located = detection.kind === 'done' ? detection.located : null
+        let needsFolder = selectedFolder === null && savedFolder === null
+        if (action === 'check-up' && needsFolder) {
+          // She can reach either Check-up shortcut without visiting the PC step that loads her choice.
+          const settings = await api.invoke('settings:get').catch(() => null)
           if (!mountedRef.current) return
-          if (located && located.folders.length > 1) {
-            go({ screen: 'pick-folder' })
-          } else {
-            go({ screen: 'what-happened' })
-          }
-          return
+          needsFolder = !settings?.folderPath?.trim()
+          if (needsFolder && !located) located = await api.invoke('locate:run').catch(() => null)
         }
-        if (mountedRef.current) {
-          go({ screen: 'what-happened' })
-        }
+        if (clickSettled) await clickSettled
+        if (!mountedRef.current) return
+        go(needsFolder && located && located.folders.length > 1 ? { screen: 'pick-folder' } : { screen: 'what-happened' })
       } finally {
         exitBusyRef.current = false
         if (mountedRef.current) setExiting(false)
       }
     },
-    [api, detection, go, mode, selectedFolder, step]
+    [api, back, detection, go, mode, selectedFolder, step, studio3dEnabled]
   )
-
-  const finishToStudio3d = useCallback(async () => {
-    if (exitBusyRef.current || !studio3dEnabled) return
-    exitBusyRef.current = true
-    navSeqRef.current += 1
-    setExiting(true)
-    try {
-      markWizardDone()
-      const welcomeSave =
-        mode === 'first-run' ? api.invoke('settings:update', { welcome: 'seen' }).catch(() => null) : null
-      if (folderSaveRef.current) await folderSaveRef.current
-      await welcomeSave
-      if (mountedRef.current) {
-        go({ screen: 'studio3d' })
-      }
-    } finally {
-      exitBusyRef.current = false
-      if (mountedRef.current) setExiting(false)
-    }
-  }, [api, go, mode, studio3dEnabled])
 
   const runDetection = useCallback(async () => {
     if (detectBusyRef.current) return
@@ -484,6 +461,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
   )
 
   const currentIndex = stepIndexOf(step)
+  const freeTools = studio3dEnabled ? 'Check-up and Modular Builder are free' : 'Check-up is free'
   const signingIn = planBusy === 'connect' || planBusy === 'enable' || planBusy === 'cancel' || plan === 'connecting'
   const effectivePlan: PlanState = signingIn ? 'connecting' : plan
   const badgeMeta = PLAN_BADGE_META[effectivePlan]
@@ -498,92 +476,124 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
     ? detectedSummary.downloadSizeLabel
     : `${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['procedural-only'])} – ${formatSize(TIER_OFFERED_DOWNLOAD_BYTES['high-local'])}`
 
+  const stepNavigation = (
+    <nav aria-label="Setup steps" className="w-full">
+      <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+        {WIZARD_STEPS.map((id, idx) => {
+          const meta = STEP_META[id]
+          const active = id === step
+          const past = idx < currentIndex
+          return (
+            <li key={id} className="min-w-0">
+              <button
+                type="button"
+                aria-current={active ? 'step' : undefined}
+                onClick={() => void navigateStep(id)}
+                className={cn(
+                  'flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                  active
+                    ? 'border-blush-border bg-blush-soft text-blush-foreground shadow-xs'
+                    : past
+                      ? 'border-severity-ok-border/70 bg-severity-ok-bg/60 text-foreground hover:bg-severity-ok-bg'
+                      : 'border-border bg-card/70 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
+                    active
+                      ? 'bg-primary text-primary-foreground'
+                      : past
+                        ? 'bg-severity-ok text-primary-foreground'
+                        : 'bg-muted text-muted-foreground'
+                  )}
+                  aria-hidden="true"
+                >
+                  {past ? <Check className="size-3" strokeWidth={2.5} /> : meta.number}
+                </span>
+                <span className="min-w-0 break-words">{meta.shortLabel}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+
   return (
     <main className="assist-scope mx-auto flex w-full max-w-4xl flex-col gap-4 py-1" data-testid="setup-wizard">
-      <nav aria-label="Setup steps" className="w-full">
-        <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-          {WIZARD_STEPS.map((id, idx) => {
-            const meta = STEP_META[id]
-            const active = id === step
-            const past = idx < currentIndex
-            return (
-              <li key={id} className="min-w-0">
-                <button
-                  type="button"
-                  aria-current={active ? 'step' : undefined}
-                  onClick={() => void navigateStep(id)}
-                  className={cn(
-                    'flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-                    active
-                      ? 'border-blush-border bg-blush-soft text-blush-foreground shadow-xs'
-                      : past
-                        ? 'border-severity-ok-border/70 bg-severity-ok-bg/60 text-foreground hover:bg-severity-ok-bg'
-                        : 'border-border bg-card/70 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
-                      active
-                        ? 'bg-primary text-primary-foreground'
-                        : past
-                          ? 'bg-severity-ok text-primary-foreground'
-                          : 'bg-muted text-muted-foreground'
-                    )}
-                    aria-hidden="true"
-                  >
-                    {past ? <Check className="size-3" strokeWidth={2.5} /> : meta.number}
-                  </span>
-                  <span className="min-w-0 break-words">{meta.shortLabel}</span>
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      </nav>
-
-      {resumedBanner && (
-        <div
-          role="status"
-          className="motion-expand-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-severity-info-border bg-severity-info-bg/70 px-3.5 py-2 text-xs text-foreground"
-          data-testid="wizard-resumed-banner"
-        >
-          <span>Picked up where you left off (step {currentIndex + 1} of {WIZARD_STEPS.length}).</span>
-          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => moveToStep('welcome')}>
-            Start at step 1
-          </Button>
-        </div>
-      )}
-
       {step === 'welcome' && (
-        <Card className="gap-3.5 p-5" data-testid="wizard-step-welcome">
-          <CardHeader className="grid items-center gap-3 md:grid-cols-[1.15fr_0.95fr]">
-            <div className="flex flex-col items-start gap-2.5">
-              <Badge variant="blush">
+        <Card className="gap-3 p-3 sm:gap-4 sm:p-5" data-testid="wizard-step-welcome">
+          <CardHeader className="grid grid-cols-[minmax(0,1fr)_30%] items-center gap-2 md:grid-cols-[1.15fr_0.95fr] md:gap-3">
+            <div className="flex flex-col items-start gap-1 sm:gap-2.5">
+              <Badge variant="blush" className="hidden sm:inline-flex">
                 <Heart className="text-blush" aria-hidden="true" />
                 A little help for Lila
               </Badge>
               <h1
                 ref={stepHeadingRef}
                 tabIndex={-1}
-                className="font-display text-3xl font-bold leading-tight tracking-tight text-foreground focus:outline-none sm:text-[2.25rem]"
+                className="font-display text-2xl font-bold leading-tight tracking-tight text-balance text-foreground focus:outline-none sm:text-3xl lg:text-[2.25rem]"
               >
                 Welcome to Sims Helper
               </h1>
-              <p className="text-base leading-relaxed text-foreground/90">
-                Hi Lila! Tyler made this so your game can stop crashing. Let&apos;s take a look at your mods.
+              <p className="text-sm text-balance text-foreground/90 sm:text-base sm:leading-relaxed">
+                Hi Lila! Tyler made this to help you check your mods and understand crashes.
               </p>
             </div>
-            <ReadingNookVignette />
+            <div className="md:row-span-2">
+              <ReadingNookVignette />
+            </div>
+            <div className="col-span-full flex min-w-0 flex-col items-center gap-2 text-center md:col-span-1">
+              <div className="grid w-full gap-2 min-[460px]:grid-cols-2">
+                <Button
+                  size="lg"
+                  className="w-full px-2"
+                  aria-describedby="wizard-optional-setup"
+                  disabled={exiting}
+                  onClick={() => moveToStep('pc')}
+                >
+                  Start guided setup
+                  <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="w-full px-2"
+                  aria-describedby="wizard-check-up-description"
+                  disabled={exiting}
+                  onClick={(event) => void exitSetup('check-up', event.detail > 0)}
+                >
+                  {exiting ? 'Opening your check-up…' : "Let's take a look"}
+                  <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              </div>
+
+              <p id="wizard-optional-setup" className="text-sm text-balance text-muted-foreground">
+                <strong className="block font-semibold text-foreground">Setup is optional.</strong> {freeTools} with no sign-in.
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                disabled={exiting}
+                onClick={() => void exitSetup('skip')}
+              >
+                {mode === 'reopen' ? 'Close setup guide' : 'Skip setup for now'}
+              </Button>
+            </div>
           </CardHeader>
+
+          {stepNavigation}
 
           <CardContent className="grid gap-3 rounded-xl border bg-muted/70 p-3.5 md:grid-cols-3">
             <div className="flex items-start gap-2 text-sm">
               <Search className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
-              <div>
-                <p className="font-semibold text-foreground">Looks without changing anything</p>
+              <div id="wizard-check-up-description">
+                <p className="font-semibold text-foreground">What Check-up does</p>
                 <p className="text-sm text-muted-foreground">
-                  Checks your mods folder, script mods, and recent crash logs safely.
+                  It reads your mods and recent crash logs without changing anything.
                 </p>
               </div>
             </div>
@@ -601,51 +611,36 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
             <div className="flex items-start gap-2 text-sm">
               <Sparkles className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
               <div>
-                <p className="font-semibold text-foreground">Plain answers, step by step</p>
+                <p className="font-semibold text-foreground">Come back anytime</p>
                 <p className="text-sm text-muted-foreground">
-                  Optional 2-minute setup for your PC, AI helpers, and making your first object — skip anytime.
+                  Open the setup guide again from About whenever you like.
                 </p>
               </div>
             </div>
           </CardContent>
 
-          <CardFooter className="flex-col gap-2.5 pt-0">
-            <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-              <Button size="lg" className="w-full" disabled={exiting} onClick={() => moveToStep('pc')}>
-                Start guided setup
-                <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                className="w-full"
-                disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', true)}
-              >
-                {exiting ? 'Opening your check-up…' : "Let's take a look"}
-                <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
-              </Button>
-            </div>
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground"
-              disabled={exiting}
-              onClick={() => void finishToCheckUp('skipped', false)}
-            >
-              {mode === 'reopen' ? 'Close setup guide' : 'Skip setup for now'}
-            </Button>
-
-            <Separator />
-
+          <CardFooter className="justify-center pt-0">
             <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
               <Heart className="size-3.5 fill-blush text-blush" strokeWidth={1.75} aria-hidden="true" />
               {DEDICATION}
             </p>
           </CardFooter>
         </Card>
+      )}
+
+      {step !== 'welcome' && stepNavigation}
+
+      {resumedBanner && (
+        <div
+          role="status"
+          className="motion-expand-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-severity-info-border bg-severity-info-bg/70 px-3.5 py-2 text-xs text-foreground"
+          data-testid="wizard-resumed-banner"
+        >
+          <span>Picked up where you left off (step {currentIndex + 1} of {WIZARD_STEPS.length}).</span>
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => moveToStep('welcome')}>
+            Start at step 1
+          </Button>
+        </div>
       )}
 
       {step === 'pc' && (
@@ -679,9 +674,10 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 <Cpu className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
                 <p>
                   <span className="font-medium text-foreground">Sims Helper saves the result on this PC.</span> If your{' '}
-                  <strong>Sims Helper Mods</strong> folder is connected, the first check also shares a summary with
-                  Tyler there. It includes your graphics card and driver, memory, processor, free space and recommended
-                  3D tools, never your name, files, mods or saves. Later checks share updates only when results change.
+                  <strong>Sims Helper Mods</strong> folder is connected, anyone with access can see the
+                  summary. Tyler may get it by email. It’s shared on the first check and when results change.
+                  It lists your graphics card and driver, memory, processor, free space and suggested 3D tools,
+                  never your name, files, mods or saves.
                 </p>
               </div>
             )}
@@ -1008,7 +1004,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 size="sm"
                 className="text-muted-foreground"
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', false)}
+                onClick={() => void exitSetup('skip')}
               >
                 Skip setup
               </Button>
@@ -1059,8 +1055,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               Optional AI helpers
             </h1>
             <CardDescription>
-              You can use Sims Helper without signing in to anything. If you have an eligible ChatGPT Plus or Pro plan,
-              you can optionally connect it in your browser so you can ask questions about check-ups.
+              {freeTools} with no sign-in. You can connect an eligible ChatGPT plan to ask questions about a check-up.
             </CardDescription>
           </CardHeader>
 
@@ -1164,6 +1159,11 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                   </Alert>
                 )}
 
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Browser sign-in asks for profile and email access and sends OpenAI a random ID for this installation.
+                  You review the check-up summary before you send it.
+                </p>
+
                 <div className="flex flex-wrap items-center gap-2">
                   {signingIn ? (
                     <Button
@@ -1212,11 +1212,6 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                     </Button>
                   )}
                 </div>
-
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Signing in only connects your account in your browser. No game logs or mod names are sent until you
-                  review a summary and click Send.
-                </p>
               </div>
             )}
 
@@ -1243,7 +1238,8 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                         : 'Optional'}
                   </p>
                   <p className="mt-0.5 text-muted-foreground">
-                    Managed separately in AI helpers. Sims Helper never switches automatically.
+                    Anthropic bills Claude requests separately, even with ChatGPT connected.
+                    Manage Claude in AI helpers.
                   </p>
                 </div>
               </div>
@@ -1263,7 +1259,7 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 size="sm"
                 className="text-muted-foreground"
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('skipped', false)}
+                onClick={() => void exitSetup('skip')}
               >
                 Skip setup
               </Button>
@@ -1291,8 +1287,9 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
               Create your first Sims 4 object
             </h1>
             <CardDescription>
-              You can build your first piece of furniture or wall art right now without downloading anything, or set up
-              optional local AI tools later whenever you like.
+              {studio3dEnabled
+                ? 'Modular Builder and Picture Mode are free. No sign-in or extra download needed.'
+                : 'You can go straight to your free Check-up without signing in.'}
             </CardDescription>
           </CardHeader>
 
@@ -1389,13 +1386,13 @@ export function SetupWizard({ mode = 'first-run', studio3dEnabled = STUDIO3D_REA
                 type="button"
                 variant={studio3dEnabled ? 'outline' : 'default'}
                 disabled={exiting}
-                onClick={() => void finishToCheckUp('done', true)}
+                onClick={(event) => void exitSetup('check-up', event.detail > 0)}
               >
                 Go to Check-up
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Button>
               {studio3dEnabled && (
-                <Button type="button" disabled={exiting} onClick={() => void finishToStudio3d()}>
+                <Button type="button" disabled={exiting} onClick={() => void exitSetup('studio3d')}>
                   Open Make furniture
                   <ArrowRight className="size-4" aria-hidden="true" />
                 </Button>

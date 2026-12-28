@@ -13,7 +13,7 @@ import { runningDescribeJob, startDescribeJob, stopDescribeJob, takeDescribeDone
 import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALREADY, dollars, eligibilityNote, type DescribeKind } from './words.ts'
 
 /**
- * Describe it: she picks a kind, says what she wants, reviews the request, possible checks and cost, then
+ * Describe it: she picks a kind, reviews the opening request, possible follow-ups and estimated cost, then
  * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
  * asked, and keeps going if she leaves this screen.
  */
@@ -24,6 +24,10 @@ export function DescribeMode({ initialPrompt, onCreated }: {
   const api = useApi()
   const wordsId = useId()
   const titleId = useId()
+  const consentId = useId()
+  const wordsInput = useRef<HTMLTextAreaElement>(null)
+  const review = useRef<HTMLElement>(null)
+  const focusPreviewResult = useRef(false)
   const [kind, setKind] = useState<DescribeKind>('tabletop-decor')
   const [words, setWords] = useState(() => (initialPrompt ?? '').slice(0, DESCRIBE_WORDS_AT_MOST))
   const [title, setTitle] = useState('')
@@ -76,16 +80,18 @@ export function DescribeMode({ initialPrompt, onCreated }: {
     try {
       setPreview(await api.invoke('studio3d:create-preview', { mode: 'describe', archetype: kind, title, prompt: words }))
     } catch {
+      setPreview(null)
       setProblem(DID_NOT_GO_THROUGH)
       triggerShake()
     } finally {
       busy.current = false
+      focusPreviewResult.current = true
       setPreviewing(false)
     }
   }
 
   function create() {
-    if (preview === null || busy.current) return
+    if (preview === null || busy.current || runningDescribeJob(api)?.jobId === preview.id) return
     setProblem(null)
     setNote(null)
     if (!startDescribeJob(api, preview.id)) {
@@ -98,14 +104,22 @@ export function DescribeMode({ initialPrompt, onCreated }: {
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
   const making = job !== null
   const makingHere = making && preview?.id === job.jobId
+  const fieldsBusy = makingHere || previewing
+
+  useEffect(() => {
+    // Only a preview requested here should move focus. A previous job can fail while she types.
+    if (previewing || !focusPreviewResult.current) return
+    focusPreviewResult.current = false
+    const target = review.current ?? wordsInput.current
+    target?.focus()
+  }, [preview, previewing, problem])
 
   return (
     <Card>
       <CardHeader>
         <CardTitle>Describe it</CardTitle>
         <CardDescription>
-          Claude can build an object from your description. This is optional and costs money.
-          You can review what you’ll share and how much it could cost before choosing Create it.
+          Making an object with Claude is optional and costs money. Review the request and estimated cost for free.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -118,7 +132,7 @@ export function DescribeMode({ initialPrompt, onCreated }: {
               changed()
             }}
             className="grid gap-3 sm:grid-cols-3"
-            disabled={makingHere}
+            disabled={fieldsBusy}
           >
             {DESCRIBE_KINDS.map((option) => (
               <label key={option.archetype} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-primary">
@@ -137,12 +151,13 @@ export function DescribeMode({ initialPrompt, onCreated }: {
             2. Describe it
           </label>
           <textarea
+            ref={wordsInput}
             id={wordsId}
             rows={3}
             value={words}
             maxLength={DESCRIBE_WORDS_AT_MOST}
             placeholder={`Example: ${example}`}
-            disabled={makingHere}
+            disabled={fieldsBusy}
             onChange={(event) => {
               setWords(event.target.value)
               changed()
@@ -161,7 +176,7 @@ export function DescribeMode({ initialPrompt, onCreated }: {
             value={title}
             maxLength={TITLE_CHARS_AT_MOST}
             placeholder="My vase"
-            disabled={makingHere}
+            disabled={fieldsBusy}
             onChange={(event) => {
               setTitle(event.target.value)
               changed()
@@ -171,23 +186,37 @@ export function DescribeMode({ initialPrompt, onCreated }: {
         </section>
 
         {showSent && (
-          <section aria-label="What will be sent" data-testid="describe-preview" className="space-y-2 rounded-lg border bg-muted/40 p-4">
+          <section
+            ref={review}
+            tabIndex={-1}
+            aria-label="What will be sent"
+            data-testid="describe-preview"
+            className="scroll-mb-20 space-y-2 rounded-lg border bg-muted/40 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <h3 className="flex items-center gap-2 font-medium">
               <MessageSquareText className="size-4" aria-hidden="true" /> What Claude can receive
             </h3>
-            <p className="whitespace-pre-wrap rounded-md border bg-background p-3 text-sm wrap-anywhere">{preview.text}</p>
-            <p className="text-sm text-muted-foreground">
-              If you choose Create it, Claude gets the words above, the kind of object, its size limits and Sims Helper’s building rules.
-            </p>
-            <p className="text-sm text-muted-foreground">
-              For up to two checks, Sims Helper can send your request again with four views of the new object drawn on this PC.
-              To fix problems, Claude can also receive the code it wrote and feedback on what went wrong.
-            </p>
-            <p className="text-sm text-muted-foreground">Nothing from your game folder is sent.</p>
-            <p className="text-sm text-muted-foreground">
-              <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>, including checks and fixes.
-              Sims Helper limits spending to $4 per creation.
-            </p>
+            <p className="whitespace-pre-wrap wrap-anywhere rounded-md border bg-background p-3 text-sm">{preview.text}</p>
+            <div id={consentId} className="space-y-2 text-sm text-muted-foreground">
+              {blocked === null && !making && (
+                <p>
+                  Choose <strong>Create it</strong> to send Claude this description, the kind of object, its size limits
+                  and Sims Helper’s building rules. Nothing from your game folder is sent.
+                </p>
+              )}
+              <p>
+                Without another preview, Claude may get your request again with pictures for up to two checks.
+                This PC draws four views of the new object. Claude may also get the code it wrote and feedback
+                for revisions.
+              </p>
+              <p>
+                Anthropic bills these API requests separately, even with ChatGPT connected.
+              </p>
+              <p>
+                <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>,
+                including checks and fixes. Sims Helper limits spending to $4 per creation.
+              </p>
+            </div>
           </section>
         )}
 
@@ -231,10 +260,17 @@ export function DescribeMode({ initialPrompt, onCreated }: {
             </Button>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" onClick={create}>
+              <Button size="lg" aria-describedby={consentId} onClick={create}>
                 <Sparkles className="size-4" aria-hidden="true" /> Create it
               </Button>
-              <Button size="lg" variant="outline" onClick={() => setPreview(null)}>
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => {
+                  setPreview(null)
+                  wordsInput.current?.focus()
+                }}
+              >
                 Change something
               </Button>
             </div>

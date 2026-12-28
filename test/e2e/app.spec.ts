@@ -1,6 +1,34 @@
 import { expect, test } from '@playwright/test'
 import { launchApp } from './support/app.ts'
 
+test('first-run choices fit a compact and a default window without scrolling', async () => {
+  const running = await launchApp({ fixture: 'clean' })
+  try {
+    const { page } = running
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(page.getByTestId('wizard-step-welcome')).toBeVisible()
+    for (const size of [{ width: 500, height: 520 }, { width: 960, height: 700 }]) {
+      await page.setViewportSize(size)
+      const layout = await page.evaluate(async () => {
+        const browser = globalThis as unknown as {
+          scrollY: number
+          document: { fonts: { ready: Promise<unknown> }; documentElement: { scrollWidth: number } }
+        }
+        await browser.document.fonts.ready
+        return { top: browser.scrollY, width: browser.document.documentElement.scrollWidth }
+      })
+      expect(layout.top).toBe(0)
+      expect(layout.width).toBeLessThanOrEqual(size.width)
+      for (const name of ['Start guided setup', "Let's take a look"]) {
+        await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
+      }
+    }
+    expect(running.consoleErrors).toEqual([])
+  } finally {
+    await running.close()
+  }
+})
+
 test('a family screenshot opens the first picture step from a scrolled narrow Home', async () => {
   const running = await launchApp({ fixture: 'clean' })
   try {
@@ -25,7 +53,7 @@ test('first window greets Lila and About shows the dedication and disclaimer', a
   try {
     await expect(running.page).toHaveTitle('Sims Helper')
     await expect(
-      running.page.getByText("Hi Lila! Tyler made this so your game can stop crashing. Let's take a look at your mods.")
+      running.page.getByText('Hi Lila! Tyler made this to help you check your mods and understand crashes.')
     ).toBeVisible()
 
     await running.page.getByRole('button', { name: 'About' }).click()

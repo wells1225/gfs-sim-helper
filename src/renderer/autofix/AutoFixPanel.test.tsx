@@ -706,6 +706,41 @@ describe('AutoFixPanel: re-check 22, the plan is asked for the check-up on scree
     expect(screen.queryByRole('button', { name: /Fix this for me/i })).toBeNull()
   })
 
+  it('explains what Claude sees and who bills before Send, and lets her decline without a request', async () => {
+    const scan = sampleScan({ symptom: 'broken-ui' })
+    const aiPreviewText = 'Chosen issue: broken-ui\nAllowed mods: G1 Garden tools'
+    const api = fakeApi({
+      'autofix:preview': { ...planFor('broken-ui'), steps: [], canOfferAi: true, aiPreviewText }
+    })
+    render(
+      <ApiProvider value={api}>
+        <SessionProvider initialScan={scan}>
+          <NavProvider initial={{ screen: 'check-up' }}>
+            <AutoFixPanel scan={scan} />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Fix why my menus look broken/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Review AI diagnosis/i }))
+    const consent = screen.getByTestId('autofix-ai-consent')
+    expect(consent).toHaveTextContent(/issue.*crash summary.*mod names.*check-up findings/i)
+    expect(consent).toHaveTextContent(/game version/i)
+    expect(consent).toHaveTextContent(/error log details/i)
+    expect(consent).toHaveTextContent(/file names/i)
+    expect(consent.querySelector('pre')?.textContent).toBe(aiPreviewText)
+    expect(screen.getByRole('region', { name: /text to review/i })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Send to AI diagnosis' })).toHaveAccessibleDescription(
+      /Claude.*Anthropic.*bills.*API.*separately.*ChatGPT/i
+    )
+    fireEvent.click(screen.getByRole('button', { name: /don't send/i }))
+    expect(screen.queryByTestId('autofix-ai-consent')).toBeNull()
+    expect(screen.getByRole('button', { name: /review AI diagnosis/i })).toHaveFocus()
+    expect(api.calls.filter((c) => c.channel === 'autofix:preview').map((c) => c.req)).toEqual([
+      expect.objectContaining({ useAi: false })
+    ])
+  })
+
   it('prevents same-tick double clicks from firing duplicate paid AI previews or autofix runs', async () => {
     const scan = { ...sampleScan({ symptom: 'broken-ui' }), id: 'scan-B' }
     let resolveAi!: (v: AutoFixPlanPreview) => void
