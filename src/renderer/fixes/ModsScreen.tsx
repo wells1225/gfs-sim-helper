@@ -119,6 +119,7 @@ export function ModsScreen() {
   const latest = useRef({ scan, disabled, stale })
   const headingRef = useRef<HTMLHeadingElement>(null)
   const recoveryRef = useRef<HTMLButtonElement>(null)
+  const refusalRef = useRef<HTMLDivElement>(null)
   const focusAfterRef = useRef<string | null>(null)
 
   useLayoutEffect(() => {
@@ -196,6 +197,19 @@ export function ModsScreen() {
     if (control instanceof HTMLElement && !control.hasAttribute('disabled')) control.focus()
     else headingRef.current?.focus()
   }, [busyGroupId, loading, loadFailed, disabled, groupEntries, stale, refreshFailed])
+
+  // Reveal a new refusal once, without moving focus to Try again or following later filter changes.
+  useEffect(() => {
+    const alert = refusalRef.current
+    if (!refusalState || !alert) return
+    const active = document.activeElement
+    const onSwitch = active?.id === `mods-control-${refusalState.groupId}`
+    if (active && active !== document.body && active !== headingRef.current && !onSwitch && !alert.contains(active)) return
+    const { top, bottom } = alert.getBoundingClientRect()
+    if (top < 0 || bottom > window.innerHeight) {
+      alert.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    }
+  }, [refusalState])
 
   useEffect(() => {
     if (!api || !busyGroupId) {
@@ -451,6 +465,63 @@ export function ModsScreen() {
     ? { heading: 'Refreshing your mod list…', detail: null, percent: null }
     : progressCopy(progress)
 
+  const refusalInRows = refusalState !== null && rows.some(({ item }) => item.groupId === refusalState.groupId)
+
+  function renderRefusal() {
+    if (!refusalState) return null
+    const copy =
+      refusalState.refusal === 'unexpected'
+        ? UNEXPECTED_COPY
+        : refusalState.targetEnabled
+          ? refusalMessage(refusalState.refusal)
+          : setAsideRefusalMessage(refusalState.refusal, refusalState.label)
+    const variant =
+      copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
+    const Icon =
+      copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
+    return (
+      <Alert ref={refusalRef} variant={variant} className={refusalInRows ? 'mt-2.5 scroll-my-2' : 'scroll-my-2'}>
+        <div className="flex items-start gap-2.5">
+          <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2 wrap-anywhere">
+            <AlertTitle>{copy.title}</AlertTitle>
+            <AlertDescription>{copy.detail}</AlertDescription>
+            {stale && scan && (
+              <div>
+                <Button
+                  ref={recoveryRef}
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void toggleGroup(refusalState, 'refresh')}
+                >
+                  Refresh mod list
+                </Button>
+              </div>
+            )}
+            {copy.canRetry && (
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void toggleGroup({
+                      groupId: refusalState.groupId,
+                      label: refusalState.label,
+                      targetEnabled: refusalState.targetEnabled,
+                      entryId: refusalState.entryId
+                    })
+                  }
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      </Alert>
+    )
+  }
+
   return (
     <main className="flex flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -530,59 +601,7 @@ export function ModsScreen() {
         </div>
       )}
 
-      {refusalState && (() => {
-        const copy =
-          refusalState.refusal === 'unexpected'
-            ? UNEXPECTED_COPY
-            : refusalState.targetEnabled
-              ? refusalMessage(refusalState.refusal)
-              : setAsideRefusalMessage(refusalState.refusal, refusalState.label)
-        const variant =
-          copy.tone === 'destructive' ? 'destructive' : copy.tone === 'info' ? 'info' : 'warn'
-        const Icon =
-          copy.tone === 'destructive' ? ShieldAlert : copy.tone === 'info' ? Info : AlertTriangle
-        return (
-          <Alert variant={variant}>
-            <div className="flex items-start gap-2.5">
-              <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <div className="flex flex-1 flex-col gap-2">
-                <AlertTitle>{copy.title}</AlertTitle>
-                <AlertDescription>{copy.detail}</AlertDescription>
-                {stale && scan && (
-                  <div>
-                    <Button
-                      ref={recoveryRef}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void toggleGroup(refusalState, 'refresh')}
-                    >
-                      Refresh mod list
-                    </Button>
-                  </div>
-                )}
-                {copy.canRetry && (
-                  <div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        void toggleGroup({
-                          groupId: refusalState.groupId,
-                          label: refusalState.label,
-                          targetEnabled: refusalState.targetEnabled,
-                          entryId: refusalState.entryId
-                        })
-                      }
-                    >
-                      Try again
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </Alert>
-        )
-      })()}
+      {!refusalInRows && renderRefusal()}
 
       {loadFailed && (
         <Alert variant="warn">
@@ -838,6 +857,8 @@ export function ModsScreen() {
                     </div>
                   </div>
                 )}
+
+                {refusalState?.groupId === item.groupId && renderRefusal()}
 
                 {item.files.length > 0 && (
                   <div className="mt-2 flex flex-col gap-1.5">

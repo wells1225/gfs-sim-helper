@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FixOutcome, ModFile, ModGroup, Scan, ScanResult } from '../../shared/model.ts'
 import { sampleJournalEntry, sampleScan } from '../../shared/testing/sample.ts'
 import { ApiProvider } from '../api.tsx'
@@ -490,6 +490,94 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     expect(screen.getByRole('switch', { name: 'Turn BuildBuy back on' })).toBeEnabled()
   })
 
+  it.each([
+    ['game-running', 'Set CAS aside'],
+    ['game-state-unknown', 'Set CAS aside'],
+    ['game-running', 'Turn CAS back on'],
+    ['game-state-unknown', 'Turn CAS back on']
+  ] as const)('shows one inline %s refusal for %s and waits for an explicit retry', async (reason, name) => {
+    const restore = name === 'Turn CAS back on'
+    const refused: FixOutcome = { status: 'refused', refusal: { why: 'gate', refusal: { reason } } }
+    let closed = false
+    const fake = api({
+      'groups:disabled': restore ? [off] : [],
+      'fix:apply': () => closed ? { status: 'done', entry: cas } : refused,
+      'journal:undo': () => closed ? restored : refused,
+      'scan:run': restore ? fresh('back') : fresh('aside', 'dir:cas')
+    })
+    const user = open(fake, restore ? explorerScan() : all)
+    const toggle = await screen.findByRole('switch', { name })
+    if (reason === 'game-running') {
+      toggle.focus()
+      await user.keyboard(' ')
+    } else {
+      await user.click(toggle)
+    }
+    const alert = screen.getByRole('alert')
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    expect(toggle.closest('[data-slot="card"]')).toContainElement(alert)
+    expect(alert).toContainElement(retry)
+    expect(alert).toHaveTextContent(
+      reason === 'game-running' ? 'The Sims 4 is still open' : 'Could not check whether The Sims 4 is open'
+    )
+    expect(toggle).toHaveFocus()
+    closed = true
+    await user.tab()
+    expect(retry).toHaveFocus()
+    const writes = () => fake.calls.filter((c) => c.channel === 'fix:apply' || c.channel === 'journal:undo')
+    const expected = restore
+      ? { channel: 'journal:undo', req: { entryId: cas.id } }
+      : { channel: 'fix:apply', req: { via: 'group', fix: 'disable-group', groupId: cas.groupId } }
+    expect(writes()).toEqual([expected])
+    await user.click(retry)
+    expect(writes()).toEqual([expected, expected])
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('switch', { name: restore ? 'Set CAS aside' : 'Turn CAS back on' })).toHaveFocus()
+  })
+
+  it('moves the single refusal above the list only while search hides its row', async () => {
+    const fake = api({ 'fix:apply': { status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } } })
+    const user = open(fake)
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    await user.type(search, 'BuildBuy')
+    expect(screen.queryByRole('switch', { name: 'Set CAS aside' })).toBeNull()
+    const fallback = screen.getByRole('alert')
+    expect(fallback.closest('[data-slot="card"]')).toBeNull()
+    expect(fallback).toContainElement(screen.getByRole('button', { name: 'Try again' }))
+    expect(search).toHaveFocus()
+    await user.clear(search)
+    const card = screen.getByRole('switch', { name: 'Set CAS aside' }).closest('[data-slot="card"]')
+    expect(card).toContainElement(screen.getByRole('alert'))
+    expect(card).toContainElement(screen.getByRole('button', { name: 'Try again' }))
+    expect(search).toHaveFocus()
+  })
+
+  it.each(['below', 'above', 'visible', 'editing'])('reveals a new refusal only when needed: %s', async position => {
+    const write = pending<FixOutcome>()
+    const user = open(api({ 'fix:apply': () => write.promise }))
+    await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
+    const search = screen.getByRole('searchbox')
+    if (position === 'editing') await user.type(search, 'CAS')
+    const top = position === 'above' ? -20 : position === 'visible' ? 10 : window.innerHeight - 20
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 400, 120))
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    try {
+      await act(async () => write.resolve({ status: 'refused', refusal: { why: 'gate', refusal: { reason: 'game-running' } } }))
+      const alert = screen.getByRole('alert')
+      if (position === 'editing' || position === 'visible') {
+        expect(scroll).not.toHaveBeenCalled()
+      } else {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'instant' })
+        expect(scroll.mock.contexts[0]).toBe(alert)
+      }
+      if (position === 'editing') expect(search).toHaveFocus()
+    } finally {
+      scroll.mockRestore()
+      measure.mockRestore()
+    }
+  })
+
   it.each(['no-scan', 'file-changed', 'unknown-group'] as const)('refreshes on request without replay for %s', async detail => {
     const fake = api({
       'fix:apply': { status: 'refused', refusal: { why: 'out-of-date', detail } },
@@ -498,6 +586,7 @@ describe('Your mods: refreshing the check-up after a switch', () => {
     const user = open(fake)
     await user.click(await screen.findByRole('switch', { name: 'Set CAS aside' }))
     const refresh = screen.getByRole('button', { name: 'Refresh mod list' })
+    expect(screen.getByRole('switch', { name: 'Set CAS aside' }).closest('[data-slot="card"]')).toContainElement(refresh)
     expect(fake.calls.some(c => c.channel === 'scan:run')).toBe(false)
     expect(refresh).toHaveFocus()
     await user.keyboard('{Enter}')
