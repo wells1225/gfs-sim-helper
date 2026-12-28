@@ -12,7 +12,7 @@ import {
   Wrench,
   type LucideIcon
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type {
   AutoFixIssue,
@@ -113,6 +113,14 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
   const lastOwnScanIdRef = useRef<string | null>(null)
   // Only the newest preview request may fill the panel: an older answer or failure that lands late is ignored.
   const previewSeqRef = useRef(0)
+  const consentId = useId()
+  const reviewText = useRef<HTMLPreElement>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (showAiConsent) reviewText.current?.focus()
+    else reviewButton.current?.focus()
+  }, [showAiConsent])
 
   useEffect(() => {
     mountedRef.current = true
@@ -331,7 +339,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
           <div className="motion-ai-shimmer motion-expand-enter flex items-center gap-2.5 rounded-lg bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
             <StatusText
-              text={loadingAi ? 'Asking AI to check your error logs safely…' : 'Building your safe fix plan…'}
+              text={loadingAi ? 'Asking Claude about your summary…' : 'Building your safe fix plan…'}
             />
           </div>
         )}
@@ -471,15 +479,25 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
                 className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
                 data-testid="autofix-ai-consent"
               >
-                <p className="text-xs font-semibold text-foreground">
-                  Review what will be sent to AI (no saves, no personal name, no folder paths):
+                <p id={consentId} className="text-sm">
+                  If you send this text to Claude, it can include your chosen issue, crash summary, game version,
+                  error log details, mod names, mod file names and check-up findings. Anthropic bills this API
+                  request separately, even with ChatGPT connected.
                 </p>
-                <pre className="max-h-40 overflow-auto rounded-md bg-muted/60 p-2.5 font-mono text-xs whitespace-pre-wrap text-foreground/90">
+                <pre
+                  ref={reviewText}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Text to review before sending"
+                  aria-describedby={consentId}
+                  className="max-h-40 overflow-auto rounded-md bg-muted/60 p-2.5 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   {preview.aiPreviewText}
                 </pre>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
+                    aria-describedby={consentId}
                     disabled={loadingAi || running}
                     onClick={() => void openPlan(selectedIssue, true, preview.planId)}
                   >
@@ -514,6 +532,7 @@ export function AutoFixPanel({ scan }: { scan: Scan }) {
 
               {preview.canOfferAi && preview.aiPreviewText && selectedIssue && !showAiConsent && (
                 <Button
+                  ref={reviewButton}
                   variant="secondary"
                   disabled={loadingAi || running}
                   onClick={() => setShowAiConsent(true)}

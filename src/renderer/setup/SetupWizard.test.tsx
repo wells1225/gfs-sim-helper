@@ -107,6 +107,15 @@ function tightLocalAddonStatus(): Studio3dAddonStatus {
 }
 
 describe('First-run setup wizard', () => {
+  const twoFolders: LocateView = {
+    folders: [
+      { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
+      { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
+    ],
+    game: null,
+    gameRunning: 'not-running'
+  }
+
   it('opens on fresh install ONLY after startup recovery resolves and never interrupts existing users', async () => {
     let resolveRecovery!: (value: StartupRecovery) => void
     const freshApi = fakeApi({
@@ -151,9 +160,117 @@ describe('First-run setup wizard', () => {
     expect(screen.queryByTestId('setup-wizard')).toBeNull()
   })
 
+  it.each([
+    ['first-run', 1, 'what-happened'],
+    ['first-run', 2, 'pick-folder'],
+    ['reopen', 1, 'what-happened'],
+    ['reopen', 2, 'pick-folder']
+  ] as const)('opens Check-up once from %s with %i folder(s), without saving a folder', async (mode, count, destination) => {
+    const { api } = renderWizard(
+      { 'locate:run': { ...twoFolders, folders: twoFolders.folders.slice(0, count) } },
+      { mode },
+      { screen: mode === 'reopen' ? 'setup-wizard' : 'welcome' }
+    )
+    const look = screen.getByRole('button', { name: "Let's take a look" })
+    await act(async () => {
+      look.click()
+      look.click()
+    })
+    expect(screen.getByTestId('current-route')).toHaveTextContent(destination)
+    expect(api.calls.map((call) => call.channel)).toEqual(
+      mode === 'first-run' ? ['settings:update', 'settings:get', 'locate:run'] : ['settings:get', 'locate:run']
+    )
+    if (mode === 'first-run') expect(api.calls[0]!.req).toEqual({ welcome: 'seen' })
+  })
+
+  it.each(["Let's take a look", 'Go to Check-up'])('keeps the saved folder on reopen via %s without a PC check', async (name) => {
+    const user = userEvent.setup()
+    const { api } = renderWizard(
+      { 'settings:get': { welcome: 'seen', folderPath: ONEDRIVE_FOLDER }, 'locate:run': twoFolders },
+      { mode: 'reopen' },
+      { screen: 'setup-wizard' },
+      scanOf(ONEDRIVE_FOLDER)
+    )
+    if (name === 'Go to Check-up') await user.click(screen.getByRole('button', { name: /first object/i }))
+    screen.getByRole('button', { name }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('current-route')).toHaveTextContent('what-happened')
+    expect(screen.getByTestId('session-scan-folder')).toHaveTextContent(ONEDRIVE_FOLDER)
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:get'])
+  })
+
+  it('asks which folder to use when settings are unavailable, without saving either one', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard(
+      { 'settings:get': () => Promise.reject(new Error('permission denied')), 'locate:run': twoFolders },
+      { mode: 'reopen' },
+      { screen: 'setup-wizard' }
+    )
+    screen.getByRole('button', { name: "Let's take a look" }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('current-route')).toHaveTextContent('pick-folder')
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:get', 'locate:run'])
+  })
+
+  it('keeps a rapid second pointer click on the shortcut from reaching the next screen', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard({ 'locate:run': { folders: [], game: null, gameRunning: 'not-running' } })
+    await user.dblClick(screen.getByRole('button', { name: "Let's take a look" }))
+    expect(screen.getByTestId('current-route')).toHaveTextContent('welcome')
+    await waitFor(() => expect(screen.getByTestId('current-route')).toHaveTextContent('what-happened'))
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:update', 'settings:get', 'locate:run'])
+  })
+
+  it('does not start a folder lookup or navigate again after leaving during the welcome save', async () => {
+    const user = userEvent.setup()
+    const save = deferredSettingsUpdate()
+    const { api } = renderWizard({ 'settings:update': save.answer }, {}, { screen: 'welcome' }, null, true)
+    await user.click(screen.getByRole('button', { name: "Let's take a look" }))
+    await user.click(screen.getByRole('button', { name: 'Leave for About' }))
+    await act(async () => save.pending[0]!.reject(new Error('unavailable')))
+    expect(api.calls.map((c) => c.channel)).toEqual(['settings:update'])
+    expect(screen.getByTestId('current-route')).toHaveTextContent('about')
+  })
+
+  it('returns to About on Close, then opens Check-up by keyboard even if folder lookup fails', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      'settings:get': { welcome: 'seen', folderPath: null },
+      'locate:run': () => Promise.reject(new Error('unavailable'))
+    })
+    render(
+      <ApiProvider value={api}>
+        <App initialRoute={{ screen: 'about' }} />
+      </ApiProvider>
+    )
+    await user.click(await screen.findByRole('button', { name: /open setup guide/i }))
+    await user.click(screen.getByRole('button', { name: /close setup guide/i }))
+    expect(api.calls.some((c) => c.channel === 'locate:run')).toBe(false)
+    await user.click(await screen.findByRole('button', { name: /open setup guide/i }))
+    screen.getByRole('button', { name: "Let's take a look" }).focus()
+    await user.keyboard('{Enter}')
+    expect(api.calls.filter((c) => c.channel === 'locate:run')).toHaveLength(1)
+    expect(await screen.findByRole('heading', { name: /what happened/i })).toBeInTheDocument()
+    expect(api.calls.some((c) => c.channel === 'settings:update' || c.channel === 'scan:run')).toBe(false)
+  })
+
+  it('tabs through the welcome choices before the step links without starting any checks', async () => {
+    const user = userEvent.setup()
+    const { api } = renderWizard()
+    for (const name of ['Start guided setup', "Let's take a look", 'Skip setup for now', 'Welcome']) {
+      await user.tab()
+      expect(screen.getByRole('button', { name })).toHaveFocus()
+    }
+    expect(screen.getByRole('button', { name: 'Start guided setup' })).toHaveAccessibleDescription(
+      /setup is optional.*no sign-in/i
+    )
+    expect(api.calls).toEqual([])
+  })
+
   it('never automatically scans, checks hardware, downloads, or signs in while walking through steps', async () => {
     const user = userEvent.setup()
     const { api } = renderWizard()
+    expect(screen.getByTestId('wizard-step-welcome')).toHaveTextContent(/Check-up.*Modular Builder.*free.*no sign-in/i)
 
     // Step 1 -> Step 2 -> Step 3 -> Step 4 with zero detections or sign-ins
     await user.click(screen.getByRole('button', { name: /start guided setup/i }))
@@ -162,6 +279,7 @@ describe('First-run setup wizard', () => {
 
     await user.click(screen.getByRole('button', { name: /skip check & continue/i }))
     expect(screen.getByTestId('wizard-step-ai')).toBeInTheDocument()
+    expect(screen.getByTestId('wizard-step-ai')).toHaveTextContent(/Claude API.*bills.*separately.*ChatGPT/i)
     await waitFor(() => expect(api.calls.map((c) => c.channel)).toEqual(['assist:status']))
 
     await user.click(screen.getByRole('button', { name: /continue without signing in/i }))
@@ -612,14 +730,6 @@ describe('First-run setup wizard', () => {
   })
 
   describe('regressions found in review (PR 134)', () => {
-    const twoFolders: LocateView = {
-      folders: [
-        { path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') },
-        { path: ONEDRIVE_FOLDER, inOneDrive: true, newestFileAt: new Date('2026-11-01T00:00:00.000Z') }
-      ],
-      game: null,
-      gameRunning: 'not-running'
-    }
     const oneFolder: LocateView = {
       folders: [{ path: SIMS_FOLDER, inOneDrive: false, newestFileAt: new Date('2026-12-01T00:00:00.000Z') }],
       game: null,
@@ -793,6 +903,7 @@ describe('First-run setup wizard', () => {
       expect(notice).toHaveTextContent(/saves the result on this PC/i)
       expect(notice).toHaveTextContent(/Sims Helper Mods/i)
       expect(notice).toHaveTextContent(/Tyler/i)
+      expect(notice).toHaveTextContent(/anyone.*access.*Tyler may get it by email/i)
       expect(notice).toHaveTextContent(/never your name, files, mods or saves/i)
 
       // Nothing on Step 2 promises the check is read-only or changes nothing.
