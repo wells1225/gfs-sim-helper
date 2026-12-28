@@ -201,7 +201,7 @@ export function HistoryScreen() {
   )
 
   const handleUndoAutoFixRun = useCallback(
-    async (runId: string) => {
+    async ({ runId, interruptedCount }: Extract<HistoryRow, { kind: 'auto-fix' }>) => {
       if (!api || undoBusyRef.current || undoingId !== null || pruningBackups) return
       undoBusyRef.current = true
       const runKey = `run:${runId}`
@@ -222,7 +222,12 @@ export function HistoryScreen() {
           const updatedById = new Map(outcome.entries.map((e) => [e.id, e]))
           setEntries((prev) => prev.map((e) => updatedById.get(e.id) ?? e))
           setBackupRefreshKey((n) => n + 1)
-          toast('Auto-fix undone', { description: 'Put everything back from this guided fix run.' })
+          const count = outcome.entries.length
+          toast(count === 1 ? '1 step undone' : `${count} steps undone`, {
+            description: interruptedCount > 0
+              ? 'Check the details in History to undo interrupted steps separately.'
+              : undefined
+          })
           return
         }
         if (outcome.status === 'refused') {
@@ -267,7 +272,9 @@ export function HistoryScreen() {
     return (
       <div className="flex items-center gap-2">
         {(entry.status === 'needs-attention' || entry.status === 'in-progress') && (
-          <Badge variant="warn">Needs attention</Badge>
+          <Badge variant="warn">
+            {entry.origin.by === 'auto-fix' && entry.status === 'in-progress' ? 'Interrupted' : 'Needs attention'}
+          </Badge>
         )}
         <Button
           variant="outline"
@@ -500,7 +507,7 @@ export function HistoryScreen() {
                           variant="outline"
                           size="sm"
                           disabled={undoingId !== null || pruningBackups}
-                          onClick={() => void handleUndoAutoFixRun(row.runId)}
+                          onClick={() => void handleUndoAutoFixRun(row)}
                         >
                           <Undo2 className="size-4" aria-hidden="true" />
                           {undoingId === `run:${row.runId}` ? 'Undoing…' : 'Undo this fix'}
@@ -520,6 +527,15 @@ export function HistoryScreen() {
                       </Button>
                     </div>
                   </div>
+
+                  {row.interruptedCount > 0 && (
+                    <p className="text-sm text-foreground">
+                      {row.canUndoCount > 0 && 'Undo this fix skips interrupted steps. '}
+                      {expanded
+                        ? 'Choose Undo next to each interrupted step.'
+                        : 'Choose Show details, then Undo next to each interrupted step.'}
+                    </p>
+                  )}
 
                   {expanded && (
                     <div className="motion-expand-enter flex flex-col gap-3">
