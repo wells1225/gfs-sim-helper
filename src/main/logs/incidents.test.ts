@@ -225,6 +225,91 @@ describe('foldIncidents', () => {
     expect(incidents).toHaveLength(2)
   })
 
+  it('chooses the first compatible cluster across frame and category matches', () => {
+    const early = makeReport({ file: 'a', categoryId: null, gameVersion: '1' })
+    const later = makeReport({ file: 'b', kind: 'betterExceptions', gameVersion: '2' })
+    const ambiguous = makeReport({ file: 'c', kind: 'mccc', gameVersion: null })
+    const incidents = foldIncidents([ambiguous, later, early])
+    expect(incidents.map((i) => i.sources.map((s) => s.file))).toEqual([['a', 'c'], ['b']])
+  })
+
+  it('keeps the first known category even when the primary report has none', () => {
+    const primary = makeReport({ file: 'a', categoryId: null })
+    const one = makeReport({ file: 'b', kind: 'betterExceptions', categoryId: 'one' })
+    const two = makeReport({ file: 'c', kind: 'mccc', categoryId: 'two' })
+    expect(foldIncidents([primary, one, two]).map((i) => i.sources.length)).toEqual([2, 1])
+  })
+
+  it('matches reports without build numbers across many versions, preserving first-compatible order', () => {
+    const primary = Array.from({ length: 512 }, (_, i) =>
+      makeReport({ file: 'a-' + i, gameVersion: '1.' + i, categoryId: 'category-' + i })
+    )
+    const missing = primary.map((r) => makeReport({
+      file: 'z-' + r.file, kind: 'mccc', gameVersion: ' ', categoryId: r.categoryId
+    }))
+    const folded = foldIncidents([...missing, ...primary])
+    expect(folded).toHaveLength(primary.length)
+    expect(folded.every((i) => i.sources.length === 2 && i.sources[1]!.file === 'z-' + i.primary.file)).toBe(true)
+  })
+
+  it('uses a missing UI line only with the same UI frame and a valid clock', () => {
+    const ui = makeReport({
+      kind: 'uiException', categoryId: null, fileModifiedAt: 'invalid',
+      frames: [{ path: 'widgets.Menu', line: null, origin: 'game' }]
+    })
+    const second = { ...ui, file: 'second' }
+    expect(foldIncidents([ui, second], { sameIncidentSeconds: 0 })).toHaveLength(1)
+    expect(foldIncidents([ui, { ...second, createdLocal: null }])).toHaveLength(2)
+    expect(foldIncidents([ui, { ...second, frames: [{ ...ui.frames[0]!, line: 1 }] }])).toHaveLength(2)
+    for (const sameIncidentSeconds of [-1, NaN, Infinity]) {
+      expect(foldIncidents([ui, second], { sameIncidentSeconds })).toHaveLength(2)
+    }
+  })
+
+  it('requires every witness to agree on fallback frames, versions and file times', () => {
+    const base = makeReport({ file: 'a', gameVersion: null })
+    const extra = makeReport({
+      file: 'b',
+      kind: 'betterExceptions',
+      fileModifiedAt: '2026-12-07T21:51:12.000Z',
+      frames: [{ path: 'other.py', line: 15, origin: 'mod' }]
+    })
+    const witnesses = [base, extra]
+    expect(foldIncidents(witnesses)).toHaveLength(1)
+    for (const patch of [{ categoryId: null }, { gameVersion: 'other' }, { createdLocal: null }]) {
+      const third = makeReport({ file: 'c', kind: 'mccc', ...patch })
+      expect(foldIncidents([...witnesses, third]).map((i) => i.sources.length)).toEqual([2, 1])
+    }
+  })
+
+  it('keeps strict time bounds when a report without local time joins two local witnesses', () => {
+    const a = makeReport({ file: 'a', createdLocal: '2026-12-07 19:51:00' })
+    const b = makeReport({ file: 'b', kind: 'betterExceptions', createdLocal: null })
+    const c = makeReport({ file: 'c', kind: 'mccc', createdLocal: '2026-12-07 19:53:00' })
+    expect(foldIncidents([a, b, c])).toHaveLength(1)
+    expect(foldIncidents([a, b, { ...c, createdLocal: '2026-12-07 19:53:01' }])).toHaveLength(2)
+    expect(foldIncidents([a, b, { ...c, fileModifiedAt: '2026-12-07T19:54:00Z' }])).toHaveLength(2)
+  })
+
+  it('does not repeatedly parse each timestamp as the log grows', () => {
+    // Count accesses instead of timing CI machines. Exercise both a large cluster and many separate incidents.
+    for (const separate of [false, true]) {
+      let reads = 0
+      const logs = Array.from({ length: 256 }, (_, index) => {
+        const local = new Date(Date.UTC(2026, 0, 1, 0, separate ? index * 5 : 0)).toISOString().slice(0, 19)
+        return {
+          ...makeReport({ file: String(index) }),
+          get createdLocal() {
+            reads += 1
+            return local
+          }
+        }
+      })
+      expect(foldIncidents(logs)).toHaveLength(separate ? logs.length : 1)
+      expect(reads).toBeLessThanOrEqual(logs.length * 4)
+    }
+  })
+
   it('populates fresh and borrows gameVersion from another source when primary has null gameVersion', () => {
     const gameLe = makeReport({
       file: 'lastException.txt',

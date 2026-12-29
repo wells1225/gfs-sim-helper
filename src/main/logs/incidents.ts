@@ -89,55 +89,150 @@ function parseLocalTimeMs(raw: string | null): number | null {
   return ms
 }
 
-function secondsApart(a: LogReport, b: LogReport): number | null {
-  const aLocal = parseLocalTimeMs(a.createdLocal)
-  const bLocal = parseLocalTimeMs(b.createdLocal)
-  if (aLocal !== null && bLocal !== null) {
-    return Math.abs(aLocal - bLocal) / 1000
-  }
-
-  const aMod = Date.parse(a.fileModifiedAt)
-  const bMod = Date.parse(b.fileModifiedAt)
-  if (!Number.isFinite(aMod) || !Number.isFinite(bMod)) return null
-  return Math.abs(aMod - bMod) / 1000
+interface Witness {
+  ui: boolean
+  category: string | null
+  frame: string | null
+  version: string | null
+  local: number | null
+  modified: number
 }
 
-function sameInnermostFrame(a: LogReport, b: LogReport): boolean {
-  if (a.frames.length === 0 || b.frames.length === 0) return false
-  const frameA = a.frames[a.frames.length - 1]!
-  const frameB = b.frames[b.frames.length - 1]!
-
-  const pathA = normalizeFramePath(frameA.path)
-  const pathB = normalizeFramePath(frameB.path)
-  if (pathA === null || pathB === null || pathA !== pathB) return false
-
-  if (a.kind === 'uiException' && b.kind === 'uiException') {
-    return frameA.line === frameB.line
+function witness(report: LogReport): Witness {
+  const ui = report.kind === 'uiException'
+  const inner = report.frames.at(-1)
+  const path = inner && normalizeFramePath(inner.path)
+  // UI traces can omit the line. A Python path on its own isn't enough to identify a failure.
+  const frame =
+    inner && path && (ui || inner.line !== null) && !Number.isNaN(inner.line)
+      ? `${inner.line}:${path}`
+      : null
+  return {
+    ui,
+    category: normalizeCategoryId(report.categoryId),
+    frame,
+    version: report.gameVersion?.trim() || null,
+    local: parseLocalTimeMs(report.createdLocal),
+    modified: Date.parse(report.fileModifiedAt)
   }
-
-  // For Python tracebacks, both frames need a matching non-null line number; otherwise stay unfolded.
-  if (frameA.line === null || frameB.line === null) return false
-  return frameA.line === frameB.line
 }
 
-function areSameIncident(a: LogReport, b: LogReport, windowSeconds: number): boolean {
-  if (a.kind === 'crash' || b.kind === 'crash') return false
-  if ((a.kind === 'uiException') !== (b.kind === 'uiException')) return false
+type TimeRange = { min: number; max: number }
 
-  const verA = a.gameVersion?.trim() || null
-  const verB = b.gameVersion?.trim() || null
-  if (verA !== null && verB !== null && verA !== verB) return false
+function extend(range: TimeRange | null, value: number): TimeRange {
+  if (!range) return { min: value, max: value }
+  range.min = Math.min(range.min, value)
+  range.max = Math.max(range.max, value)
+  return range
+}
 
-  const catA = normalizeCategoryId(a.categoryId)
-  const catB = normalizeCategoryId(b.categoryId)
-  if (catA !== null && catB !== null) {
-    if (catA !== catB) return false
-  } else if (!sameInnermostFrame(a, b)) {
-    return false
+function fits(range: TimeRange | null, value: number, seconds: number): boolean {
+  // An invalid file time rules out only comparisons that actually need that clock.
+  return range === null || Math.max(value - range.min, range.max - value) / 1000 <= seconds
+}
+
+/** Sufficient evidence to check every existing member without repeatedly walking the whole incident. */
+interface Cluster {
+  order: number
+  members: LogReport[]
+  category: string | null
+  needsFrame: boolean
+  commonFrame: string | null
+  version: string | null
+  local: TimeRange | null
+  modified: TimeRange | null
+  modifiedWithoutLocal: TimeRange | null
+}
+
+function accepts(cluster: Cluster, w: Witness, seconds: number): boolean {
+  if (cluster.version && w.version && cluster.version !== w.version) return false
+  if (cluster.category && w.category && cluster.category !== w.category) return false
+  if ((cluster.needsFrame || !w.category) && (!w.frame || w.frame !== cluster.commonFrame)) return false
+
+  // Each pair uses local time only if both witnesses have it. Otherwise compare file times.
+  if (w.local === null) return fits(cluster.modified, w.modified, seconds)
+  return fits(cluster.local, w.local, seconds) && fits(cluster.modifiedWithoutLocal, w.modified, seconds)
+}
+
+function append(cluster: Cluster, report: LogReport, w: Witness): void {
+  cluster.members.push(report)
+  cluster.version ??= w.version
+  cluster.category ??= w.category
+  cluster.needsFrame ||= w.category === null
+  if (cluster.commonFrame !== w.frame) cluster.commonFrame = null
+  cluster.modified = extend(cluster.modified, w.modified)
+  if (w.local === null) {
+    cluster.modifiedWithoutLocal = extend(cluster.modifiedWithoutLocal, w.modified)
+  } else {
+    cluster.local = extend(cluster.local, w.local)
+  }
+}
+
+/**
+ * Index the first witness only. A new report must match it, even if later witnesses add constraints.
+ * Use separate fallback buckets for missing categories and missing local clocks so a shared frame
+ * or file time doesn't make all distinct categories or local times candidates for each other.
+ */
+function bucketKeys(w: Witness, width: number, mode: 'index' | 'find'): string[] {
+  const find = mode === 'find'
+  const identities: string[] = []
+  if (w.category) identities.push('category:' + w.category)
+  if (w.frame && mode === 'index') {
+    identities.push((w.category ? 'frame:' : 'uncategorized:') + w.frame)
+  } else if (w.frame) {
+    identities.push('uncategorized:' + w.frame)
+    if (!w.category) identities.push('frame:' + w.frame)
   }
 
-  const gapSeconds = secondsApart(a, b)
-  return gapSeconds !== null && gapSeconds <= windowSeconds
+  const keys: string[] = []
+  function add(clock: string, time: number): void {
+    if (!Number.isFinite(time)) return
+    const bucket = Math.floor(time / width)
+    // A compatible timestamp can be across either boundary of a window-sized bucket.
+    const radius = find ? 1 : 0
+    for (let delta = -radius; delta <= radius; delta++) {
+      for (const id of identities) keys.push(`${w.ui}:${clock}:${bucket + delta}:${id}`)
+    }
+  }
+  if (w.local !== null) add('local', w.local)
+  if (mode === 'index') {
+    add(w.local === null ? 'undated' : 'modified', w.modified)
+  } else {
+    add('undated', w.modified)
+    if (w.local === null) add('modified', w.modified)
+  }
+  return keys
+}
+
+type ClusterIndex = Map<string, Cluster[]>
+
+function register(index: ClusterIndex, key: string, cluster: Cluster): void {
+  const list = index.get(key)
+  if (list) list.push(cluster)
+  else index.set(key, [cluster])
+}
+
+function firstCompatible(
+  indexes: (ClusterIndex | undefined)[],
+  keys: string[],
+  w: Witness,
+  seconds: number
+): Cluster | undefined {
+  let match: Cluster | undefined
+  for (const index of indexes) {
+    if (!index) continue
+    for (const key of keys) {
+      // Each bucket is in creation order. Preserve the original first-match rule across buckets.
+      for (const cluster of index.get(key) ?? []) {
+        if (match && cluster.order >= match.order) break
+        if (accepts(cluster, w, seconds)) {
+          match = cluster
+          break
+        }
+      }
+    }
+  }
+  return match
 }
 
 function comparePrimaryPreference(a: LogReport, b: LogReport): number {
@@ -216,31 +311,48 @@ export function foldIncidents(logs: readonly LogReport[], opts?: FoldIncidentsOp
 
   const rawWindow = opts?.sameIncidentSeconds ?? DIAG_CAPS.sameIncidentSeconds
   const canFold = Number.isFinite(rawWindow) && rawWindow >= 0
-  const windowSeconds = canFold ? rawWindow : -1
+  const width = Math.max(1, Math.ceil(rawWindow * 1000))
 
   // Process in primary-preference order so each cluster forms around its strongest witness first.
-  const orderedInput = [...logs].sort(comparePrimaryPreference)
   const clusters: LogReport[][] = []
-
-  for (const report of orderedInput) {
+  const byVersion = new Map<string | null, ClusterIndex>()
+  // Avoid scanning every distinct game version for reports without a version.
+  const allVersions: ClusterIndex | null = logs.some((log) => !log.gameVersion?.trim()) ? new Map() : null
+  for (const report of [...logs].sort(comparePrimaryPreference)) {
     if (!canFold || report.kind === 'crash') {
       clusters.push([report])
       continue
     }
 
-    let placed = false
-    for (const cluster of clusters) {
-      // Every pair inside a cluster must satisfy the same-incident check (prevents transitive drift).
-      if (cluster.every((existing) => areSameIncident(existing, report, windowSeconds))) {
-        cluster.push(report)
-        placed = true
-        break
+    const w = witness(report)
+    // Missing versions can agree with any version. A cluster that gains a version later
+    // remains in the unknown index and accepts() checks its newly learned constraint.
+    const indexes = w.version ? [byVersion.get(w.version), byVersion.get(null)] : [allVersions!]
+    let match = firstCompatible(indexes, bucketKeys(w, width, 'find'), w, rawWindow)
+    if (!match) {
+      match = {
+        order: clusters.length,
+        members: [],
+        category: null,
+        needsFrame: false,
+        commonFrame: w.frame,
+        version: null,
+        local: null,
+        modified: null,
+        modifiedWithoutLocal: null
+      }
+      clusters.push(match.members)
+      let buckets = byVersion.get(w.version)
+      if (!buckets) {
+        buckets = new Map()
+        byVersion.set(w.version, buckets)
+      }
+      for (const key of bucketKeys(w, width, 'index')) {
+        register(buckets, key, match)
+        if (allVersions) register(allVersions, key, match)
       }
     }
-
-    if (!placed) {
-      clusters.push([report])
-    }
+    append(match, report, w)
   }
 
   const incidents = clusters.map((members) => buildIncident(members, opts?.freshness))
