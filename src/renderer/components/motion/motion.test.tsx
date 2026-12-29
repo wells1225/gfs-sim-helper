@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,7 +28,7 @@ import {
 } from '../../studio3d/creations/source-preview-store.ts'
 import { Studio3dScreen } from '../../studio3d/Studio3dScreen.tsx'
 import { fakeApi } from '../../testing/fake-api.ts'
-import { CountPop, StatusText, TiltPreview } from './MotionPrimitives.tsx'
+import { CountPop, StatusText, SuccessCheck, TiltPreview } from './MotionPrimitives.tsx'
 
 vi.mock('../../studio3d/picture/reencode.ts', () => ({
   LONGEST_SIDE: 1024,
@@ -137,6 +138,37 @@ afterEach(() => {
 })
 
 describe('Reduced motion preference and pre-paint attribute', () => {
+  it('shows the complete success check immediately for both reduced-motion settings', () => {
+    const { container } = render(<SuccessCheck />)
+    expect(container.querySelector('svg.motion-success-check path.motion-success-mark')).toBeInTheDocument()
+
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(readFileSync('src/renderer/styles.css', 'utf8'))
+    const media = Array.from(sheet.cssRules).find(
+      (rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === '(prefers-reduced-motion: reduce)'
+    )
+    expect(media).toBeDefined()
+
+    function checkRules(rules: CSSRuleList, prefix: string) {
+      const matching = (selector: string) => Array.from(rules).filter(
+        (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule &&
+          rule.selectorText.split(',').some((part) => part.trim() === prefix + selector)
+      )
+      const hasRule = (selector: string, property: string, value: string) =>
+        matching(selector).some(({ style }) =>
+          style.getPropertyValue(property) === value && style.getPropertyPriority(property) === 'important'
+        )
+      expect(hasRule('*', 'animation-delay', '0s')).toBe(true)
+      expect(hasRule('.motion-success-check', 'animation', 'none')).toBe(true)
+      expect(hasRule('.motion-success-mark', 'animation', 'none')).toBe(true)
+      expect(hasRule('.motion-success-mark', 'stroke-dashoffset', '0')).toBe(true)
+      expect(hasRule('.motion-success-mark', 'opacity', '1')).toBe(true)
+    }
+
+    checkRules(media!.cssRules, '')
+    checkRules(sheet.cssRules, "html[data-reduce-motion='true'] ")
+  })
+
   it('applies data-reduce-motion="true" synchronously before paint from persisted flag or OS preference', () => {
     const mm = createMatchMediaMock(false)
     window.localStorage.setItem(REDUCE_MOTION_STORAGE_KEY, '1')

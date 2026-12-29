@@ -101,6 +101,12 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
 
   if (!ready) return null
 
+  const pageHeading = (
+    <h1 className="min-w-0 studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+      {PATCH_DAY_COPY.pageTitle}
+    </h1>
+  )
+
   const footer = (
     <div className="flex flex-wrap gap-2">
       <Button variant="ghost" onClick={() => go({ screen: 'mods' })}>
@@ -118,9 +124,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   if (loading && !state && !loadFailed) {
     return (
       <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
-        </div>
+        <div className="flex flex-col gap-1">{pageHeading}</div>
         <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status" aria-live="polite">
           <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
           <span>{PATCH_DAY_COPY.loadingLabel}</span>
@@ -132,9 +136,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   if (loadFailed && !state) {
     return (
       <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
-        </div>
+        <div className="flex flex-col gap-1">{pageHeading}</div>
         <Alert variant="warn" data-testid="patch-day-load-failed">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -157,9 +159,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   if (state && !state.ready) {
     return (
       <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
-        </div>
+        <div className="flex flex-col gap-1">{pageHeading}</div>
         <Card>
           <CardHeader>
             <CardTitle>{PATCH_DAY_COPY.notReadyTitle}</CardTitle>
@@ -193,7 +193,7 @@ export function PatchDayChecklist({ ready = PATCH_DAY_READY }: PatchDayChecklist
   return (
     <main className="flex flex-col gap-5" data-testid="patch-day-checklist">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{PATCH_DAY_COPY.pageTitle}</h1>
+        {pageHeading}
         {nextStepId && <NextStepButton prefix={stepPrefix} step={nextStepId} />}
         <p className="basis-full text-[0.9375rem] text-muted-foreground" data-testid="patch-day-phase-line">
           {interruptedSetAside

@@ -55,14 +55,16 @@ export function CcInspectorScreen() {
   return (
     <div ref={containerRef} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Custom content &amp; Library</h1>
-          <p className="text-sm text-muted-foreground">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h1 className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+            Custom content &amp; Library
+          </h1>
+          <p className="text-[0.9375rem] text-muted-foreground">
             See your custom content with pictures, see what each saved Sim, lot, or room uses, and set unwanted files aside safely.
           </p>
         </div>
         {summary && !building && (
-          <Button variant="outline" size="sm" onClick={() => void startBuild(true)}>
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => void startBuild(true)}>
             <RefreshCw className="mr-1.5 size-4" />
             Refresh
           </Button>
@@ -142,8 +144,9 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('items')}
               >
-                My custom content (
-                <CountPop value={summary.items}>{summary.items.toLocaleString()}</CountPop>)
+                <span>
+                  My custom content (<CountPop value={summary.items}>{summary.items.toLocaleString()}</CountPop>)
+                </span>
               </Button>
               <Button
                 role="tab"
@@ -152,8 +155,9 @@ export function CcInspectorScreen() {
                 size="sm"
                 onClick={() => setTab('library')}
               >
-                My Library (
-                <CountPop value={summary.trayItems}>{summary.trayItems.toLocaleString()}</CountPop>)
+                <span>
+                  My Library (<CountPop value={summary.trayItems}>{summary.trayItems.toLocaleString()}</CountPop>)
+                </span>
               </Button>
             </div>
             <div className="text-xs text-muted-foreground">

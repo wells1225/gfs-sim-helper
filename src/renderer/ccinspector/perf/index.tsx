@@ -60,7 +60,7 @@ export function PerfControls({ summary, weight, sort, onWeight, onSort }: PerfCo
           {PERF_VERY_HEAVY_FILTER_LABEL} ({summary.veryHeavyPackages.toLocaleString()})
         </Button>
 
-        <span className="mx-1 text-muted-foreground">·</span>
+        <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border sm:inline-block" />
 
         <Button
           size="sm"

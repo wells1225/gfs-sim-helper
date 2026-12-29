@@ -102,6 +102,20 @@ afterEach(() => {
 })
 
 describe('CcInspectorScreen (PR 4)', () => {
+  it('keeps each tab label and parenthesized count together as one flex item', async () => {
+    renderScreen(fakeApi({
+      'ccinspector:status': { status: 'ok', building: false, snapshot: sampleSummary() },
+      'ccinspector:items': { status: 'ok', total: 0, page: 0, items: [], packages: [] }
+    }))
+
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['My custom content (2)', 'My Library (1)'])
+    for (const tab of tabs) {
+      expect(tab.childNodes).toHaveLength(1)
+      expect(tab.firstChild).toBeInstanceOf(HTMLSpanElement)
+    }
+  })
+
   it('never starts a build on mount, and lets the user click to inspect both tabs and set a file aside with Undo wording', async () => {
     const user = userEvent.setup()
     let setAsideDone = false

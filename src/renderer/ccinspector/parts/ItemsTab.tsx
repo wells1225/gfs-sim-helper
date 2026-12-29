@@ -159,42 +159,46 @@ export function ItemsTab({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant={kindFilter === undefined ? 'secondary' : 'ghost'} onClick={() => onKind(undefined)}>
-            All types
-          </Button>
-          <Button size="sm" variant={kindFilter === 'cas' ? 'secondary' : 'ghost'} onClick={() => onKind('cas')}>
-            <Shirt className="mr-1 size-3.5" />
-            Create-a-Sim
-          </Button>
-          <Button size="sm" variant={kindFilter === 'object' ? 'secondary' : 'ghost'} onClick={() => onKind('object')}>
-            <Sofa className="mr-1 size-3.5" />
-            Build &amp; Buy
-          </Button>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div role="group" aria-label="Item type" className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant={kindFilter === undefined ? 'secondary' : 'ghost'} onClick={() => onKind(undefined)}>
+              All types
+            </Button>
+            <Button size="sm" variant={kindFilter === 'cas' ? 'secondary' : 'ghost'} onClick={() => onKind('cas')}>
+              <Shirt className="mr-1 size-3.5" />
+              Create-a-Sim
+            </Button>
+            <Button size="sm" variant={kindFilter === 'object' ? 'secondary' : 'ghost'} onClick={() => onKind('object')}>
+              <Sofa className="mr-1 size-3.5" />
+              Build &amp; Buy
+            </Button>
+          </div>
 
-          <span className="mx-1 text-muted-foreground">·</span>
+          <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border md:inline-block" />
 
-          <Button
-            size="sm"
-            variant={healthFilter === 'broken-package' ? 'secondary' : 'ghost'}
-            onClick={() => onToggleHealth('broken-package')}
-          >
-            Broken file ({summary.health['broken-package']})
-          </Button>
-          <Button
-            size="sm"
-            variant={healthFilter === 'missing-mesh' ? 'secondary' : 'ghost'}
-            onClick={() => onToggleHealth('missing-mesh')}
-          >
-            Missing base shape ({summary.health['missing-mesh']})
-          </Button>
-          <Button
-            size="sm"
-            variant={healthFilter === 'shared-key' ? 'secondary' : 'ghost'}
-            onClick={() => onToggleHealth('shared-key')}
-          >
-            Shared item ({summary.health['shared-key']})
-          </Button>
+          <div role="group" aria-label="File health" className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={healthFilter === 'broken-package' ? 'secondary' : 'ghost'}
+              onClick={() => onToggleHealth('broken-package')}
+            >
+              Broken file ({summary.health['broken-package']})
+            </Button>
+            <Button
+              size="sm"
+              variant={healthFilter === 'missing-mesh' ? 'secondary' : 'ghost'}
+              onClick={() => onToggleHealth('missing-mesh')}
+            >
+              Missing base shape ({summary.health['missing-mesh']})
+            </Button>
+            <Button
+              size="sm"
+              variant={healthFilter === 'shared-key' ? 'secondary' : 'ghost'}
+              onClick={() => onToggleHealth('shared-key')}
+            >
+              Shared item ({summary.health['shared-key']})
+            </Button>
+          </div>
 
           {summary.notInTray.state === 'on' && (
             <Button size="sm" variant={notInTrayOnly ? 'default' : 'outline'} onClick={onToggleNotInTray}>

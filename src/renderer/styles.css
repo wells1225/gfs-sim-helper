@@ -101,7 +101,7 @@
     --honey: oklch(0.78 0.105 80);
     --honey-soft: oklch(0.285 0.032 76);
     --honey-border: oklch(0.45 0.065 78);
-    --nook-glow: #ffe4bfc9;
+    --nook-glow: oklch(0.58 0.08 72 / 0.24);
     --paper-shadow: 0 2px 4px #10090733, 0 10px 28px -14px #10090780;
   }
 }
@@ -150,7 +150,7 @@
   --honey: oklch(0.78 0.105 80);
   --honey-soft: oklch(0.285 0.032 76);
   --honey-border: oklch(0.45 0.065 78);
-  --nook-glow: #ffe4bfc9;
+  --nook-glow: oklch(0.58 0.08 72 / 0.24);
   --paper-shadow: 0 2px 4px #10090733, 0 10px 28px -14px #10090780;
 }
 
@@ -261,12 +261,25 @@
   }
 
   .reading-nook {
+    --nook-dark-filter: brightness(0.9) contrast(0.98) saturate(0.95) drop-shadow(0 8px 20px rgba(10, 6, 4, 0.42));
     background: radial-gradient(
-      ellipse 46% 44% at 50% 52%,
+      ellipse var(--nook-spread, 46% 44%) at 50% 52%,
       var(--nook-glow) 0%,
       color-mix(in oklch, var(--nook-glow) 48%, transparent) 55%,
       transparent 100%
     );
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light) .reading-nook {
+      --nook-spread: 50% 48%;
+      filter: var(--nook-dark-filter);
+    }
+  }
+
+  .dark .reading-nook {
+    --nook-spread: 50% 48%;
+    filter: var(--nook-dark-filter);
   }
 }
 
@@ -421,8 +434,8 @@
 
 @keyframes motion-success-draw {
   from {
-    stroke-dashoffset: 18;
-    opacity: 0.4;
+    stroke-dashoffset: 10;
+    opacity: 0.75;
   }
   to {
     stroke-dashoffset: 0;
@@ -626,7 +639,7 @@
 .motion-success-mark {
   stroke-dasharray: 18;
   stroke-dashoffset: 0;
-  animation: motion-success-draw 280ms 70ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  animation: motion-success-draw 260ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
 }
 
 .motion-error-shake-a {
@@ -839,11 +852,22 @@
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     /* 0s, not 0.01ms: a near-zero transition on every element left inherited text in the
        old colour after a light/dark switch. A 0s duration starts no transition at all. */
     transition-duration: 0s !important;
     scroll-behavior: auto !important;
+  }
+
+  .motion-success-check,
+  .motion-success-mark {
+    animation: none !important;
+  }
+
+  .motion-success-mark {
+    stroke-dashoffset: 0 !important;
+    opacity: 1 !important;
   }
 
   .motion-ai-shimmer::after,
@@ -866,9 +890,20 @@ html[data-reduce-motion='true'] *,
 html[data-reduce-motion='true'] *::before,
 html[data-reduce-motion='true'] *::after {
   animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0s !important;
   scroll-behavior: auto !important;
+}
+
+html[data-reduce-motion='true'] .motion-success-check,
+html[data-reduce-motion='true'] .motion-success-mark {
+  animation: none !important;
+}
+
+html[data-reduce-motion='true'] .motion-success-mark {
+  stroke-dashoffset: 0 !important;
+  opacity: 1 !important;
 }
 
 html[data-reduce-motion='true'] .motion-ai-shimmer::after,
