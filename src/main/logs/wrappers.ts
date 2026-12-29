@@ -97,8 +97,7 @@ function classifyWrapperPath(rawPath: string): Exclude<WrapperKind, 'wrapper-fn'
     const stem = isLast ? stripPyExtension(rawSeg) : stripScriptArchiveExtension(rawSeg)
     if (isLast) lastNonEmpty = stem
 
-    const known = SEGMENT_TO_WRAPPER_KIND[stem]
-    if (known !== undefined) return known
+    if (Object.hasOwn(SEGMENT_TO_WRAPPER_KIND, stem)) return SEGMENT_TO_WRAPPER_KIND[stem]!
   }
 
   if (lastNonEmpty.length > 0 && GENERIC_INJECTOR_STEMS.has(lastNonEmpty)) {
