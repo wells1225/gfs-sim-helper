@@ -45,6 +45,21 @@ describe('wrapper / pass-through frame classifier (B2 / H3)', () => {
     }
   })
 
+  it.each(['Mods/constructor.py', 'Mods/__proto__.ts4script/outfit.py', 'Mods/__proto__.pyc'])(
+    'treats %s as an ordinary mod even when its name is inherited by objects',
+    (path) => {
+      const frame: WrapperFrameInput = { path, line: 17, origin: 'mod' }
+      expect(classifyWrapperFrame(frame)).toBeNull()
+      expect(analyzeTracebackFrames([frame])).toMatchObject({
+        primaryModFrame: frame, wrapperFrames: [], passThroughOnly: false
+      })
+    }
+  )
+
+  it('keeps looking for the real wrapper after a filename matching an inherited property', () => {
+    expect(classifyWrapperFrame({ path: 'Mods/mc_cmd_center/constructor.py', line: 1, origin: 'mod' })).toBe('mccc')
+  })
+
   it('matches known wrapper function names and stays bounded and ReDoS-safe', () => {
     for (const fn of ['wrapper', '_wrapped_function', 'inject_to', '_injected_fn', 'hooked_call', '__call__', 'inner', '_original']) {
       expect(isWrapperFunctionName(fn), fn).toBe(true)
