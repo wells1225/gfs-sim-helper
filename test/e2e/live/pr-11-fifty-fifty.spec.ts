@@ -123,7 +123,8 @@ async function makeSixtyFourMods(simsDir: string): Promise<void> {
 async function runCheckUp(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'Welcome to Sims Helper' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: "Let's take a look" }).click()
-  await expect(page.getByRole('heading', { name: 'What happened?' })).toBeVisible()
+  // The shortcut locates the game first. A cold Windows process or registry check can take up to 15 seconds.
+  await expect(page.getByRole('heading', { name: 'What happened?' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: /just check everything/i }).click()
   // 64 valid, distinct packages and no crash logs: the check-up finds nothing, so no fix can touch the folder.
   await expect(page.getByRole('heading', { name: /Your mods folder looks healthy/ })).toBeVisible({ timeout: 25_000 })
