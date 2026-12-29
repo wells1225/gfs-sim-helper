@@ -162,6 +162,86 @@ describe('analyzeOrphanRecolors & evaluateCleanupEligibility', () => {
     expect(res.groups[0]!.batchEligiblePackageCount).toBe(0)
   })
 
+  it('keeps an orphan in the report but protects its mesh when another package uses it', () => {
+    const missing = 0x10000ccccn
+    const supplied = 0x10000bbben
+    const provider = makePkg('A/provider.package', [makeCasItem(1n, [missing])], {
+      suppliedMeshes: [{ type: CC_TYPES.GEOM, instance: supplied }]
+    })
+    const working = makePkg('B/working.package', [makeCasItem(2n, [supplied])])
+    const independent = makePkg('A/plain.package', [makeCasItem(3n, [missing])])
+    for (const packages of [[provider, working, independent], [working, provider, independent]]) {
+      const result = analyzePackages(packages)
+      expect(result.totalOrphanItems).toBe(2)
+      expect(result.groups).toHaveLength(1)
+      expect(result.groups[0]!.packages).toMatchObject([
+        { relPath: provider.relPath, batchEligible: false, preselected: false },
+        { relPath: independent.relPath, batchEligible: true, preselected: false }
+      ])
+      expect(result.groups[0]!.batchEligiblePackageCount).toBe(1)
+    }
+  })
+
+  it('protects a mesh provider when an incomplete item could hide a dependency', () => {
+    const provider = makePkg('A/provider.package', [makeCasItem(1n, [0x10000ccccn])], {
+      suppliedMeshes: [{ type: CC_TYPES.GEOM, instance: 0x10000bbben }]
+    })
+    const partial = makePkg('B/partial.package', [makeCasItem(2n, [], false)])
+    const result = analyzePackages([provider, partial])
+    expect(result.groups[0]!.packages[0]).toMatchObject({ batchEligible: false, preselected: false })
+  })
+
+  it('does not assume a mesh is unused just because no decoded item refers to it', () => {
+    const provider = makePkg('A/provider.package', [makeCasItem(1n, [0x10000ccccn])], {
+      suppliedMeshes: [{ type: CC_TYPES.GEOM, instance: 0x10000bbben }]
+    })
+    const other = makePkg('B/other.package', [makeCasItem(2n, [0x10000aaaan])])
+    const packages = [provider, other]
+    const eaMeshes = [0x10000aaaan]
+    expect(analyzePackages(packages, eaMeshes).groups[0]!.batchEligiblePackageCount).toBe(0)
+    // A defined item may be missing from the decoded list altogether.
+    other.inspected.allItemsDecoded = false
+    other.inspected.items = []
+    expect(analyzePackages(packages, eaMeshes).groups[0]!.batchEligiblePackageCount).toBe(0)
+  })
+
+  it('protects a MODL referenced by an OBJD without a matching COBJ alongside a decoded CAS item', () => {
+    const provider = makePkg('A/model.package', [makeCasItem(1n, [0x10000ccccn])], {
+      suppliedMeshes: [{ type: CC_TYPES.MODL, instance: 0x10000bbben }]
+    })
+    // Only joined objects appear in items. A separate OBJD's model reference is not visible.
+    const other = makePkg('B/mixed.package', [makeCasItem(2n, [0x10000aaaan])])
+    other.inspected.definedItemKeys.push({ type: CC_TYPES.OBJD, group: 0, instance: 3n, instanceHex: formatInstanceHex(3n) })
+    other.inspected.resourceTypes.push(CC_TYPES.OBJD)
+    expect(other.inspected.allItemsDecoded).toBe(true)
+    for (const packages of [[provider, other], [other, provider]]) {
+      const result = analyzePackages(packages, [0x10000aaaan])
+      expect(result.groups[0]!.packages[0]).toMatchObject({ relPath: provider.relPath, batchEligible: false })
+    }
+  })
+
+  it('protects an external MLOD even when the inspected object only lists a direct MODL reference', () => {
+    const model = 0x10000bbben
+    const provider = makePkg('A/lod.package', [makeCasItem(1n, [0x10000ccccn])], {
+      suppliedMeshes: [{ type: CC_TYPES.MLOD, instance: model }]
+    })
+    const object = makeCasItem(2n, [model])
+    object.kind = 'object'
+    object.meshRefs[0]!.type = CC_TYPES.MODL
+    const other = makePkg('B/object.package', [object], {
+      suppliedMeshes: [{ type: CC_TYPES.MODL, instance: model }]
+    })
+    other.inspected.resourceTypes = [CC_TYPES.COBJ, CC_TYPES.OBJD, CC_TYPES.MODL]
+    other.inspected.definedItemKeys = [CC_TYPES.COBJ, CC_TYPES.OBJD].map((type) => ({
+      type, group: 0, instance: object.instance, instanceHex: object.instanceHex
+    }))
+    for (const packages of [[provider, other], [other, provider]]) {
+      const result = analyzePackages(packages)
+      expect(result.groups[0]!.packages[0]).toMatchObject({ relPath: provider.relPath, batchEligible: false })
+      expect(result.groups[0]!.batchEligiblePackageCount).toBe(0)
+    }
+  })
+
   it('cannot count the same orphan twice to qualify a mixed package', () => {
     const eaIndex = makeEaIndex([0x10000aaaan])
     const packages = [
