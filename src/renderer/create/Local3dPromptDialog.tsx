@@ -61,8 +61,8 @@ export function Local3dPromptDialog({
                 <DialogTitle>Your PC can render 3D items right on your PC</DialogTitle>
               </div>
               <DialogDescription>
-                Your PC can render 3D items right on your PC. You just need to download these tailored tools (
-                {totalSizeLabel}). Would you like to do that?
+                Download these free tailored tools ({totalSizeLabel}) to render 3D items right here without an online
+                subscription. Would you like to start now?
               </DialogDescription>
             </DialogHeader>
 
@@ -125,8 +125,9 @@ export function Local3dPromptDialog({
                 <DialogTitle>Use an online AI helper instead</DialogTitle>
               </div>
               <DialogDescription>
-                No problem. You can use a ChatGPT subscription, Claude, or a supported API key instead to create mods
-                and furniture. You can also download the free 3D tools anytime inside Make furniture.
+                No problem. You can use a ChatGPT subscription or a Claude API key for gameplay mods right away with no
+                download. Making 3D items from words in Describe it still needs the small Portable Blender download
+                (~406 MB), and you can download the full free 3D tools anytime inside Make furniture.
               </DialogDescription>
             </DialogHeader>
 

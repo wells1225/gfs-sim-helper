@@ -17,7 +17,8 @@ function classifyPlanError(error: unknown): PlanGenerateFailure {
     status === 403 ||
     code === 'sharing_not_enabled' ||
     code === 'subscription_sharing_user_not_eligible' ||
-    code === 'reauth_required'
+    code === 'reauth_required' ||
+    code === 'sign_in_required'
   ) {
     return 'plan-access'
   }

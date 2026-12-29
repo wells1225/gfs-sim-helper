@@ -116,4 +116,78 @@ describe('Studio3D Describe it with ChatGPT subscription', () => {
     expect(claudeGenerate).not.toHaveBeenCalled()
     expect(plan.client.streamResponse).toHaveBeenCalledTimes(1)
   })
+
+  it('names ChatGPT rather than Claude in invalid-output and safety-blocked errors', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'sims-describe-chatgpt-err-')))
+    roots.push(root)
+    const userHome = join(root, 'Users', 'Lila')
+    const documentsDir = join(userHome, 'Documents')
+    const simsFolder = join(documentsDir, 'Electronic Arts', 'The Sims 4')
+    await mkdir(join(simsFolder, 'Mods'), { recursive: true })
+    await writeFile(join(simsFolder, 'Options.ini'), '[options]\nmodsdisabled = 0\nscriptmodsenabled = 1\n')
+
+    const paths = appPaths({
+      localAppData: join(userHome, 'AppData', 'Local'),
+      appData: join(userHome, 'AppData', 'Roaming'),
+      desktopDir: join(userHome, 'Desktop'),
+      env: {}
+    })
+    const host: Host = {
+      documentsDir,
+      env: { USERNAME: 'Lila', USERPROFILE: userHome },
+      readRegistry: async () => undefined,
+      listProcesses: async () => [],
+      fileVersion: async () => undefined
+    }
+    let seq = 0
+    const base = createContext({
+      host,
+      paths,
+      clock: { now: () => new Date(Date.UTC(2026, 11, 29, 12, 0, ++seq)) },
+      newId: () => `20261229-120000-${String(++seq).padStart(4, '0')}`,
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: (t) => Buffer.from(t, 'utf8'),
+        decryptString: (b) => Buffer.from(b).toString('utf8')
+      },
+      emit: () => {},
+      reveal: () => {}
+    })
+    const ctx = {
+      ...base,
+      keyStore: { ...base.keyStore, status: async () => 'not-set' as const }
+    }
+    const plan: PlanRuntime = {
+      client: {
+        getSession: vi.fn(async () => ({ status: 'connected' as const, sharing: true })),
+        listModels: vi.fn(async () => [{ slug: 'gpt-5', displayName: 'GPT-5' }]),
+        signIn: vi.fn(async () => ({ status: 'connected' as const, sharing: true })),
+        cancelSignIn: vi.fn(),
+        disconnect: vi.fn(async () => {}),
+        streamResponse: vi.fn(async () => ({ text: 'Here is a description with no code block.' }))
+      },
+      usage: vi.fn(async () => {})
+    }
+    const handlers = studio3dCreatorHandlers(ctx, {
+      enabled: true,
+      plan,
+      describe: {
+        sandboxState: async () => ({ kind: 'ok' }),
+        runPipeline: vi.fn(async () => ({ status: 'ok' as const, jobId: 'd1', output: sampleOutput() })),
+        cancelPipeline: () => false
+      }
+    })
+    const preview = await handlers['studio3d:create-preview']({
+      mode: 'describe',
+      archetype: 'tabletop-decor',
+      prompt: 'A tall ceramic vase',
+      title: 'Ceramic Vase'
+    })
+    const created = await handlers['studio3d:create']({ previewId: preview.id })
+    expect(created.status).toBe('failed')
+    if (created.status === 'failed') {
+      expect(created.message).toContain('ChatGPT')
+      expect(created.message).not.toContain('Claude')
+    }
+  })
 })

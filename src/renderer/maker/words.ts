@@ -1,4 +1,5 @@
 import type {
+  AssistProvider,
   Finding,
   MakerBuildFailure,
   MakerModFileSpec,
@@ -114,6 +115,7 @@ export interface FailureCopy {
   canRetry: boolean
   showAskTyler: boolean
   showKeySetup?: boolean
+  showChatGpt?: boolean
 }
 
 export const BUILD_FAILURE_COPY: Readonly<Record<MakerBuildFailure, FailureCopy>> = {
@@ -183,7 +185,12 @@ export function isPreviewExpiredDetail(detail: string): boolean {
   return detail.toLowerCase().includes('preview expired')
 }
 
-export function buildFailureCopy(why: MakerBuildFailure, detail: string, mode: 'build' | 'fix'): FailureCopy {
+export function buildFailureCopy(
+  why: MakerBuildFailure,
+  detail: string,
+  mode: 'build' | 'fix',
+  provider?: AssistProvider
+): FailureCopy {
   if (isPreviewExpiredDetail(detail)) {
     return mode === 'fix'
       ? {
@@ -207,6 +214,47 @@ export function buildFailureCopy(why: MakerBuildFailure, detail: string, mode: '
       detail: 'Sims Helper could not read or save its list of made mods, so nothing was changed. Ask Tyler to take a look, or send your idea to him instead.',
       canRetry: false,
       showAskTyler: true
+    }
+  }
+  if (provider === 'chatgpt') {
+    const cleanDetail = detail.trim()
+    if (why === 'limit-reached') {
+      return {
+        title: 'ChatGPT usage limit reached',
+        detail:
+          cleanDetail ||
+          'Your ChatGPT plan reached its current usage limit. Wait for it to reset, switch to a Claude API key, or ask Tyler instead.',
+        canRetry: false,
+        showAskTyler: true,
+        showChatGpt: true
+      }
+    }
+    if (why === 'key-rejected') {
+      return {
+        title: 'ChatGPT sign-in needs attention',
+        detail:
+          cleanDetail ||
+          'Your ChatGPT session stopped working. Sign in with ChatGPT again in AI helpers, or ask Tyler to help.',
+        canRetry: false,
+        showAskTyler: true,
+        showChatGpt: true
+      }
+    }
+    if (why === 'offline') {
+      return {
+        title: 'Could not reach ChatGPT right now',
+        detail: cleanDetail || 'Check your internet connection and try again. Nothing in your game was changed.',
+        canRetry: true,
+        showAskTyler: false
+      }
+    }
+    if (why === 'declined') {
+      return {
+        title: 'ChatGPT could not build this idea',
+        detail: 'Nothing in your game was changed. Try describing it another way, or send your idea to Tyler instead.',
+        canRetry: true,
+        showAskTyler: true
+      }
     }
   }
   return BUILD_FAILURE_COPY[why] ?? BUILD_FAILURE_COPY.error

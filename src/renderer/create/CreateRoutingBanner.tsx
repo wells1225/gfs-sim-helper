@@ -55,7 +55,7 @@ export function CreateRoutingBanner({
         {summary.canInstallLocal && onInstallLocal && (
           <Button type="button" size="sm" variant="outline" onClick={onInstallLocal}>
             <Download className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Install 3D tools
+            {summary.installLabel ?? 'Install 3D tools'}
           </Button>
         )}
         {isLocal && onSwitchToCloud && (

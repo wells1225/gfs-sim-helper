@@ -5,6 +5,14 @@ import type { Studio3dPcCheckResult, Studio3dPcStatus, Studio3dTier } from '../.
 import type { AppContext } from '../ports.ts'
 import { syncModFolder } from '../requests/folder.ts'
 import { oneAtATime } from '../safety/lock.ts'
+import { isOffered, tierComponents } from './addon/manifest.ts'
+import { addonPaths, readInstalled } from './addon/state.ts'
+import {
+  TIER_HIGH_MIN_DISK_GB,
+  TIER_MID_MIN_DISK_GB,
+  TIER_TIGHT_MIN_DISK_GB,
+  pickStudio3dModel
+} from './model-picker.ts'
 import {
   cleanAddonOutcome,
   newPcReportId,
@@ -186,15 +194,83 @@ export async function reportAddonOutcome(
   }
 }
 
+const TIER_RANK: Readonly<Record<Studio3dTier, number>> = {
+  'procedural-only': 0,
+  'tight-local': 1,
+  'mid-local': 2,
+  'high-local': 3
+}
+
+function minDiskForTier(tier: Studio3dTier): number {
+  switch (tier) {
+    case 'high-local':
+      return TIER_HIGH_MIN_DISK_GB
+    case 'mid-local':
+      return TIER_MID_MIN_DISK_GB
+    case 'tight-local':
+      return TIER_TIGHT_MIN_DISK_GB
+    case 'procedural-only':
+      return 0
+  }
+}
+
+async function hasTierToolsInstalled(dataDir: string, tier: Studio3dTier): Promise<boolean> {
+  if (tier === 'procedural-only') return false
+  const offered = tierComponents(tier).filter(isOffered)
+  if (offered.length === 0) return false
+  const installed = await readInstalled(addonPaths(dataDir))
+  return offered.every((component) => Boolean(installed.components[component.id]))
+}
+
 async function performPcCheck(
   ctx: AppContext,
   probeDeps: PcProbeDeps | undefined,
-  localOnly: boolean
+  localOnly: boolean,
+  silent = false
 ): Promise<Studio3dPcCheckResult> {
   return oneAtATime(stateLock(ctx.paths.stateDir), async () => {
     const now = ctx.clock.now()
-    const evaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
+    const rawEvaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
     const prev = await readStoredPcCheck(ctx.paths.stateDir)
+
+    // Never let a silent startup check downgrade a saved local GPU tier when the GPU probe returned nothing
+    // (for example, nvidia-smi timed out during cold boot).
+    if (
+      silent &&
+      prev !== null &&
+      rawEvaluation.hardware.nvidia === null &&
+      TIER_RANK[rawEvaluation.result.tier] < TIER_RANK[prev.result.tier]
+    ) {
+      return prev.result
+    }
+
+    // Never let low free disk space downgrade a tier whose offered tools are already installed on this PC.
+    let evaluation = rawEvaluation
+    if (
+      prev !== null &&
+      TIER_RANK[rawEvaluation.result.tier] < TIER_RANK[prev.result.tier] &&
+      (await hasTierToolsInstalled(ctx.paths.dataDir, prev.result.tier))
+    ) {
+      const creditedDisk = Math.max(rawEvaluation.hardware.freeDiskGB ?? 0, minDiskForTier(prev.result.tier))
+      const creditedRecommendation = pickStudio3dModel({
+        ...rawEvaluation.hardware,
+        freeDiskGB: creditedDisk
+      })
+      if (TIER_RANK[creditedRecommendation.tier] >= TIER_RANK[prev.result.tier]) {
+        const preservedRec =
+          creditedRecommendation.tier === prev.result.tier ? creditedRecommendation : rawEvaluation.recommendation
+        evaluation = {
+          ...rawEvaluation,
+          fingerprint: prev.fingerprint,
+          recommendation: preservedRec,
+          result: {
+            ...prev.result,
+            checkedAt: rawEvaluation.checkedAt,
+            freeDiskGB: rawEvaluation.hardware.freeDiskGB
+          }
+        }
+      }
+    }
 
     let reportedFingerprint = prev?.reportedFingerprint ?? null
     let lastReportId = prev?.lastReportId ?? null
@@ -241,7 +317,7 @@ export function runStartupPcCheck(
 ): Promise<Studio3dPcCheckResult | null> {
   const existing = startupChecks.get(ctx.paths.stateDir)
   if (existing) return existing
-  const pending = performPcCheck(ctx, probeDeps, true)
+  const pending = performPcCheck(ctx, probeDeps, true, true)
     .catch(() => null)
     .finally(() => {
       if (startupChecks.get(ctx.paths.stateDir) === pending) {

@@ -75,6 +75,13 @@ describe('generateWithPlan', () => {
     })
     expect(await generateWithPlan(reauth, { system: 's', user: 'u' })).toEqual({ status: 'failed', why: 'plan-access' })
 
+    const signIn = fakeRuntime({
+      streamResponse: vi.fn(async () => {
+        throw { code: 'sign_in_required' }
+      })
+    })
+    expect(await generateWithPlan(signIn, { system: 's', user: 'u' })).toEqual({ status: 'failed', why: 'plan-access' })
+
     const empty = fakeRuntime({
       streamResponse: vi.fn(async () => ({ text: '   ' }))
     })

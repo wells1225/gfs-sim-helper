@@ -28,6 +28,7 @@ export interface CreateRoutingSummary {
   detail: string
   disclaimer: string
   canInstallLocal: boolean
+  installLabel?: string
   needsCloudSetup: boolean
 }
 
@@ -58,7 +59,11 @@ export function shouldOfferLocal3dPopup(input: {
   if (!pcCheck || !isLocalGpuCapableTier(pcCheck.tier)) return false
   if (!addon || !addon.ready || !isLocalGpuCapableTier(addon.tier)) return false
   if (addon.busy || addon.interrupted) return false
-  return addon.totalDownloadBytes > 0
+  // Only offer the first-time download popup when at least one offered tool is not yet installed
+  // (never when everything is already installed and only waiting on an optional update).
+  return addon.components.some(
+    (item) => item.id !== 'sd-turbo' && item.state === 'not-installed' && item.downloadBytes > 0
+  )
 }
 
 export function tailoredPopupTools(
@@ -115,6 +120,15 @@ function cloudProviderName(provider: AssistProvider | null): string {
   return 'ChatGPT or Claude'
 }
 
+function proceduralReason(pcCheck: Studio3dPcCheckResult | null): string {
+  const tip = pcCheck?.tip?.trim()
+  if (tip) return tip
+  if (pcCheck && pcCheck.freeDiskGB === null) {
+    return 'Sims Helper could not check free storage space on this PC, so local 3D rendering is paused for now.'
+  }
+  return 'This PC does not meet the requirements for local 3D rendering unless it is upgraded.'
+}
+
 export function resolveCreateRouting(input: {
   surface: 'furniture' | 'mod'
   pcCheck: Studio3dPcCheckResult | null
@@ -126,6 +140,9 @@ export function resolveCreateRouting(input: {
   const tier = input.pcCheck?.tier ?? input.addon?.tier ?? null
   const capableGpu = isLocalGpuCapableTier(tier)
   const localToolsInstalled = areLocal3dToolsInstalled(input.addon)
+  const blenderInstalled = Boolean(
+    input.addon?.components.some((item) => item.id === 'blender' && item.installedVersion !== null)
+  )
   const activeCloudProvider = resolveActiveCloudProvider({
     chatgptReady: input.chatgptReady,
     claudeKeyReady: input.claudeKeyReady,
@@ -141,15 +158,21 @@ export function resolveCreateRouting(input: {
       tier,
       localToolsInstalled,
       activeCloudProvider,
-      badgeLabel: activeCloudProvider === 'chatgpt' ? 'ChatGPT subscription' : activeCloudProvider === 'claude' ? 'Claude API key' : 'Online AI needed',
+      badgeLabel:
+        activeCloudProvider === 'chatgpt'
+          ? 'ChatGPT subscription'
+          : activeCloudProvider === 'claude'
+            ? 'Claude API key'
+            : 'Online AI needed',
       headline: activeCloudProvider
-        ? `Gameplay mods route to your ${providerLabel}`
-        : 'Gameplay mods use an online AI helper',
+        ? `Gameplay mods use your ${providerLabel}`
+        : 'Gameplay mods need an online AI helper',
       detail: activeCloudProvider
-        ? `Gameplay tuning and script tweaks are written by ${providerLabel} and safety-checked before installing.`
-        : 'Connect a ChatGPT subscription or add a Claude API key to build gameplay mods. Free furniture tools still work on this PC.',
+        ? `No 3D download needed. Your ${providerLabel} writes gameplay tweaks and Sims Helper checks them for safety before installing.`
+        : 'No 3D download needed. Connect a ChatGPT subscription or add a Claude API key to build gameplay mods. Free furniture tools still work on this PC.',
       disclaimer: QUALITY_DISCLAIMER,
       canInstallLocal: capableGpu && !localToolsInstalled,
+      installLabel: 'Install 3D tools',
       needsCloudSetup: activeCloudProvider === null
     }
   }
@@ -163,9 +186,9 @@ export function resolveCreateRouting(input: {
       localToolsInstalled: true,
       activeCloudProvider,
       badgeLabel: 'Free local 3D ready',
-      headline: 'Automatic route: Free local 3D on this PC',
+      headline: 'Ready for free local 3D on this PC',
       detail:
-        'Your PC has the free 3D tools ready for turning photos and local pictures into 3D items. You can also switch to Describe it below to use ChatGPT or Claude for detailed text prompts.',
+        'Your PC has the free 3D tools installed for turning photos and local pictures into 3D items. Describe it below uses ChatGPT or Claude for detailed text ideas.',
       disclaimer: QUALITY_DISCLAIMER,
       canInstallLocal: false,
       needsCloudSetup: false
@@ -182,12 +205,13 @@ export function resolveCreateRouting(input: {
       activeCloudProvider,
       badgeLabel: activeCloudProvider ? `Using ${providerLabel}` : 'Local 3D available',
       headline: activeCloudProvider
-        ? `Text creation routes to ${providerLabel} until local 3D tools are installed`
+        ? `Describe it uses ${providerLabel}, and free local 3D tools are available`
         : 'Your PC can run free local 3D tools, or use ChatGPT or Claude',
       detail:
-        'Install the free 3D tools below anytime to render shapes and photos on this PC, or use ChatGPT or Claude in Describe it. Build your own and Picture mode work right away for free.',
+        'Download the free 3D tools below anytime to turn photos and local pictures into 3D items on this PC. Describe it uses ChatGPT or Claude together with the small Portable Blender download (~406 MB). Build your own and Picture mode work right away for free.',
       disclaimer: QUALITY_DISCLAIMER,
       canInstallLocal: true,
+      installLabel: 'Install 3D tools',
       needsCloudSetup: activeCloudProvider === null
     }
   }
@@ -199,12 +223,12 @@ export function resolveCreateRouting(input: {
     tier,
     localToolsInstalled: false,
     activeCloudProvider,
-    badgeLabel: 'Online AI route',
-    headline: 'Text-based AI rendering routes to an online helper on this PC',
-    detail:
-      'This PC does not meet the requirements for local 3D rendering unless it is upgraded, so AI text rendering uses an online helper like ChatGPT or Claude. Build your own and Picture mode are still completely free with no download.',
+    badgeLabel: 'Online AI helper',
+    headline: 'Making 3D items from words uses an online helper on this PC',
+    detail: `${proceduralReason(input.pcCheck)} Describe it uses an online helper like ChatGPT or Claude together with the small Portable Blender download (~406 MB). Build your own and Picture mode are still completely free with no download.`,
     disclaimer: QUALITY_DISCLAIMER,
-    canInstallLocal: false,
+    canInstallLocal: !blenderInstalled,
+    installLabel: 'Install Portable Blender',
     needsCloudSetup: activeCloudProvider === null
   }
 }

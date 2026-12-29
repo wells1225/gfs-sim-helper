@@ -8,11 +8,13 @@ import {
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Wrench,
   X
 } from 'lucide-react'
 import type { RefObject } from 'react'
 import type {
+  AssistProvider,
   MakerAskTylerReason,
   MakerBuildFailure,
   MakerFixPreview,
@@ -37,8 +39,8 @@ export type FixFlowState =
   | { phase: 'no-log'; project: MakerProject }
   | { phase: 'preview'; project: MakerProject; preview: MakerFixPreview; sending: boolean }
   | { phase: 'ready'; project: MakerProject }
-  | { phase: 'ask-tyler'; project: MakerProject; why: MakerAskTylerReason; message: string }
-  | { phase: 'failed'; project: MakerProject; why: MakerBuildFailure; detail: string }
+  | { phase: 'ask-tyler'; project: MakerProject; why: MakerAskTylerReason; message: string; provider?: AssistProvider }
+  | { phase: 'failed'; project: MakerProject; why: MakerBuildFailure; detail: string; provider?: AssistProvider }
 
 export interface FixModPanelProps {
   state: FixFlowState
@@ -50,6 +52,7 @@ export interface FixModPanelProps {
   onRetryPreview(project: MakerProject): void
   onInstall(project: MakerProject): void
   onRunCheckUp(): void
+  onOpenChatGpt?(): void
   onOpenKeySetup(): void
   onAskTyler(ideaText?: string): void
   onClose(): void
@@ -65,6 +68,7 @@ export function FixModPanel({
   onRetryPreview,
   onInstall,
   onRunCheckUp,
+  onOpenChatGpt,
   onOpenKeySetup,
   onAskTyler,
   onClose
@@ -184,6 +188,12 @@ export function FixModPanel({
                         <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                         Ask Tyler instead
                       </Button>
+                      {state.preview.eligibility.why === 'no-key' && onOpenChatGpt && (
+                        <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                          <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                          Sign in with ChatGPT
+                        </Button>
+                      )}
                       {state.preview.eligibility.why === 'no-key' && (
                         <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                           <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -253,6 +263,12 @@ export function FixModPanel({
                     <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                     Ask Tyler instead
                   </Button>
+                  {state.why === 'no-key' && onOpenChatGpt && (
+                    <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                      <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                      Sign in with ChatGPT
+                    </Button>
+                  )}
                   {state.why === 'no-key' && (
                     <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                       <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -266,7 +282,7 @@ export function FixModPanel({
         )}
 
         {state.phase === 'failed' && (() => {
-          const copy = buildFailureCopy(state.why, state.detail, 'fix')
+          const copy = buildFailureCopy(state.why, state.detail, 'fix', state.provider)
           return (
             <Alert variant="warn">
               <div className="flex items-start gap-2.5">
@@ -285,6 +301,12 @@ export function FixModPanel({
                       >
                         <RefreshCw className="size-4" strokeWidth={1.75} aria-hidden="true" />
                         Preview fix again
+                      </Button>
+                    )}
+                    {copy.showChatGpt && onOpenChatGpt && (
+                      <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                        <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                        Sign in with ChatGPT
                       </Button>
                     )}
                     {copy.showKeySetup && (

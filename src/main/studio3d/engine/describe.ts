@@ -99,7 +99,17 @@ export interface DescribeEngine {
   isActive(projectId: string): boolean
 }
 
-// Her wording.
+function providerLabel(provider: AssistProvider): string {
+  return provider === 'chatgpt' ? 'ChatGPT' : 'Claude'
+}
+
+function noScriptMessage(provider: AssistProvider): string {
+  return `${providerLabel(provider)} didn’t send back something Sims Helper could build. Try describing it a little differently.`
+}
+
+function blockedMessage(provider: AssistProvider): string {
+  return `${providerLabel(provider)}’s plan used something Sims Helper doesn’t allow, so nothing was built. Try describing it a little differently.`
+}
 const MESSAGES = {
   sandboxOff: 'Making things from your words can’t run safely on this PC, so it’s turned off. Pictures still work.',
   noScript: 'Claude didn’t send back something Sims Helper could build. Try describing it a little differently.',
@@ -369,7 +379,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     let repaired = !mayRepair
     for (;;) {
       if (stopped()) return { ok: false, calls, result: failed(s.projectId, 'cancelled', MESSAGES.stopped) }
-      if (calls >= SCRIPT_CALLS_AT_MOST) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', MESSAGES.noScript) }
+      if (calls >= SCRIPT_CALLS_AT_MOST) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', noScriptMessage(s.provider)) }
       calls += 1
       const got = await writeScript(s.projectId, text, s.provider)
       if (!got.ok) return { ...got, calls }
@@ -378,15 +388,15 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
       let problems: string[]
       if (script === null) {
         problems = ['The reply did not hold exactly one ```python code block.']
-        if (repaired) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', MESSAGES.noScript) }
+        if (repaired) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', noScriptMessage(s.provider)) }
       } else {
         const verdict = deps.judge(script)
         if (verdict.verdict !== 'allow') {
           problems = (verdict.violations ?? []).map((v) => `line ${v.line}: ${v.detail}`)
           if (problems.length === 0) problems = ['The script used something that is not allowed.']
-          if (repaired) return { ok: false, calls, result: failed(s.projectId, 'safety-blocked', MESSAGES.blocked) }
+          if (repaired) return { ok: false, calls, result: failed(s.projectId, 'safety-blocked', blockedMessage(s.provider)) }
         } else {
-          const built = await build(s.projectId, s.template.archetype, script)
+          const built = await build(s.projectId, s.template.archetype, script, s.provider)
           if (built.ok) return { ok: true, calls, script, output: built.output }
           if (built.retry === null || repaired) return { ok: false, calls, result: built.result }
           problems = [built.retry]
@@ -400,10 +410,11 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   async function build(
     projectId: string,
     archetype: DescribeArchetype,
-    script: string
+    script: string,
+    provider: AssistProvider = 'claude'
   ): Promise<{ ok: true; output: ValidatedBlenderOutput } | { ok: false; result: Studio3dCreateResult; retry: string | null }> {
     // Checked again right before the start: nothing reaches the sandbox that the verdict did not allow.
-    if (deps.judge(script).verdict !== 'allow') return { ok: false, retry: null, result: failed(projectId, 'safety-blocked', MESSAGES.blocked) }
+    if (deps.judge(script).verdict !== 'allow') return { ok: false, retry: null, result: failed(projectId, 'safety-blocked', blockedMessage(provider)) }
     if (sandboxBroken) return { ok: false, retry: null, result: failed(projectId, 'sandbox-unavailable', MESSAGES.sandboxOff) }
     // A measured donor's bounds are what the compiler checks at install, so Blender fits into that same envelope.
     const donor = measuredDonor(archetype)

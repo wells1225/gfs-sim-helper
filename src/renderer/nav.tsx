@@ -25,7 +25,7 @@ export type Route =
   | { screen: 'ask-tyler'; initialText?: string }
   | { screen: 'ask-tyler-setup' }
   | { screen: 'mod-maker'; fixProjectId?: string; fixGroupId?: string }
-  | { screen: 'studio3d'; initialPrompt?: string } // v0.6.0 3D Creator; initialPrompt: handed over from Mod Maker
+  | { screen: 'studio3d'; initialPrompt?: string; autoInstall3d?: boolean } // v0.6.0 3D Creator; initialPrompt: handed over from Mod Maker
   | { screen: 'theme-packs' } // v0.7.0 Theme Packs; in the nav only once THEMEPACK_READY
   | { screen: 'cc-inspector' } // v0.8.0 CC Inspector; in the nav only once CC_INSPECTOR_READY
   | { screen: 'play-sets' } // v0.9.0 Play Sets; in the nav only once PLAY_SETS_READY

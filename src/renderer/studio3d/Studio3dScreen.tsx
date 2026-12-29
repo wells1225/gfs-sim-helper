@@ -28,7 +28,13 @@ function jumpTo(id: string, block: ScrollLogicalPosition = 'start') {
 }
 
 /** The 3D Creator: Picture mode and the builder work with no download; the add-on card sets up the other ways to make things. */
-export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
+export function Studio3dScreen({
+  initialPrompt,
+  autoInstall3d
+}: {
+  initialPrompt?: string
+  autoInstall3d?: boolean
+}) {
   const api = useApi()
   const nav = useOptionalNav()
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
@@ -46,6 +52,7 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const [promptDismissed, setPromptDismissed] = useState<boolean>(() => isLocal3dPromptDismissed())
   const [popupOpen, setPopupOpen] = useState(false)
   const [autoInstallSignal, setAutoInstallSignal] = useState(0)
+  const autoInstallConsumedRef = useRef(false)
   const [builderDraft, setBuilderDraft] = useState<ChairDraft | null>(null)
   const asked = useRef(0)
   const lowMemory = pcCheck?.tier === 'tight-local'
@@ -142,6 +149,14 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   useEffect(() => {
     if (offerLocalPopup) setPopupOpen(true)
   }, [offerLocalPopup])
+
+  useEffect(() => {
+    if (!autoInstall3d || autoInstallConsumedRef.current) return
+    if (!addonStatus?.ready) return
+    autoInstallConsumedRef.current = true
+    setAutoInstallSignal((n) => n + 1)
+    document.querySelector('[data-testid="studio3d-addon-setup"]')?.scrollIntoView?.({ block: 'start' })
+  }, [autoInstall3d, addonStatus?.ready])
 
   const routingSummary =
     pcCheck !== null

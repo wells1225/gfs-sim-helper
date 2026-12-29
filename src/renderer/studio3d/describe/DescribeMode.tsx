@@ -264,6 +264,11 @@ export function DescribeMode({ initialPrompt, assistStatus = null, onCreated }: 
                     </p>
                   )}
                   <p>
+                    Without another preview, if the first build hits a problem, ChatGPT may also receive the code it
+                    wrote and the error message for one automatic repair. ChatGPT creations skip the optional four-view
+                    picture check.
+                  </p>
+                  <p>
                     Uses your ChatGPT subscription allowance. No separate API charges or dollar estimates apply.
                   </p>
                 </>

@@ -79,7 +79,7 @@ export function BudgetHeader({
 
       {children}
 
-      {planReady && onProviderChange && (
+      {(planReady || activeProvider === 'chatgpt') && onProviderChange && (
         <Card className="gap-3 px-4 py-3.5" data-testid="maker-provider-card">
           <ProviderSelect
             label="AI helper for Make a mod"
@@ -88,7 +88,7 @@ export function BudgetHeader({
             disabled={busy}
             onChange={onProviderChange}
           />
-          {isSubscription && (
+          {activeProvider === 'chatgpt' && planReady && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>Using your ChatGPT subscription. No separate API cost estimates or spending caps apply.</span>
               {onOpenChatGpt && (
@@ -97,6 +97,38 @@ export function BudgetHeader({
                 </Button>
               )}
             </div>
+          )}
+          {activeProvider === 'chatgpt' && !planReady && (
+            <Alert variant="info">
+              <div className="flex items-start gap-2.5">
+                <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div className="flex flex-1 flex-col gap-2">
+                  <AlertTitle>ChatGPT needs to be signed in again</AlertTitle>
+                  <AlertDescription>
+                    Your ChatGPT subscription is disconnected, so nothing will be sent on a metered API key unless you
+                    choose Claude yourself.
+                  </AlertDescription>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenChatGpt && (
+                      <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                        <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                        Sign in with ChatGPT
+                      </Button>
+                    )}
+                    {claudeReady && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="bg-card text-foreground"
+                        onClick={() => onProviderChange('claude')}
+                      >
+                        Switch to Claude API key
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </Alert>
           )}
         </Card>
       )}

@@ -373,8 +373,146 @@ describe('Smart Create popup, inline PC check, and ChatGPT subscription UI', () 
     const previewBox = await screen.findByTestId('describe-preview')
     expect(previewBox).toHaveTextContent('What ChatGPT can receive')
     expect(previewBox).toHaveTextContent(/Uses your ChatGPT subscription allowance/i)
+    expect(previewBox).toHaveTextContent(/repair/i)
+    expect(previewBox).toHaveTextContent(/four-view/i)
     expect(previewBox).not.toHaveTextContent(/\$\d/)
     expect(previewBox).not.toHaveTextContent(/Anthropic bills/i)
     expectPlainWords()
+  })
+
+  it('handles Opus review edge cases: ChatGPT failure copy, fix preview reset on provider switch, non-blocking PC status, update-only popup skip, and disk-warning procedural copy', async () => {
+    const user = userEvent.setup()
+
+    // m8: tools already installed that only need an update must NOT re-trigger the first-time download popup
+    const updateOnly: Studio3dAddonStatus = {
+      ...midLocalAddon(true),
+      components: midLocalAddon(true).components.map((item) =>
+        item.id === 'blender' ? { ...item, state: 'needs-update', downloadBytes: 405_726_688 } : item
+      ),
+      totalDownloadBytes: 405_726_688
+    }
+    expect(
+      shouldOfferLocal3dPopup({
+        pcCheck: sampleStudio3dPcCheck({ tier: 'mid-local' }),
+        addon: updateOnly,
+        dismissed: false
+      })
+    ).toBe(false)
+
+    // m6 + M3: procedural-only due to low disk must NOT claim hardware upgrade is required, and mentions Portable Blender
+    const lowDiskPc = sampleStudio3dPcCheck({
+      tier: 'procedural-only',
+      freeDiskGB: 8,
+      tip: 'Freeing up a little more storage space later can unlock even more detailed 3D items.'
+    })
+    const lowDiskRoute = resolveCreateRouting({
+      surface: 'furniture',
+      pcCheck: lowDiskPc,
+      addon: null,
+      chatgptReady: true,
+      claudeKeyReady: false
+    })
+    expect(lowDiskRoute.detail).not.toMatch(/unless it is upgraded/i)
+    expect(lowDiskRoute.detail).toMatch(/Portable Blender/i)
+    expect(lowDiskRoute.canInstallLocal).toBe(true)
+
+    // m3 + M2 + M4 + m1: ModMakerScreen does not block on studio3d:pc-status, shows ChatGPT failure copy,
+    // keeps Claude key intact on ChatGPT sign-out, and clears fix preview on provider switch.
+    const installedMod = sampleMakerProject({ status: 'installed', installedFolder: 'Sims Helper - Fast Homework' })
+    const api = fakeApi({
+      'maker:status': sampleMakerStatus({
+        keyStatus: 'set',
+        planStatus: 'ready',
+        defaultProvider: 'chatgpt',
+        canBuild: true
+      }),
+      'maker:list': [installedMod],
+      'maker:preview': sampleMakerBuildPreview({
+        provider: 'chatgpt',
+        isSubscription: true,
+        estimatedMaxCents: 0
+      }),
+      'maker:build': {
+        status: 'failed',
+        projectId: null,
+        why: 'limit-reached',
+        detail: 'Your ChatGPT plan reached its usage limit for now.',
+        budget: sampleMakerStatus().budget
+      },
+      'maker:fix-preview': {
+        id: 'fix-claude-1',
+        projectId: installedMod.id,
+        logFile: 'lastException.txt',
+        text: 'Fix preview text',
+        provider: 'claude',
+        isSubscription: false,
+        eligibility: { kind: 'ok' },
+        estimatedMaxCents: 80
+      },
+      'studio3d:pc-status': () => new Promise(() => {}),
+      'studio3d:addon-status': () => new Promise(() => {})
+    })
+
+    render(
+      <ApiProvider value={api}>
+        <SessionProvider>
+          <NavProvider initial={{ screen: 'mod-maker' }}>
+            <ModMakerScreen />
+            <RouteSpy />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+
+    // Renders immediately even while studio3d:pc-status never resolves (m3)
+    expect(await screen.findByTestId('maker-provider-card')).toBeInTheDocument()
+
+    // Switch to Claude, open fix preview, then switch back to ChatGPT -> fix preview clears (M4)
+    await user.click(screen.getByRole('combobox', { name: 'AI helper for Make a mod' }))
+    await user.click(screen.getByRole('option', { name: /Claude/i }))
+    await user.click(screen.getByRole('button', { name: /Fix this mod/i }))
+    expect(await screen.findByRole('button', { name: 'Send to fix' })).toBeInTheDocument()
+    await user.click(screen.getByRole('combobox', { name: 'AI helper for Make a mod' }))
+    await user.click(screen.getByRole('option', { name: /ChatGPT/i }))
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull()
+
+    // ChatGPT limit failure shows ChatGPT wording and NOT monthly mod-making limit (M2)
+    await user.type(screen.getByLabelText('Describe the mod you want'), 'Faster gardening')
+    await user.click(screen.getByRole('button', { name: 'Preview what gets sent' }))
+    await user.click(await screen.findByRole('button', { name: 'Build my mod' }))
+    expect(await screen.findByText(/ChatGPT usage limit reached/i)).toBeInTheDocument()
+    expect(screen.queryByText(/This month's mod-making limit/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /Sign in with ChatGPT/i })).toBeInTheDocument()
+  })
+
+  it('passes autoInstall3d route signal when accepting the popup from Make a mod (m4)', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      'maker:status': sampleMakerStatus({
+        keyStatus: 'not-set',
+        planStatus: 'disconnected',
+        defaultProvider: 'claude',
+        canBuild: false
+      }),
+      'maker:list': [],
+      'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'mid-local' }) },
+      'studio3d:addon-status': midLocalAddon(false)
+    })
+
+    render(
+      <ApiProvider value={api}>
+        <SessionProvider>
+          <NavProvider initial={{ screen: 'mod-maker' }}>
+            <ModMakerScreen />
+            <RouteSpy />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+
+    const dialog = await screen.findByTestId('create-local3d-dialog')
+    await user.click(within(dialog).getByRole('button', { name: /Yes, download/i }))
+    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"studio3d","autoInstall3d":true')
+    expect(api.calls.some((c) => c.channel === 'studio3d:addon-install')).toBe(false)
   })
 })
