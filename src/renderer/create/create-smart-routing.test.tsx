@@ -543,4 +543,68 @@ describe('Smart Create popup, inline PC check, and ChatGPT subscription UI', () 
     await screen.findByTestId('studio3d-addon-setup')
     expect(api.calls.filter((c) => c.channel === 'studio3d:addon-install')).toHaveLength(1)
   })
+
+  it('keeps sending provider chatgpt on preview and fix-preview when default ChatGPT disconnects on Refresh', async () => {
+    const user = userEvent.setup()
+    let planConnected = true
+    const installedMod = sampleMakerProject({ status: 'installed', installedFolder: 'Sims Helper - Fast Homework' })
+    const api = fakeApi({
+      'maker:status': () =>
+        sampleMakerStatus({
+          keyStatus: 'set',
+          planStatus: planConnected ? 'ready' : 'disconnected',
+          defaultProvider: planConnected ? 'chatgpt' : 'claude',
+          canBuild: true
+        }),
+      'maker:list': [installedMod],
+      'maker:preview': sampleMakerBuildPreview({
+        provider: 'chatgpt',
+        isSubscription: true,
+        estimatedMaxCents: 0,
+        eligibility: { kind: 'ask-tyler', why: 'no-key', message: 'Sign in with ChatGPT again.' }
+      }),
+      'maker:fix-preview': {
+        id: 'fix-chatgpt-1',
+        projectId: installedMod.id,
+        logFile: 'lastException.txt',
+        text: 'Fix preview text',
+        provider: 'chatgpt',
+        isSubscription: true,
+        eligibility: { kind: 'ask-tyler', why: 'no-key', message: 'Sign in with ChatGPT again.' },
+        estimatedMaxCents: 0
+      },
+      'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'procedural-only' }) }
+    })
+
+    render(
+      <ApiProvider value={api}>
+        <SessionProvider>
+          <NavProvider initial={{ screen: 'mod-maker' }}>
+            <ModMakerScreen />
+          </NavProvider>
+        </SessionProvider>
+      </ApiProvider>
+    )
+
+    expect(await screen.findByTestId('maker-provider-card')).toHaveTextContent(/ChatGPT subscription/)
+
+    // Session drops while ChatGPT was the default (she never touched the picker), then she refreshes.
+    planConnected = false
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText(/ChatGPT needs to be signed in again/i)).toBeInTheDocument()
+
+    // Both build preview and fix preview must still send provider: 'chatgpt' so main never falls back to Claude.
+    await user.type(screen.getByLabelText('Describe the mod you want'), 'Faster gardening')
+    await user.click(screen.getByRole('button', { name: 'Preview what gets sent' }))
+    await waitFor(() => {
+      expect(api.calls.some((c) => c.channel === 'maker:preview')).toBe(true)
+    })
+    expect(api.calls.find((c) => c.channel === 'maker:preview')?.req).toMatchObject({ provider: 'chatgpt' })
+
+    await user.click(screen.getByRole('button', { name: /Fix this mod/i }))
+    await waitFor(() => {
+      expect(api.calls.some((c) => c.channel === 'maker:fix-preview')).toBe(true)
+    })
+    expect(api.calls.find((c) => c.channel === 'maker:fix-preview')?.req).toMatchObject({ provider: 'chatgpt' })
+  })
 })

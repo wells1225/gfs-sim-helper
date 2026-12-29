@@ -294,7 +294,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       setMissingFixNotice(false)
       setFixState({ phase: 'loading', project })
       try {
-        const includeProvider = planReady || userPickedProviderRef.current
+        const includeProvider = planReady || userPickedProviderRef.current || hadChatGptActiveRef.current
         const preview = await api.invoke('maker:fix-preview', {
           projectId: project.id,
           ...(includeProvider ? { provider: activeProvider } : {})
@@ -366,7 +366,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       setBuildStep({ phase: 'previewing' })
 
       try {
-        const includeProvider = planReady || userPickedProviderRef.current
+        const includeProvider = planReady || userPickedProviderRef.current || hadChatGptActiveRef.current
         const req = {
           prompt: promptText,
           ...(draftProjectId ? { projectId: draftProjectId } : {}),
