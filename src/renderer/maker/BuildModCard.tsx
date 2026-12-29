@@ -514,7 +514,7 @@ export function BuildModCard({
               {copy.showChatGpt && onOpenChatGpt && (
                 <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
                   <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                  Sign in with ChatGPT
+                  {copy.chatGptActionLabel ?? 'Sign in with ChatGPT'}
                 </Button>
               )}
               {copy.showKeySetup && (

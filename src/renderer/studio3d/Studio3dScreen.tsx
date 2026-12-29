@@ -154,9 +154,13 @@ export function Studio3dScreen({
     if (!autoInstall3d || autoInstallConsumedRef.current) return
     if (!addonStatus?.ready) return
     autoInstallConsumedRef.current = true
+    nav?.go(
+      { screen: 'studio3d', ...(initialPrompt !== undefined ? { initialPrompt } : {}) },
+      { replace: true }
+    )
     setAutoInstallSignal((n) => n + 1)
     document.querySelector('[data-testid="studio3d-addon-setup"]')?.scrollIntoView?.({ block: 'start' })
-  }, [autoInstall3d, addonStatus?.ready])
+  }, [autoInstall3d, addonStatus?.ready, initialPrompt, nav])
 
   const routingSummary =
     pcCheck !== null

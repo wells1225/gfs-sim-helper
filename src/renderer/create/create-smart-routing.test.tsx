@@ -482,10 +482,10 @@ describe('Smart Create popup, inline PC check, and ChatGPT subscription UI', () 
     await user.click(await screen.findByRole('button', { name: 'Build my mod' }))
     expect(await screen.findByText(/ChatGPT usage limit reached/i)).toBeInTheDocument()
     expect(screen.queryByText(/This month's mod-making limit/i)).toBeNull()
-    expect(screen.getByRole('button', { name: /Sign in with ChatGPT/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Open AI helpers/i })).toBeInTheDocument()
   })
 
-  it('passes autoInstall3d route signal when accepting the popup from Make a mod (m4)', async () => {
+  it('passes autoInstall3d route signal when accepting the popup from Make a mod and never restarts install on Back (m4)', async () => {
     const user = userEvent.setup()
     const api = fakeApi({
       'maker:status': sampleMakerStatus({
@@ -496,15 +496,34 @@ describe('Smart Create popup, inline PC check, and ChatGPT subscription UI', () 
       }),
       'maker:list': [],
       'studio3d:pc-status': { lastCheck: sampleStudio3dPcCheck({ tier: 'mid-local' }) },
-      'studio3d:addon-status': midLocalAddon(false)
+      'studio3d:addon-status': midLocalAddon(false),
+      'studio3d:addon-install': { status: 'cancelled', addon: midLocalAddon(false) }
     })
+
+    function MiniShell() {
+      const { route, go, back } = useNav()
+      return (
+        <div>
+          <button type="button" onClick={() => go({ screen: 'about' })}>
+            Go away
+          </button>
+          <button type="button" onClick={() => back()}>
+            Go back
+          </button>
+          {route.screen === 'mod-maker' && <ModMakerScreen />}
+          {route.screen === 'studio3d' && (
+            <Studio3dScreen initialPrompt={route.initialPrompt} autoInstall3d={route.autoInstall3d} />
+          )}
+          <RouteSpy />
+        </div>
+      )
+    }
 
     render(
       <ApiProvider value={api}>
         <SessionProvider>
           <NavProvider initial={{ screen: 'mod-maker' }}>
-            <ModMakerScreen />
-            <RouteSpy />
+            <MiniShell />
           </NavProvider>
         </SessionProvider>
       </ApiProvider>
@@ -512,7 +531,16 @@ describe('Smart Create popup, inline PC check, and ChatGPT subscription UI', () 
 
     const dialog = await screen.findByTestId('create-local3d-dialog')
     await user.click(within(dialog).getByRole('button', { name: /Yes, download/i }))
-    expect(screen.getByTestId('route')).toHaveTextContent('"screen":"studio3d","autoInstall3d":true')
-    expect(api.calls.some((c) => c.channel === 'studio3d:addon-install')).toBe(false)
+
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.channel === 'studio3d:addon-install')).toHaveLength(1)
+    })
+    // Route must have stripped autoInstall3d after consuming it so Back never restarts the download.
+    expect(screen.getByTestId('route')).not.toHaveTextContent('autoInstall3d')
+
+    await user.click(screen.getByRole('button', { name: 'Go away' }))
+    await user.click(screen.getByRole('button', { name: 'Go back' }))
+    await screen.findByTestId('studio3d-addon-setup')
+    expect(api.calls.filter((c) => c.channel === 'studio3d:addon-install')).toHaveLength(1)
   })
 })

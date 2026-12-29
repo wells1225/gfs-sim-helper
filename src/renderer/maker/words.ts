@@ -116,6 +116,7 @@ export interface FailureCopy {
   showAskTyler: boolean
   showKeySetup?: boolean
   showChatGpt?: boolean
+  chatGptActionLabel?: string
 }
 
 export const BUILD_FAILURE_COPY: Readonly<Record<MakerBuildFailure, FailureCopy>> = {
@@ -226,7 +227,8 @@ export function buildFailureCopy(
           'Your ChatGPT plan reached its current usage limit. Wait for it to reset, switch to a Claude API key, or ask Tyler instead.',
         canRetry: false,
         showAskTyler: true,
-        showChatGpt: true
+        showChatGpt: true,
+        chatGptActionLabel: 'Open AI helpers'
       }
     }
     if (why === 'key-rejected') {
@@ -237,7 +239,8 @@ export function buildFailureCopy(
           'Your ChatGPT session stopped working. Sign in with ChatGPT again in AI helpers, or ask Tyler to help.',
         canRetry: false,
         showAskTyler: true,
-        showChatGpt: true
+        showChatGpt: true,
+        chatGptActionLabel: 'Sign in with ChatGPT'
       }
     }
     if (why === 'offline') {

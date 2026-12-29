@@ -97,6 +97,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   const [loadFailed, setLoadFailed] = useState(false)
   const [selectedProvider, setSelectedProvider] = useState<AssistProvider>('claude')
   const userPickedProviderRef = useRef(false)
+  const hadChatGptActiveRef = useRef(false)
   const [pcCheck, setPcCheck] = useState<Studio3dPcCheckResult | null>(null)
   const [addonStatus, setAddonStatus] = useState<Studio3dAddonStatus | null>(null)
   const [promptDismissed, setPromptDismissed] = useState<boolean>(() => isLocal3dPromptDismissed())
@@ -179,7 +180,14 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       if (fullRefreshSeqRef.current === fullSeq) {
         setStatus(nextStatus)
         if (!userPickedProviderRef.current) {
-          setSelectedProvider(nextStatus.defaultProvider ?? (nextStatus.planStatus === 'ready' ? 'chatgpt' : 'claude'))
+          const nextDefault =
+            nextStatus.defaultProvider ?? (nextStatus.planStatus === 'ready' ? 'chatgpt' : 'claude')
+          if (nextDefault === 'chatgpt') {
+            hadChatGptActiveRef.current = true
+            setSelectedProvider('chatgpt')
+          } else if (!hadChatGptActiveRef.current) {
+            setSelectedProvider(nextDefault)
+          }
         }
       }
       if (listSeqRef.current !== seq) return null
@@ -252,9 +260,9 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   }, [api, isInstallingOrUndoing])
 
   const planReady = status?.planStatus === 'ready'
-  // Keep an explicit ChatGPT choice even if the session drops on refresh, so it never silently flips to Claude.
+  // Keep ChatGPT selected once active or chosen even if the session drops on refresh, so it never silently flips to Claude.
   const activeProvider: AssistProvider =
-    selectedProvider === 'chatgpt' && (planReady || userPickedProviderRef.current)
+    selectedProvider === 'chatgpt' && (planReady || userPickedProviderRef.current || hadChatGptActiveRef.current)
       ? 'chatgpt'
       : selectedProvider === 'claude'
         ? 'claude'

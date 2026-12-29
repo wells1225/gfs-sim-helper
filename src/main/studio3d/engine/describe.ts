@@ -112,8 +112,6 @@ function blockedMessage(provider: AssistProvider): string {
 }
 const MESSAGES = {
   sandboxOff: 'Making things from your words can’t run safely on this PC, so it’s turned off. Pictures still work.',
-  noScript: 'Claude didn’t send back something Sims Helper could build. Try describing it a little differently.',
-  blocked: 'Claude’s plan used something Sims Helper doesn’t allow, so nothing was built. Try describing it a little differently.',
   busy: 'Sims Helper is still making your last creation. Wait for it to finish, then try again.',
   notSaved: 'Sims Helper could not save your creation. Try again in a moment.',
   stopped: 'Stopped. Nothing more was made or spent.',
