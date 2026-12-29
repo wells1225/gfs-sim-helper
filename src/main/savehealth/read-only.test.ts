@@ -279,6 +279,32 @@ describe('Tier 1a Save Health series, size notes, .ver health, odd names, and cl
     }
   )
 
+  it('ignores broken copies both as backup evidence and as a baseline for save-size warnings', async () => {
+    const name = 'Slot_00000002.save'
+    const savedAt = '2026-12-06T12:00:00.000Z'
+    const current = { name, bytes: 12_000_000, savedAt, sha256: 'a'.repeat(64) }
+    const older = { ...current, bytes: 80_000_000, savedAt: '2026-12-05T12:00:00.000Z' }
+    const { port } = makeStrictPort({ [name]: fakeStat(current.bytes, savedAt) })
+    const copies = [current, older].map((row, i) =>
+      makeCopy({ id: 'broken-' + i, at: row.savedAt, saves: [row], status: 'broken' })
+    )
+    const input = { folderPath: '/sims', inOneDrive: false, gameRunning: 'not-running', fs: port } as const
+    const report = await readSaveHealth({ ...input, copies })
+    expect(toSaveFactSlots(report)[0]?.copies).toBeUndefined()
+    expect(report).toMatchObject({
+      status: 'done',
+      slots: [{ series: [{ source: 'live', copyId: null, gameVersion: null }], sizeNotes: [] }]
+    })
+
+    const checked = makeCopy({ id: 'checked', at: savedAt, saves: [current], gameVersion: '1.130.1' })
+    const mixed = await readSaveHealth({ ...input, copies: [...copies, checked] })
+    expect(toSaveFactSlots(mixed)[0]?.copies).toEqual([{ bytes: current.bytes, modifiedAt: savedAt }])
+    expect(mixed).toMatchObject({
+      status: 'done',
+      slots: [{ series: [{ source: 'live', copyId: checked.id, gameVersion: checked.gameVersion }], sizeNotes: [] }]
+    })
+  })
+
   it('combines live + .ver0..4 + save-copy rows newest first, de-duplicating by (savedAt, bytes)', async () => {
     const { port } = makeStrictPort({
       'Slot_00000002.save': fakeStat(20_000_000, '2026-12-06T12:00:00.000Z'),
