@@ -48,7 +48,7 @@ function comparePointsNewestFirst(a: SaveSeriesPoint, b: SaveSeriesPoint): numbe
 }
 
 /**
- * Combines live save, `.ver0..4` files, and matching passed-in `SaveCopy` rows for one slot
+ * Combines live save, `.ver0..4` files, and matching checked `SaveCopy` rows for one slot
  * into a newest-first series de-duplicated by `(savedAt, bytes)` (v100-fable-07 §3.2a).
  */
 export function buildSlotSeries(listed: ListedSlotFiles, copies: readonly SaveCopy[]): SaveSeriesPoint[] {
@@ -84,6 +84,8 @@ export function buildSlotSeries(listed: ListedSlotFiles, copies: readonly SaveCo
   }
 
   for (const copy of copies) {
+    // Filter before de-duplication so a broken manifest can't label a live point as backed up.
+    if (copy.status !== 'checked') continue
     for (const row of copy.saves) {
       if (slotFromFileName(row.name) !== listed.slot) continue
       const savedAt = normalizeIso(row.savedAt)
