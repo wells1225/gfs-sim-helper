@@ -296,6 +296,7 @@ export function BuildModCard({
 
   if (buildStep.phase === 'preview') {
     const { eligibility } = buildStep.preview
+    const isSubPreview = buildStep.preview.isSubscription === true || buildStep.preview.provider === 'chatgpt'
     return (
       <Card className="gap-4 p-5">
         <CardHeader className="gap-2 p-0">
@@ -306,9 +307,15 @@ export function BuildModCard({
                 Personal names and folder paths are removed first. Open the exact message below to see every word.
               </CardDescription>
             </div>
-            <Badge variant="secondary" className="shrink-0 tabular-nums">
-              Up to {formatDollars(buildStep.preview.estimatedMaxCents)}
-            </Badge>
+            {isSubPreview ? (
+              <Badge variant="info" className="shrink-0">
+                ChatGPT subscription
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className="shrink-0 tabular-nums">
+                Up to {formatDollars(buildStep.preview.estimatedMaxCents)}
+              </Badge>
+            )}
           </div>
         </CardHeader>
 

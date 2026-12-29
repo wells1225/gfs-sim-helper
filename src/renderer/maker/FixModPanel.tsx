@@ -92,11 +92,14 @@ export function FixModPanel({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {state.phase === 'preview' && (
-              <Badge variant="secondary" className="tabular-nums">
-                Up to {formatDollars(state.preview.estimatedMaxCents)}
-              </Badge>
-            )}
+            {state.phase === 'preview' &&
+              (state.preview.isSubscription === true || state.preview.provider === 'chatgpt' ? (
+                <Badge variant="info">ChatGPT subscription</Badge>
+              ) : (
+                <Badge variant="secondary" className="tabular-nums">
+                  Up to {formatDollars(state.preview.estimatedMaxCents)}
+                </Badge>
+              ))}
             <Button
               variant="ghost"
               size="icon"

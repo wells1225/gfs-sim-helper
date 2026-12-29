@@ -6,6 +6,7 @@ import {
   CircleDashed,
   Cpu,
   ExternalLink,
+  KeyRound,
   LoaderCircle,
   Monitor,
   RefreshCw,
@@ -223,7 +224,7 @@ export function ProvidersScreen() {
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <CardTitle>ChatGPT</CardTitle>
-                    <Badge variant="info">Personal plan</Badge>
+                    <Badge variant="info">Subscription plan</Badge>
                   </div>
                 </div>
                 <Badge key={effectivePlan} variant={badgeMeta.variant} className="assist-status-swap">
@@ -232,8 +233,8 @@ export function ProvidersScreen() {
                 </Badge>
               </div>
               <CardDescription>
-                Eligible Plus and Pro accounts can use their plan allowance or available credits. No OpenAI API key is
-                needed.
+                Eligible Plus and Pro subscriptions can use their plan allowance or available credits in Ask for help
+                and Create. No OpenAI API key or separate dollar estimate is needed.
               </CardDescription>
             </CardHeader>
 
@@ -421,6 +422,7 @@ export function ProvidersScreen() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="font-medium text-foreground">Claude</p>
+                            <Badge variant="outline">API key</Badge>
                             <Badge variant={claudeStatusVariant}>
                               {claudeAvailable && <CheckCircle2 aria-hidden="true" />}
                               {claudeStatusLabel}
@@ -429,15 +431,21 @@ export function ProvidersScreen() {
                           <p className="text-sm text-muted-foreground">Anthropic API</p>
                         </div>
                       </div>
-                      {claudeAvailable && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => go({ screen: 'ask-for-help', provider: 'claude' })}
-                        >
-                          Ask Claude <ArrowRight aria-hidden="true" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" onClick={() => go({ screen: 'key-setup' })}>
+                          <KeyRound className="size-3.5" aria-hidden="true" />
+                          {claudeAvailable ? 'Manage API key' : 'Set up API key'}
                         </Button>
-                      )}
+                        {claudeAvailable && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => go({ screen: 'ask-for-help', provider: 'claude' })}
+                          >
+                            Ask Claude <ArrowRight aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     <div className="mt-2 border-t border-border/60 pt-1.5">
                       <ExpandablePanel

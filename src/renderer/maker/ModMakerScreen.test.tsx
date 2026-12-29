@@ -150,7 +150,12 @@ describe('ModMakerScreen', () => {
     expect(open).toHaveAccessibleDescription(/nothing is sent or charged when you open it/i)
     await user.click(open)
     expect(JSON.parse(screen.getByTestId('route').textContent!)).toEqual({ screen: 'studio3d', initialPrompt: idea })
-    expect(api.calls.map((call) => call.channel)).toEqual(['maker:status', 'maker:list'])
+    expect(api.calls.map((call) => call.channel)).toEqual([
+      'maker:status',
+      'maker:list',
+      'studio3d:pc-status',
+      'studio3d:addon-status'
+    ])
   })
 
   it('offers optional PC setup separately without starting a check or download', async () => {
@@ -158,7 +163,12 @@ describe('ModMakerScreen', () => {
     const { api } = renderMaker({ 'maker:status': sampleMakerStatus({ keyStatus: 'not-set' }) })
     await user.click(await screen.findByRole('button', { name: 'Optional PC setup' }))
     expect(screen.getByTestId('route')).toHaveTextContent('"screen":"setup-wizard"')
-    expect(api.calls.map((call) => call.channel)).toEqual(['maker:status', 'maker:list'])
+    expect(api.calls.map((call) => call.channel)).toEqual([
+      'maker:status',
+      'maker:list',
+      'studio3d:pc-status',
+      'studio3d:addon-status'
+    ])
   })
 
   it('keeps both destinations disabled if the desktop bridge is unavailable', () => {

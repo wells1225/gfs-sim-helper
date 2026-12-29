@@ -1,6 +1,7 @@
-import { AlertTriangle, Info, KeyRound, RefreshCw, Send, Wallet } from 'lucide-react'
+import { AlertTriangle, Info, KeyRound, RefreshCw, Send, Sparkles, Wallet } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { MakerStatus } from '../../shared/model.ts'
+import type { AssistProvider, MakerStatus } from '../../shared/model.ts'
+import { ProviderSelect, type ProviderOption } from '../assist/ProviderSelect.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
@@ -10,19 +11,53 @@ import { formatDollars } from './words.ts'
 
 export interface BudgetHeaderProps {
   status: MakerStatus | null
+  activeProvider: AssistProvider
+  isSubscription: boolean
   busy: boolean
   children?: ReactNode
+  onProviderChange?(provider: AssistProvider): void
   onRefresh(): void
+  onOpenChatGpt?(): void
   onOpenKeySetup(): void
   onAskTyler(): void
 }
 
-export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup, onAskTyler }: BudgetHeaderProps) {
+export function BudgetHeader({
+  status,
+  activeProvider,
+  isSubscription,
+  busy,
+  children,
+  onProviderChange,
+  onRefresh,
+  onOpenChatGpt,
+  onOpenKeySetup,
+  onAskTyler
+}: BudgetHeaderProps) {
   const budget = status?.budget ?? null
+  const planReady = status?.planStatus === 'ready'
+  const claudeReady = status?.keyStatus === 'set'
   const usedPercent =
     budget && budget.monthlyCapCents > 0
       ? Math.min(100, Math.round((budget.monthlySpentCents / budget.monthlyCapCents) * 100))
       : 0
+
+  const providerOptions: ProviderOption[] = [
+    {
+      value: 'chatgpt',
+      name: 'ChatGPT',
+      subtitle: 'Subscription plan · No separate API estimate',
+      statusText: planReady ? 'Ready' : 'Sign in first',
+      disabled: !planReady
+    },
+    {
+      value: 'claude',
+      name: 'Claude',
+      subtitle: 'Anthropic API key · Metered billing',
+      statusText: claudeReady ? 'Ready' : 'Not set up',
+      disabled: !claudeReady
+    }
+  ]
 
   return (
     <div className="flex flex-col gap-4">
@@ -30,8 +65,9 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h1 className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight text-foreground">Make a mod</h1>
           <p className="text-[0.9375rem] text-muted-foreground">
-            AI gameplay mods need a separate Claude API key and can cost money. Sims Helper checks each mod for
-            safety and makes a backup before installing.
+            {planReady
+              ? 'AI gameplay mods can use your ChatGPT subscription or a separate Claude API key. Sims Helper checks each mod for safety and makes a backup before installing.'
+              : 'AI gameplay mods need a ChatGPT subscription or a separate Claude API key and can cost money. Sims Helper checks each mod for safety and makes a backup before installing.'}
           </p>
         </div>
 
@@ -43,7 +79,29 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
 
       {children}
 
-      {budget && !budget.damaged && (
+      {planReady && onProviderChange && (
+        <Card className="gap-3 px-4 py-3.5" data-testid="maker-provider-card">
+          <ProviderSelect
+            label="AI helper for Make a mod"
+            value={activeProvider}
+            options={providerOptions}
+            disabled={busy}
+            onChange={onProviderChange}
+          />
+          {isSubscription && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>Using your ChatGPT subscription. No separate API cost estimates or spending caps apply.</span>
+              {onOpenChatGpt && (
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={onOpenChatGpt}>
+                  AI helpers
+                </Button>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {!isSubscription && budget && !budget.damaged && (
         <Card className="gap-3 px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-foreground tabular-nums">
@@ -60,7 +118,7 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         </Card>
       )}
 
-      {budget?.damaged && (
+      {!isSubscription && budget?.damaged && (
         <Alert variant="warn">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -81,16 +139,22 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         </Alert>
       )}
 
-      {status && !status.budget.damaged && status.keyStatus === 'not-set' && (
+      {status && !planReady && !status.budget.damaged && status.keyStatus === 'not-set' && (
         <Alert variant="info">
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div className="flex flex-1 flex-col gap-2">
               <AlertTitle>No Claude API key on this PC</AlertTitle>
               <AlertDescription>
-                Tyler can add a key, or you can send him your idea instead.
+                Sign in with ChatGPT, let Tyler add an API key, or send him your idea instead.
               </AlertDescription>
               <div className="flex flex-wrap items-center gap-2">
+                {onOpenChatGpt && (
+                  <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                    <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                    Sign in with ChatGPT
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                   <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Open Key Setup
@@ -105,7 +169,7 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         </Alert>
       )}
 
-      {status && !status.budget.damaged && status.keyStatus === 'encryption-unavailable' && (
+      {status && !planReady && !status.budget.damaged && status.keyStatus === 'encryption-unavailable' && (
         <Alert variant="warn">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -125,7 +189,7 @@ export function BudgetHeader({ status, busy, children, onRefresh, onOpenKeySetup
         </Alert>
       )}
 
-      {status && !status.budget.damaged && status.keyStatus === 'set' && status.budget.monthlyCapReached && (
+      {status && !isSubscription && !status.budget.damaged && status.keyStatus === 'set' && status.budget.monthlyCapReached && (
         <Alert variant="info">
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
