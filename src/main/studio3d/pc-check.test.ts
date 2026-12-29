@@ -19,7 +19,7 @@ import type { Host, NvidiaGpuProbe } from '../locate/host.ts'
 import { resetModFolderRoot } from '../requests/mod-folder.ts'
 import { createContext } from '../services.ts'
 import type { Studio3dAddonResult, Studio3dAddonStatus, Studio3dComponentStatus } from '../../shared/model.ts'
-import { reportAddonOutcome, studio3dHandlers } from './handlers.ts'
+import { reportAddonOutcome, runStartupPcCheck, studio3dHandlers } from './handlers.ts'
 import {
   ADDON_OUTCOME_COMPONENT_IDS,
   ADDON_OUTCOME_COMPONENT_STATES,
@@ -625,5 +625,46 @@ describe('studio3d install outcome in the PC report', () => {
     expect(await readdir(env.modFolder)).toEqual([])
     const throwingClock = { ...env.ctx, clock: { now: () => { throw new Error('clock') } } } as unknown as typeof env.ctx
     await expect(reportAddonOutcome(throwingClock, outcome, env.probeDeps)).resolves.toBeUndefined()
+  })
+
+  it('runStartupPcCheck caches local specs silently without writing pc-reports/ even when Drive is connected, and pc-status awaits it', async () => {
+    const env = await makeTempEnv({ connectModFolder: true })
+
+    let releaseDisk!: (gb: number) => void
+    let markDiskStarted!: () => void
+    const diskStarted = new Promise<void>((resolve) => {
+      markDiskStarted = resolve
+    })
+    const slowDeps: PcProbeDeps = {
+      ...env.probeDeps,
+      freeDiskGB: () => {
+        markDiskStarted()
+        return new Promise<number>((resolve) => {
+          releaseDisk = resolve
+        })
+      }
+    }
+
+    const startupPromise = runStartupPcCheck(env.ctx, slowDeps)
+    const statusPromise = env.handlers['studio3d:pc-status']()
+
+    // Wait until the hardware probe enters freeDiskGB, then release it and verify pc-status waited.
+    await diskStarted
+    releaseDisk(142.5)
+    const [startupResult, status] = await Promise.all([startupPromise, statusPromise])
+    expect(startupResult?.tier).toBe('mid-local')
+    expect(status.lastCheck).toEqual(startupResult)
+
+    // Strictly local-only: nothing written to Sims Helper Mods/pc-reports/
+    expect(await readdir(env.modFolder)).toEqual([])
+
+    // Subsequent localOnly studio3d:pc-check also writes nothing to Sims Helper Mods/
+    const localAgain = await env.handlers['studio3d:pc-check']({ localOnly: true })
+    expect(localAgain.tier).toBe('mid-local')
+    expect(await readdir(env.modFolder)).toEqual([])
+
+    // Explicit non-local check still writes one deduplicated pc-report because startup never reported it.
+    await env.handlers['studio3d:pc-check']()
+    expect(await readdir(join(env.modFolder, 'pc-reports'))).toHaveLength(1)
   })
 })

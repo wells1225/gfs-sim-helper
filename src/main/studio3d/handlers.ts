@@ -44,6 +44,9 @@ function stateLock(stateDir: string): object {
   return lock
 }
 
+/** Tracks an in-flight silent startup PC check per stateDir so pc-status / addon-status can await it without racing. */
+const startupChecks = new Map<string, Promise<Studio3dPcCheckResult | null>>()
+
 function isValidRecommendedItem(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const item = value as Record<string, unknown>
@@ -183,54 +186,91 @@ export async function reportAddonOutcome(
   }
 }
 
-export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Handlers<Studio3dChannel> {
-  const checkLock = stateLock(ctx.paths.stateDir)
+async function performPcCheck(
+  ctx: AppContext,
+  probeDeps: PcProbeDeps | undefined,
+  localOnly: boolean
+): Promise<Studio3dPcCheckResult> {
+  return oneAtATime(stateLock(ctx.paths.stateDir), async () => {
+    const now = ctx.clock.now()
+    const evaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
+    const prev = await readStoredPcCheck(ctx.paths.stateDir)
 
+    let reportedFingerprint = prev?.reportedFingerprint ?? null
+    let lastReportId = prev?.lastReportId ?? null
+
+    if (!localOnly && reportedFingerprint !== evaluation.fingerprint) {
+      try {
+        const reportId = await writePcReport(ctx, now, evaluation)
+        if (reportId !== null) {
+          reportedFingerprint = evaluation.fingerprint
+          lastReportId = reportId
+        }
+      } catch {
+        // Never fail her PC check UI if the shared Drive folder is unavailable or refused.
+      }
+    }
+
+    const nextState: StoredPcCheckState = {
+      format: 1,
+      fingerprint: evaluation.fingerprint,
+      reportedFingerprint,
+      lastReportId,
+      checkedAt: evaluation.checkedAt,
+      result: evaluation.result,
+      ...(prev?.reportedAddonOutcome ? { reportedAddonOutcome: prev.reportedAddonOutcome } : {})
+    }
+
+    try {
+      await writeStoredPcCheck(ctx, nextState)
+    } catch {
+      // Best-effort state persistence; still return the completed check result.
+    }
+
+    return evaluation.result
+  })
+}
+
+/**
+ * Silent, strictly local-only hardware probe run once on app startup.
+ * Never touches Mods/, Saves/, or Tray/, never downloads anything, and never writes shared pc-reports/ files.
+ */
+export function runStartupPcCheck(
+  ctx: AppContext,
+  probeDeps?: PcProbeDeps
+): Promise<Studio3dPcCheckResult | null> {
+  const existing = startupChecks.get(ctx.paths.stateDir)
+  if (existing) return existing
+  const pending = performPcCheck(ctx, probeDeps, true)
+    .catch(() => null)
+    .finally(() => {
+      if (startupChecks.get(ctx.paths.stateDir) === pending) {
+        startupChecks.delete(ctx.paths.stateDir)
+      }
+    })
+  startupChecks.set(ctx.paths.stateDir, pending)
+  return pending
+}
+
+/** Waits for an in-flight startup PC check (if one was launched) before reading cached tier status. */
+export async function waitForStartupPcCheck(stateDir: string): Promise<void> {
+  const pending = startupChecks.get(stateDir)
+  if (pending) {
+    await pending.catch(() => null)
+  }
+}
+
+export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Handlers<Studio3dChannel> {
   return {
     async 'studio3d:pc-status'(): Promise<Studio3dPcStatus> {
+      await waitForStartupPcCheck(ctx.paths.stateDir)
       const stored = await readStoredPcCheck(ctx.paths.stateDir)
       return { lastCheck: stored?.result ?? null }
     },
 
-    'studio3d:pc-check'(): Promise<Studio3dPcCheckResult> {
-      return oneAtATime(checkLock, async () => {
-        const now = ctx.clock.now()
-        const evaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
-        const prev = await readStoredPcCheck(ctx.paths.stateDir)
-
-        let reportedFingerprint = prev?.reportedFingerprint ?? null
-        let lastReportId = prev?.lastReportId ?? null
-
-        if (reportedFingerprint !== evaluation.fingerprint) {
-          try {
-            const reportId = await writePcReport(ctx, now, evaluation)
-            if (reportId !== null) {
-              reportedFingerprint = evaluation.fingerprint
-              lastReportId = reportId
-            }
-          } catch {
-            // Never fail her PC check UI if the shared Drive folder is unavailable or refused.
-          }
-        }
-
-        const nextState: StoredPcCheckState = {
-          format: 1,
-          fingerprint: evaluation.fingerprint,
-          reportedFingerprint,
-          lastReportId,
-          checkedAt: evaluation.checkedAt,
-          result: evaluation.result,
-          ...(prev?.reportedAddonOutcome ? { reportedAddonOutcome: prev.reportedAddonOutcome } : {})
-        }
-
-        try {
-          await writeStoredPcCheck(ctx, nextState)
-        } catch {
-          // Best-effort state persistence; still return the completed check result.
-        }
-
-        return evaluation.result
-      })
+    'studio3d:pc-check'(req): Promise<Studio3dPcCheckResult> {
+      const localOnly = Boolean(req && typeof req === 'object' && (req as { localOnly?: unknown }).localOnly === true)
+      return performPcCheck(ctx, probeDeps, localOnly)
     }
   }
 }

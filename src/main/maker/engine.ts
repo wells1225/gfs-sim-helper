@@ -3,6 +3,7 @@
 // the budget before it is made and settled once after, billed unless the call surely never reached Anthropic.
 import { randomBytes } from 'node:crypto'
 import type {
+  AssistProvider,
   MakerAskTylerReason,
   MakerBudgetSummary,
   MakerBuildFailure,
@@ -13,6 +14,8 @@ import type {
   MakerModFileSpec,
   MakerProject
 } from '../../shared/model.ts'
+import { planState, type PlanSource } from '../assist/plan.ts'
+import { generateWithPlan } from '../assist/plan-generate.ts'
 import type { AppContext, MakerMessage, MakerReply } from '../ports.ts'
 import { truncateCodePoints } from '../requests/names.ts'
 import {
@@ -88,6 +91,7 @@ interface BuildPreviewHeld {
   request: string
   system: string
   userText: string
+  provider: AssistProvider
   eligibility: MakerEligibility
 }
 
@@ -96,6 +100,7 @@ interface FixPreviewHeld {
   version: number
   system: string
   userText: string
+  provider: AssistProvider
   /** What was in Mods when she saw the preview: the fix is sent only while it still is. */
   canonicalSimsFolder: string
   activeVersion: number | null
@@ -169,7 +174,7 @@ function settleOutcome(reply: MakerReply): { billed: false } | { billed: true; u
   return reply.usage === undefined ? { billed: true } : { billed: true, usage: reply.usage }
 }
 
-export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngine {
+export function createMakerEngine(ctx: AppContext, store: MakerStore, plan?: PlanSource): MakerEngine {
   const budgetDeps: BudgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
   const buildPreviews = new Held<BuildPreviewHeld>()
   const fixPreviews = new Held<FixPreviewHeld>()
@@ -178,6 +183,22 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
   const now = (): string => ctx.clock.now().toISOString()
   const budgetNow = async (): Promise<MakerBudgetSummary> => (await readBudgetSummary(budgetDeps)).summary
 
+  async function resolveProvider(req: unknown): Promise<AssistProvider> {
+    const asked = field(req, 'provider')
+    if (asked === 'chatgpt' || asked === 'claude') return asked
+    if (plan && (await planState(await plan)) === 'ready') return 'chatgpt'
+    return 'claude'
+  }
+
+  async function planEligibility(): Promise<AskTyler | null> {
+    if (plan && (await planState(await plan)) === 'ready') return null
+    return {
+      kind: 'ask-tyler',
+      why: 'no-key',
+      message: 'Sign in with ChatGPT in AI helpers, add a Claude API key, or send this idea to Tyler instead.'
+    }
+  }
+
   async function keyEligibility(): Promise<AskTyler | null> {
     const status = await ctx.keyStore.status().catch(() => 'not-set' as const)
     if (status === 'not-set') return askTyler('no-key')
@@ -185,7 +206,15 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
     return null
   }
 
-  async function eligibilityFor(projectId: string, estimatedMaxCents: number): Promise<MakerEligibility> {
+  async function eligibilityFor(
+    projectId: string,
+    estimatedMaxCents: number,
+    provider: AssistProvider
+  ): Promise<MakerEligibility> {
+    if (provider === 'chatgpt') {
+      const blocked = await planEligibility()
+      return blocked ?? { kind: 'ok' }
+    }
     const key = await keyEligibility()
     if (key !== null) return key
     const { summary, projectSpentCents } = await readBudgetSummary(budgetDeps, projectId)
@@ -325,6 +354,34 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
 
   type Reserved = { kind: 'reserved'; message: MakerMessage; reservation: BudgetReservation }
 
+  /** Calls the connected ChatGPT subscription without reserving or deducting Claude API budget. */
+  async function callPlan(projectId: string, system: string, userText: string): Promise<Sent> {
+    const budget = await budgetNow()
+    const reply = await generateWithPlan(await plan, { system, user: userText })
+    if (reply.status === 'failed') {
+      if (reply.why === 'plan-access') {
+        const detail = 'Your ChatGPT session needs to be reconnected in AI helpers.'
+        return { kind: 'answer', result: { status: 'failed', projectId, why: 'key-rejected', detail, budget }, detail }
+      }
+      if (reply.why === 'limit-reached') {
+        const detail = 'Your ChatGPT plan reached its usage limit for now. Check ChatGPT usage or try again later.'
+        return { kind: 'answer', result: { status: 'failed', projectId, why: 'limit-reached', detail, budget }, detail }
+      }
+      if (reply.why === 'offline') {
+        const detail = 'Sims Helper could not reach ChatGPT. Check your internet connection and try again.'
+        return { kind: 'answer', result: { status: 'failed', projectId, why: 'offline', detail, budget }, detail }
+      }
+      const detail = 'Something went wrong while making the mod with ChatGPT. Try again later.'
+      return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail, budget }, detail }
+    }
+    const parsed = parseMakerModelResponse(reply.text)
+    if (!parsed.ok) {
+      const detail = `ChatGPT did not send back a mod Sims Helper could read. (${parsed.detail})`
+      return { kind: 'answer', result: { status: 'failed', projectId, why: 'invalid-output', detail, budget }, detail }
+    }
+    return { kind: 'payload', payload: parsed.payload, budget }
+  }
+
   /** The first half of a paid call: the key check and the reservation. Nothing is sent yet. */
   async function reserve(projectId: string, system: string, userText: string): Promise<Reserved | Extract<Sent, { kind: 'answer' }>> {
     const key = await keyEligibility()
@@ -440,19 +497,23 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         while (minted.size > MINTED_KEPT) minted.delete(minted.keys().next().value!)
       }
 
+      const provider = await resolveProvider(req)
+      const isSubscription = provider === 'chatgpt'
       const game = await gatherGameFacts(ctx)
       const system = buildMakerSystemPrompt()
       const userText = buildMakerUserPrompt({ redactedPrompt: request, gameVersion: game.version, packs: game.packs })
-      const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
+      const estimatedMaxCents = isSubscription
+        ? 0
+        : estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
 
       const classified = classifyMakerPrompt(request)
       const eligibility: MakerEligibility = classified.supported
-        ? await eligibilityFor(projectId, estimatedMaxCents)
+        ? await eligibilityFor(projectId, estimatedMaxCents, provider)
         : { kind: 'ask-tyler', why: classified.why, message: classified.message }
 
       const id = ctx.newId()
-      buildPreviews.put(id, { projectId, request, system, userText, eligibility })
-      return { id, projectId, text: userText, eligibility, estimatedMaxCents }
+      buildPreviews.put(id, { projectId, request, system, userText, provider, eligibility })
+      return { id, projectId, text: userText, provider, isSubscription, eligibility, estimatedMaxCents }
     },
 
     async build(req) {
@@ -474,8 +535,10 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         if (got.stored !== null && got.stored.payload !== null) {
           return { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }
         }
-        const key = await keyEligibility()
-        if (key !== null) return { status: 'ask-tyler', projectId, why: key.why, message: key.message, budget: await budgetNow() }
+        const authBlocked = held.provider === 'chatgpt' ? await planEligibility() : await keyEligibility()
+        if (authBlocked !== null) {
+          return { status: 'ask-tyler', projectId, why: authBlocked.why, message: authBlocked.message, budget: await budgetNow() }
+        }
         // The draft, with the words this build sends, is saved before a cent is reserved: after a crash, the same
         // idea finds it again, and nothing is spent on a build that could not be saved.
         const persisted = await store.update(projectId, (current) => {
@@ -490,8 +553,13 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         if (!persisted.ok) return { status: 'failed', projectId, why: 'error', detail: CANNOT_SAVE, budget: await budgetNow() }
         const draft = persisted.stored
 
-        const reserved = await reserve(projectId, held.system, held.userText)
-        const sent = reserved.kind === 'answer' ? reserved : await call(projectId, reserved)
+        let sent: Sent
+        if (held.provider === 'chatgpt') {
+          sent = await callPlan(projectId, held.system, held.userText)
+        } else {
+          const reserved = await reserve(projectId, held.system, held.userText)
+          sent = reserved.kind === 'answer' ? reserved : await call(projectId, reserved)
+        }
         if (sent.kind === 'answer') {
           if (sent.detail !== null) await recordFailure(projectId, draft, sent.detail)
           return sent.result
@@ -585,8 +653,12 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
       })
       // What she sees is exactly what is sent, and nothing private in it is ever kept or sent.
       if (hasPrivacyLeak(userText, userNames)) return null
-      const estimatedMaxCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
-      const eligibility = await eligibilityFor(projectId, estimatedMaxCents)
+      const provider = await resolveProvider(req)
+      const isSubscription = provider === 'chatgpt'
+      const estimatedMaxCents = isSubscription
+        ? 0
+        : estimateMaxCostCents(MAKER_DEFAULT_MODEL, system.length + userText.length, MAKER_MAX_OUTPUT_TOKENS)
+      const eligibility = await eligibilityFor(projectId, estimatedMaxCents, provider)
 
       const id = ctx.newId()
       fixPreviews.put(id, {
@@ -594,11 +666,12 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         version: stored.project.version,
         system,
         userText,
+        provider,
         canonicalSimsFolder: install.canonicalSims,
         activeVersion: install.activeVersion,
         activeManifestKey: installManifestKey(install)
       })
-      return { id, projectId, logFile: safeLogLabel, text: userText, eligibility, estimatedMaxCents }
+      return { id, projectId, logFile: safeLogLabel, text: userText, provider, isSubscription, eligibility, estimatedMaxCents }
     },
 
     async fix(req) {
@@ -609,23 +682,42 @@ export function createMakerEngine(ctx: AppContext, store: MakerStore): MakerEngi
         // The last look at the project and at Mods, and the reservation, run as one safety action: an Undo in
         // History or another fix waits until the money is committed for what she saw, or runs first and the
         // preview expires. The lock is let go before the call, so a slow reply never holds up Undo.
-        const reserved = await oneAtATime(ctx, async (): Promise<Reserved | Extract<Sent, { kind: 'answer' }>> => {
-          const got = await store.get(projectId)
-          if (!got.ok) return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }, detail: null }
-          // A preview of an older version is not sent: the mod in it is not the mod as it is now. Nor is one of a mod
-          // that changed in Mods since (an Undo in History, say).
-          if (
-            got.stored === null ||
-            got.stored.payload === null ||
-            got.stored.project.version !== held.version ||
-            !(await sameInstallAsPreview(got.stored, held))
-          ) {
-            return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }, detail: null }
+        const reserved = await oneAtATime(
+          ctx,
+          async (): Promise<Reserved | { kind: 'plan-ready' } | Extract<Sent, { kind: 'answer' }>> => {
+            const got = await store.get(projectId)
+            if (!got.ok) return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: CANNOT_READ, budget: await budgetNow() }, detail: null }
+            // A preview of an older version is not sent: the mod in it is not the mod as it is now. Nor is one of a mod
+            // that changed in Mods since (an Undo in History, say).
+            if (
+              got.stored === null ||
+              got.stored.payload === null ||
+              got.stored.project.version !== held.version ||
+              !(await sameInstallAsPreview(got.stored, held))
+            ) {
+              return { kind: 'answer', result: { status: 'failed', projectId, why: 'error', detail: EXPIRED, budget: await budgetNow() }, detail: null }
+            }
+            if (held.provider === 'chatgpt') {
+              const authBlocked = await planEligibility()
+              if (authBlocked !== null) {
+                return {
+                  kind: 'answer',
+                  result: { status: 'ask-tyler', projectId, why: authBlocked.why, message: authBlocked.message, budget: await budgetNow() },
+                  detail: null
+                }
+              }
+              return { kind: 'plan-ready' }
+            }
+            return await reserve(projectId, held.system, held.userText)
           }
-          return await reserve(projectId, held.system, held.userText)
-        })
+        )
 
-        const sent = reserved.kind === 'answer' ? reserved : await call(projectId, reserved)
+        const sent =
+          reserved.kind === 'answer'
+            ? reserved
+            : reserved.kind === 'plan-ready'
+              ? await callPlan(projectId, held.system, held.userText)
+              : await call(projectId, reserved)
         if (sent.kind === 'answer') {
           if (sent.detail !== null) await recordFailure(projectId, null, sent.detail)
           return sent.result

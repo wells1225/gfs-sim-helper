@@ -788,6 +788,8 @@ export type MakerEligibility =
 
 export interface MakerStatus {
   keyStatus: KeyStatus
+  planStatus?: PlanState
+  defaultProvider?: AssistProvider
   budget: MakerBudgetSummary
   canBuild: boolean
 }
@@ -796,6 +798,8 @@ export interface MakerBuildPreview {
   id: string
   projectId: string // stable draft id so retrying a failed initial build stays under the same per-mod cap
   text: string // redacted preview of what will be sent
+  provider?: AssistProvider
+  isSubscription?: boolean
   eligibility: MakerEligibility
   estimatedMaxCents: number
 }
@@ -821,6 +825,8 @@ export interface MakerFixPreview {
   projectId: string
   logFile: string
   text: string // redacted traceback + mod context that will be sent
+  provider?: AssistProvider
+  isSubscription?: boolean
   eligibility: MakerEligibility
   estimatedMaxCents: number
 }
@@ -1185,6 +1191,7 @@ export interface Studio3dCreateRequest {
   archetype: Studio3dArchetype
   title?: string
   prompt?: string // 'describe'
+  provider?: AssistProvider // 'describe': ChatGPT subscription or Claude API key
   imagePng?: Uint8Array // 'picture' and 'photo': re-encoded by the renderer
   projectId?: string // remaking an existing project keeps it under the same per-creation cap
   swatches?: Studio3dSwatchSpec[] // PR 3D-9: add color variants to an existing project (projectId set)
@@ -1203,6 +1210,8 @@ export interface Studio3dCreatePreview {
   projectId: string
   text: string // redacted: what will be sent to Claude, or that nothing leaves the PC
   sendsToClaude: boolean // false for 'picture', 'photo' and 'modular' by default
+  provider?: AssistProvider
+  isSubscription?: boolean
   eligibility: Studio3dEligibility
   estimatedMaxCents: number
 }
