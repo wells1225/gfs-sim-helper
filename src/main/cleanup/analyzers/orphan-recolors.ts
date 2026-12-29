@@ -213,7 +213,7 @@ function offResult(why: Extract<CcCheckState, { state: 'off' }>['why'], mayNeedS
  * - G7: Requires non-empty matching `eaIndex.gameVersion === gameVersion`
  * - Requires a complete scan in which every package was read successfully
  * - Defense-in-depth: skips any item whose non-zero mesh ref matches `eaIndex.tables` or a Mods mesh
- * - Only fully decoded packages with every item confirmed orphaned can be batch-eligible
+ * - Only fully decoded packages with every item orphaned and no supplied meshes can be batch-eligible
  * - Never marks possible skin-detail / overlay packages batch-eligible or pre-selected
  */
 export function analyzeOrphanRecolors(input: {
@@ -346,10 +346,14 @@ export function analyzeOrphanRecolors(input: {
       const pkg = input.packages[pkgIdx]!
       const possibleOverlay = overlayByPkg[pkgIdx] ?? false
       const partOfScriptMod = pkg.groupHasScript
-      const allItemsOrphaned =
-        pkg.inspected.allItemsDecoded && orphanItemsByPkg.get(pkgIdx)?.size === pkg.inspected.items.length
+      // Moving the file also moves its meshes. Item references miss unjoined OBJDs and
+      // external MLODs referenced by a MODL, so absence of a visible consumer proves nothing.
+      const onlyOrphans =
+        pkg.inspected.suppliedMeshes.length === 0 &&
+        pkg.inspected.allItemsDecoded &&
+        orphanItemsByPkg.get(pkgIdx)?.size === pkg.inspected.items.length
       const elig = evaluateCleanupEligibility({
-        verdict: allItemsOrphaned ? 'missing-mesh' : null,
+        verdict: onlyOrphans ? 'missing-mesh' : null,
         possibleOverlay,
         partOfScriptMod
       })
