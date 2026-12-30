@@ -4,7 +4,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 export function PatchDayHeader() {
   return (
     <div className="flex flex-col gap-1">
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground">Patch-day script check</h1>
+      <h1 className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+        Patch-day script check
+      </h1>
       <p className="text-[0.9375rem] text-muted-foreground">
         After a Sims 4 update, set your script mods aside in one click, then update them in CurseForge when they are
         ready.

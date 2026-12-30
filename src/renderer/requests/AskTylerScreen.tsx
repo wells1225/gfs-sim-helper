@@ -262,11 +262,17 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
     [api, installingId]
   )
 
+  const pageHeading = (
+    <h1 className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+      Ask Tyler for a mod
+    </h1>
+  )
+
   if (loading && folder === null) {
     return (
       <main className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Ask Tyler for a mod</h1>
+          {pageHeading}
           <p className="text-[0.9375rem] text-muted-foreground">Checking your shared folder…</p>
         </div>
       </main>
@@ -284,7 +290,7 @@ export function AskTylerScreen({ initialText }: { initialText?: string } = {}) {
     <main className="flex flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Ask Tyler for a mod</h1>
+          {pageHeading}
           <p className="text-[0.9375rem] text-muted-foreground">
             Describe the mod you want in your own words. Tyler will get an email and build it for you.
           </p>

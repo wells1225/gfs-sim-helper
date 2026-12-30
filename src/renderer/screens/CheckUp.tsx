@@ -376,6 +376,7 @@ export function CheckUp() {
     ...group,
     items: scan.findings.filter((f) => f.severity === group.severity)
   })).filter((group) => group.items.length > 0)
+  const hasFindings = groupedFindings.length > 0
   const sendCard = <SendCard onSend={() => go({ screen: 'send-to-tyler' })} />
 
   return (
@@ -445,21 +446,15 @@ export function CheckUp() {
 
       <CoverageNotice inventory={scan.inventory} />
 
-      <PlaySetsHomeCard />
+      {!hasFindings && <PlaySetsHomeCard />}
 
       <CulpritSlot scan={scan} />
 
       <ScriptSafetySlot scan={scan} />
 
-      <EaErrorLookup scan={scan} />
+      {!hasFindings && <EaErrorLookup scan={scan} />}
 
       <ExceptionVerdictCard verdict={scan.exceptionVerdict} />
-
-      <AutoFixPanel scan={scan} />
-
-      <ChangesCard changes={scan.changes} />
-      <WorkingCard key={scan.id} scan={scan} />
-      <PerformanceCard scan={scan} />
 
       {groupedFindings.map((group) => {
         const GroupIcon = group.icon
@@ -488,6 +483,13 @@ export function CheckUp() {
         )
       })}
 
+      <AutoFixPanel scan={scan} />
+      <ChangesCard changes={scan.changes} />
+      <WorkingCard key={scan.id} scan={scan} />
+      <PerformanceCard scan={scan} />
+
+      {hasFindings && <PlaySetsHomeCard />}
+      {hasFindings && <EaErrorLookup scan={scan} />}
       <ModStatusCard scan={scan} />
 
       <RecentErrorsCard logs={scan.logs} />

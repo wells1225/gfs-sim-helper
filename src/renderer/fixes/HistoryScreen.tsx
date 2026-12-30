@@ -303,7 +303,7 @@ export function HistoryScreen() {
         <h1
           ref={headingRef}
           tabIndex={-1}
-          className="text-2xl font-semibold tracking-tight text-foreground"
+          className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl"
         >
           History
         </h1>

@@ -602,7 +602,9 @@ export function PlaySetsScreen({ enabled }: PlaySetsProps = {}) {
   return (
     <main className="flex min-w-0 flex-col gap-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{PLAY_SETS_COPY.screenTitle}</h1>
+        <h1 className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+          {PLAY_SETS_COPY.screenTitle}
+        </h1>
         <p className="mt-1 text-sm text-muted-foreground">{PLAY_SETS_COPY.screenSubtitle}</p>
       </div>
 

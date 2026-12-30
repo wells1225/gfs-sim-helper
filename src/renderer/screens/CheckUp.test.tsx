@@ -38,7 +38,46 @@ function renderCheckUp(options: { scan: Scan | null; answers?: Parameters<typeof
   return api
 }
 
+function isBefore(a: Element, b: Element): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
 describe('CheckUp', () => {
+  it('puts every severity group before play sets, EA error lookup and automatic fixes', async () => {
+    const scan = sampleScan({
+      findings: [
+        sampleFinding({ id: 'stop', severity: 'stop' }),
+        sampleFinding({ id: 'warn', severity: 'warn' }),
+        sampleFinding({ id: 'info', severity: 'info' })
+      ]
+    })
+    renderCheckUp({
+      scan,
+      answers: {
+        'playsets:state': {
+          ready: true,
+          folderPath: scan.folder.path,
+          sets: [],
+          activeSetId: null,
+          matchesActive: false,
+          modsOff: null,
+          interrupted: null,
+          heldByPlaySets: 0
+        }
+      }
+    })
+
+    const playSets = await screen.findByRole('button', { name: 'Open Play sets' })
+    const lookup = screen.getByTestId('ea-error-lookup')
+    const autoFix = screen.getByTestId('autofix-panel')
+    for (const name of ['Do this first', 'Worth fixing', 'Good to know']) {
+      const heading = screen.getByRole('heading', { name })
+      expect(isBefore(heading, playSets)).toBe(true)
+      expect(isBefore(heading, lookup)).toBe(true)
+      expect(isBefore(heading, autoFix)).toBe(true)
+    }
+  })
+
   it('scans when session.scan is null and shows two-phase progress', async () => {
     let resolveScan!: (res: ScanResult) => void
     const scanPromise = new Promise<ScanResult>((resolve) => {
@@ -192,7 +231,6 @@ describe('CheckUp', () => {
   describe('tailors guidance to what happened', () => {
     const sendButton = () => screen.getByRole('button', { name: /send to tyler/i })
     const fiftyLink = () => screen.getByRole('button', { name: /50\/50 test/i })
-    const isBefore = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
     it('one save or lot: explains the 50/50 test may not catch it and puts Send to Tyler first', () => {
       renderCheckUp({ scan: sampleScan({ symptom: 'one-save-or-lot', findings: [] }) })

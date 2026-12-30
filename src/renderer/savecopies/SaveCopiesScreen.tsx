@@ -284,7 +284,9 @@ export function SaveCopiesScreen() {
 
   const header = (
     <div className="flex flex-col gap-1">
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground">Save copies</h1>
+      <h1 className="studio-heading font-display text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+        Save copies
+      </h1>
       <p className="text-[0.9375rem] text-muted-foreground">
         Sims Helper keeps dated copies of your saves and households. Putting one back adds it as a new save. It never
         replaces one of yours.
