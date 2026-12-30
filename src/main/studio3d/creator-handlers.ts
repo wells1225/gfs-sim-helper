@@ -14,6 +14,7 @@ import {
   type Studio3dProject
 } from '../../shared/model.ts'
 import { openForRead } from '../fs-read.ts'
+import type { PlanSource } from '../assist/plan.ts'
 import { readHistory } from '../maker/install.ts'
 import { resolveSimsFolder } from '../maker/sims.ts'
 import type { AppContext } from '../ports.ts'
@@ -138,6 +139,7 @@ interface Pending {
 export interface Studio3dCreatorOptions {
   enabled?: boolean // defaults to STUDIO3D_READY; tests turn it off
   donorFor?: DonorFor // defaults to the shipped templates' donors
+  plan?: PlanSource // ChatGPT subscription runtime for Describe it
   /** Describe it (PR 3D-8): tests swap the sandbox, the pipeline and the wait; the verdict and guard stay real. */
   describe?: Partial<Pick<DescribeEngineDeps, 'sandboxState' | 'runPipeline' | 'cancelPipeline' | 'qaWaitMs' | 'donorFor'>>
   /** Photo to 3D and the Modular builder (PR 3D-13): tests swap Photo to 3D's steps; the kit and checks stay real. */
@@ -168,6 +170,7 @@ export function studio3dCreatorHandlers(ctx: AppContext, options: Studio3dCreato
   const describe = createDescribeEngine({
     ctx,
     store: describeStore,
+    plan: options.plan,
     judge: judgeBpyScript,
     guardModule: BPY_GUARD_MODULE,
     sandboxState: options.describe?.sandboxState ?? (() => sandbox!.state()),

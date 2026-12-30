@@ -10,20 +10,27 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import type {
+  AssistProvider,
   FixOutcome,
   FixRefusal,
   MakerBuildPreview,
   MakerFixPreview,
   MakerProject,
   MakerStatus,
-  Progress
+  Progress,
+  Studio3dAddonStatus,
+  Studio3dPcCheckResult
 } from '../../shared/model.ts'
 import { STUDIO3D_READY } from '../../shared/model.ts'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Progress as ProgressBar } from '../components/ui/progress.tsx'
+import { CreateRoutingBanner } from '../create/CreateRoutingBanner.tsx'
+import { Local3dPromptDialog } from '../create/Local3dPromptDialog.tsx'
+import { isLocalGpuCapableTier, resolveCreateRouting, shouldOfferLocal3dPopup } from '../create/routing.ts'
 import { useOptionalApi } from '../fixes/optional-api.ts'
 import { LOAD_FAILED_COPY, UNEXPECTED_COPY, progressCopy, refusalMessage } from '../fixes/words.ts'
+import { dismissLocal3dPrompt, isLocal3dPromptDismissed } from '../lib/preferences.ts'
 import { useNav } from '../nav.tsx'
 import { InstallFolderPrompt, needsGameFolder } from '../screens/InstallFolderPrompt.tsx'
 import { useSession } from '../session.tsx'
@@ -88,6 +95,13 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   const [projects, setProjects] = useState<MakerProject[]>([])
   const [loading, setLoading] = useState(api !== null)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [selectedProvider, setSelectedProvider] = useState<AssistProvider>('claude')
+  const userPickedProviderRef = useRef(false)
+  const hadChatGptActiveRef = useRef(false)
+  const [pcCheck, setPcCheck] = useState<Studio3dPcCheckResult | null>(null)
+  const [addonStatus, setAddonStatus] = useState<Studio3dAddonStatus | null>(null)
+  const [promptDismissed, setPromptDismissed] = useState<boolean>(() => isLocal3dPromptDismissed())
+  const [popupOpen, setPopupOpen] = useState(false)
 
   const [paidCall, setPaidCall] = useState<ActivePaidCall | null>(() => activePaidCall(api))
   // The paid call seen running on the first render. If it finishes before this screen listens, its result is
@@ -158,9 +172,24 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
     setLoading(true)
     setLoadFailed(false)
     try {
-      const [nextStatus, nextList] = await Promise.all([api.invoke('maker:status'), api.invoke('maker:list')])
+      const [nextStatus, nextList] = await Promise.all([
+        api.invoke('maker:status'),
+        api.invoke('maker:list')
+      ])
       if (!mountedRef.current) return null
-      if (fullRefreshSeqRef.current === fullSeq) setStatus(nextStatus)
+      if (fullRefreshSeqRef.current === fullSeq) {
+        setStatus(nextStatus)
+        if (!userPickedProviderRef.current) {
+          const nextDefault =
+            nextStatus.defaultProvider ?? (nextStatus.planStatus === 'ready' ? 'chatgpt' : 'claude')
+          if (nextDefault === 'chatgpt') {
+            hadChatGptActiveRef.current = true
+            setSelectedProvider('chatgpt')
+          } else if (!hadChatGptActiveRef.current) {
+            setSelectedProvider(nextDefault)
+          }
+        }
+      }
       if (listSeqRef.current !== seq) return null
       setProjects(nextList)
       return nextList
@@ -188,6 +217,27 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
     void refreshAll()
   }, [refreshAll])
 
+  // Load 3D hardware and tool status independently so a slow GPU probe never blocks Make a mod.
+  useEffect(() => {
+    if (!api || !STUDIO3D_READY) return
+    let active = true
+    void api
+      .invoke('studio3d:pc-status')
+      .then((nextPc) => {
+        if (active) setPcCheck(nextPc?.lastCheck ?? null)
+      })
+      .catch(() => {})
+    void api
+      .invoke('studio3d:addon-status')
+      .then((nextAddon) => {
+        if (active) setAddonStatus(nextAddon)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api])
+
   // An install or undo started from any screen (even one closed since, through its toast) refreshes this one.
   useEffect(() => {
     if (!api) return
@@ -209,6 +259,30 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
     })
   }, [api, isInstallingOrUndoing])
 
+  const planReady = status?.planStatus === 'ready'
+  // Keep ChatGPT selected once active or chosen even if the session drops on refresh, so it never silently flips to Claude.
+  const activeProvider: AssistProvider =
+    selectedProvider === 'chatgpt' && (planReady || userPickedProviderRef.current || hadChatGptActiveRef.current)
+      ? 'chatgpt'
+      : selectedProvider === 'claude'
+        ? 'claude'
+        : planReady
+          ? 'chatgpt'
+          : 'claude'
+  const isSubscription = activeProvider === 'chatgpt'
+
+  const offerLocalPopup =
+    STUDIO3D_READY &&
+    shouldOfferLocal3dPopup({
+      pcCheck,
+      addon: addonStatus,
+      dismissed: promptDismissed
+    })
+
+  useEffect(() => {
+    if (offerLocalPopup) setPopupOpen(true)
+  }, [offerLocalPopup])
+
   const startFixPreview = useCallback(
     async (project: MakerProject) => {
       if (!api) return
@@ -220,7 +294,11 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       setMissingFixNotice(false)
       setFixState({ phase: 'loading', project })
       try {
-        const preview = await api.invoke('maker:fix-preview', { projectId: project.id })
+        const includeProvider = planReady || userPickedProviderRef.current || hadChatGptActiveRef.current
+        const preview = await api.invoke('maker:fix-preview', {
+          projectId: project.id,
+          ...(includeProvider ? { provider: activeProvider } : {})
+        })
         if (!mountedRef.current || fixReqIdRef.current !== reqId) return
         if (preview === null) {
           setFixState({ phase: 'no-log', project })
@@ -237,7 +315,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         })
       }
     },
-    [api]
+    [activeProvider, api, planReady]
   )
 
   const closeFixPanel = useCallback(() => {
@@ -288,10 +366,13 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       setBuildStep({ phase: 'previewing' })
 
       try {
-        const preview = await api.invoke(
-          'maker:preview',
-          draftProjectId ? { prompt: promptText, projectId: draftProjectId } : { prompt: promptText }
-        )
+        const includeProvider = planReady || userPickedProviderRef.current || hadChatGptActiveRef.current
+        const req = {
+          prompt: promptText,
+          ...(draftProjectId ? { projectId: draftProjectId } : {}),
+          ...(includeProvider ? { provider: activeProvider } : {})
+        }
+        const preview = await api.invoke('maker:preview', req)
         if (!mountedRef.current) return
         // Keep the draft id main gave (a new one, or an earlier unfinished draft of the same idea), so editing
         // the wording and previewing again stays under the same per-mod limit.
@@ -311,7 +392,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         setPreviewError('Could not prepare the preview right now. Nothing was sent. Try again in a moment.')
       }
     },
-    [api]
+    [activeProvider, api, planReady]
   )
 
   const handlePreviewSubmit = useCallback(
@@ -324,19 +405,30 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   )
 
   const applyBudgetResultStatus = useCallback(
-    (result: { status: string; why?: string; budget: MakerStatus['budget'] }) => {
+    (result: { status: string; why?: string; budget: MakerStatus['budget'] }, provider?: AssistProvider) => {
       setStatus((prev) => {
         if (!prev) return prev
+        const isChatGptCall = provider === 'chatgpt'
         const keyStatus =
-          result.status === 'ask-tyler' && result.why === 'no-key'
+          !isChatGptCall && result.status === 'ask-tyler' && result.why === 'no-key'
             ? 'not-set'
-            : result.status === 'ask-tyler' && result.why === 'encryption-unavailable'
+            : !isChatGptCall && result.status === 'ask-tyler' && result.why === 'encryption-unavailable'
               ? 'encryption-unavailable'
               : prev.keyStatus
+        const planStatus =
+          isChatGptCall &&
+          ((result.status === 'ask-tyler' && result.why === 'no-key') ||
+            (result.status === 'failed' && result.why === 'key-rejected'))
+            ? 'disconnected'
+            : prev.planStatus
         return {
+          ...prev,
           keyStatus,
+          ...(planStatus !== undefined ? { planStatus } : {}),
           budget: result.budget,
-          canBuild: keyStatus === 'set' && !result.budget.monthlyCapReached && !result.budget.damaged
+          canBuild:
+            planStatus === 'ready' ||
+            (keyStatus === 'set' && !result.budget.monthlyCapReached && !result.budget.damaged)
         }
       })
     },
@@ -346,17 +438,24 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   const handlePaidDone = useCallback(
     ({ call, outcome }: PaidCallDone) => {
       setPaidCall(null)
+      const callProvider = call.provider
       // A full refresh still loading asked for its status before this call was paid for, so start a newer
       // one instead of letting that older budget win. Otherwise only the list needs reading again.
       const refreshAfterPaid = () => void (loadingRef.current ? refreshAll() : refreshListOnly())
       if (call.kind === 'build') {
         if (!outcome.ok) {
           setRetryProjectId(call.projectId)
-          setBuildStep({ phase: 'failed', why: 'error', detail: 'Unexpected error while building.', projectId: call.projectId })
+          setBuildStep({
+            phase: 'failed',
+            why: 'error',
+            detail: 'Unexpected error while building.',
+            projectId: call.projectId,
+            provider: callProvider
+          })
           return
         }
         const result = outcome.result
-        applyBudgetResultStatus(result)
+        applyBudgetResultStatus(result, callProvider)
         if (result.status === 'ready') {
           setRetryProjectId(null)
           setStaleDraft(false)
@@ -365,11 +464,17 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
           setBuildStep({ phase: 'ready', project: result.project })
         } else if (result.status === 'ask-tyler') {
           setRetryProjectId(result.projectId ?? call.projectId)
-          setBuildStep({ phase: 'ask-tyler', why: result.why, message: result.message })
+          setBuildStep({ phase: 'ask-tyler', why: result.why, message: result.message, provider: callProvider })
         } else {
           const nextRetryId = result.projectId ?? call.projectId
           setRetryProjectId(nextRetryId)
-          setBuildStep({ phase: 'failed', why: result.why, detail: result.detail, projectId: nextRetryId })
+          setBuildStep({
+            phase: 'failed',
+            why: result.why,
+            detail: result.detail,
+            projectId: nextRetryId,
+            provider: callProvider
+          })
         }
         refreshAfterPaid()
         return
@@ -384,18 +489,30 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         handledFixRouteRef.current = routeFixKey
       }
       if (!outcome.ok) {
-        setFixState({ phase: 'failed', project, why: 'error', detail: 'Unexpected error while fixing.' })
+        setFixState({
+          phase: 'failed',
+          project,
+          why: 'error',
+          detail: 'Unexpected error while fixing.',
+          provider: callProvider
+        })
         return
       }
       const result = outcome.result
-      applyBudgetResultStatus(result)
+      applyBudgetResultStatus(result, callProvider)
       if (result.status === 'ready') {
         setProjects((prev) => upsertProject(prev, result.project))
         setFixState({ phase: 'ready', project: result.project })
       } else if (result.status === 'ask-tyler') {
-        setFixState({ phase: 'ask-tyler', project, why: result.why, message: result.message })
+        setFixState({ phase: 'ask-tyler', project, why: result.why, message: result.message, provider: callProvider })
       } else {
-        setFixState({ phase: 'failed', project, why: result.why, detail: result.detail })
+        setFixState({
+          phase: 'failed',
+          project,
+          why: result.why,
+          detail: result.detail,
+          provider: callProvider
+        })
       }
       refreshAfterPaid()
     },
@@ -437,7 +554,8 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         projectId: preview.projectId,
         projectTitle: null,
         prompt,
-        previewId: preview.id
+        previewId: preview.id,
+        provider: preview.provider ?? (preview.isSubscription ? 'chatgpt' : 'claude')
       }
       if (!startPaidCall(api, call, () => api.invoke('maker:build', { previewId: preview.id }))) return
       setPaidCall(call)
@@ -454,7 +572,8 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         projectId: project.id,
         projectTitle: project.title,
         project,
-        previewId: preview.id
+        previewId: preview.id,
+        provider: preview.provider ?? (preview.isSubscription ? 'chatgpt' : 'claude')
       }
       if (!startPaidCall(api, call, () => api.invoke('maker:fix', { previewId: preview.id }))) return
       fixReqIdRef.current += 1
@@ -645,7 +764,19 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
   // After leaving Make a mod and coming back, the preview or fix panel that started the call is gone.
   const showPaidCallCard =
     paidCall !== null && !(paidCall.kind === 'build' && isBuilding) && !(paidCall.kind === 'fix' && isFixing)
-  const budgetDamaged = status?.budget.damaged ?? false
+  const budgetDamaged = !isSubscription && (status?.budget.damaged ?? false)
+  const popupTier = pcCheck && isLocalGpuCapableTier(pcCheck.tier) ? pcCheck.tier : null
+  const routingSummary =
+    pcCheck !== null
+      ? resolveCreateRouting({
+          surface: 'mod',
+          pcCheck,
+          addon: addonStatus,
+          chatgptReady: planReady,
+          claudeKeyReady: status?.keyStatus === 'set',
+          preferredCloudProvider: activeProvider
+        })
+      : null
 
   if (loading && status === null) {
     return (
@@ -673,15 +804,63 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
 
   return (
     <main className="flex flex-col gap-5">
+      {popupTier && (
+        <Local3dPromptDialog
+          open={popupOpen}
+          tier={popupTier}
+          addon={addonStatus}
+          onAccept={() => {
+            dismissLocal3dPrompt()
+            setPromptDismissed(true)
+            setPopupOpen(false)
+            go({ screen: 'studio3d', autoInstall3d: true })
+          }}
+          onDecline={() => {
+            dismissLocal3dPrompt()
+            setPromptDismissed(true)
+          }}
+          onClose={() => setPopupOpen(false)}
+          onOpenChatGpt={() => {
+            setPopupOpen(false)
+            go({ screen: 'ai-helpers' })
+          }}
+          onOpenKeySetup={() => {
+            setPopupOpen(false)
+            go({ screen: 'key-setup' })
+          }}
+        />
+      )}
+
       <BudgetHeader
         status={status}
+        activeProvider={activeProvider}
+        isSubscription={isSubscription}
         busy={loading || isActionBusy}
+        onProviderChange={(next) => {
+          userPickedProviderRef.current = true
+          setSelectedProvider(next)
+          if (buildStep.phase === 'preview') setBuildStep({ phase: 'compose' })
+          if (fixState && (fixState.phase === 'loading' || (fixState.phase === 'preview' && !fixState.sending))) {
+            fixReqIdRef.current += 1
+            setFixState(null)
+          }
+        }}
         onRefresh={() => void refreshAll()}
+        onOpenChatGpt={() => go({ screen: 'ai-helpers' })}
         onOpenKeySetup={() => go({ screen: 'key-setup' })}
         onAskTyler={() => openAskTyler()}
       >
         {(buildStep.phase === 'compose' || buildStep.phase === 'previewing') && furnitureOption}
       </BudgetHeader>
+
+      {routingSummary && (
+        <CreateRoutingBanner
+          summary={routingSummary}
+          onInstallLocal={() => go({ screen: 'studio3d' })}
+          onOpenChatGpt={() => go({ screen: 'ai-helpers' })}
+          onOpenKeySetup={() => go({ screen: 'key-setup' })}
+        />
+      )}
 
       {loadFailed && (
         <Alert variant="warn">
@@ -888,6 +1067,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
               setScan(null)
               go({ screen: 'check-up' })
             }}
+            onOpenChatGpt={() => go({ screen: 'ai-helpers' })}
             onOpenKeySetup={() => go({ screen: 'key-setup' })}
             onAskTyler={(ideaText) => openAskTyler(ideaText)}
             onClose={closeFixPanel}
@@ -900,6 +1080,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
         prompt={prompt}
         retryProjectId={retryProjectId}
         staleDraft={staleDraft}
+        isSubscription={isSubscription}
         previewError={previewError}
         isActionBusy={isActionBusy}
         budgetDamaged={budgetDamaged}
@@ -933,6 +1114,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
           setBuildStep({ phase: 'compose' })
         }}
         onInstall={(project) => void handleInstall(project)}
+        onOpenChatGpt={() => go({ screen: 'ai-helpers' })}
         onOpenKeySetup={() => go({ screen: 'key-setup' })}
         onAskTyler={() => openAskTyler()}
         furnitureOption={furnitureOption}
@@ -941,6 +1123,7 @@ export function ModMakerScreen({ fixProjectId, fixGroupId }: ModMakerScreenProps
       <ProjectList
         projects={projects}
         budget={status?.budget ?? null}
+        isSubscription={isSubscription}
         busy={isActionBusy}
         installingId={installingId}
         onInstall={(project) => void handleInstall(project)}

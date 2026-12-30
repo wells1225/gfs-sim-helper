@@ -25,6 +25,7 @@ import {
 export interface ProjectListProps {
   projects: readonly MakerProject[]
   budget: MakerBudgetSummary | null
+  isSubscription?: boolean
   busy: boolean
   installingId: string | null
   onInstall(project: MakerProject): void
@@ -37,6 +38,7 @@ export interface ProjectListProps {
 export function ProjectList({
   projects,
   budget,
+  isSubscription = false,
   busy,
   installingId,
   onInstall,
@@ -46,8 +48,8 @@ export function ProjectList({
   onAskTyler
 }: ProjectListProps) {
   const perModCapCents = budget?.perModCapCents ?? 400
-  const monthlyCapReached = budget?.monthlyCapReached ?? false
-  const budgetDamaged = budget?.damaged ?? false
+  const monthlyCapReached = !isSubscription && (budget?.monthlyCapReached ?? false)
+  const budgetDamaged = !isSubscription && (budget?.damaged ?? false)
 
   return (
     <section aria-label="Your made mods" className="flex flex-col gap-3">
@@ -66,7 +68,7 @@ export function ProjectList({
         projects.map((project) => {
           const statusMeta = PROJECT_STATUS_META[project.status]
           const fileSummary = formatProjectFiles(project.files)
-          const capped = project.perModCapReached || monthlyCapReached
+          const capped = !isSubscription && (project.perModCapReached || monthlyCapReached)
           const canInstall = project.status === 'ready' && project.files.length > 0
           const canFix =
             !capped &&
@@ -101,9 +103,11 @@ export function ProjectList({
                       {formatEntryTimestamp(project.updatedAt)}
                     </span>
                     {fileSummary && <span>· {fileSummary}</span>}
-                    <span>
-                      · {formatDollars(project.spentCents)} / {formatDollars(perModCapCents)}
-                    </span>
+                    {!isSubscription && (
+                      <span>
+                        · {formatDollars(project.spentCents)} / {formatDollars(perModCapCents)}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

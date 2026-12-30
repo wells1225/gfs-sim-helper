@@ -176,10 +176,10 @@ export interface IpcInvoke {
   // v0.4.0 Mod Maker block
   'maker:status': { req: void; res: MakerStatus }
   'maker:list': { req: void; res: MakerProject[] }
-  'maker:preview': { req: { prompt: string; projectId?: string }; res: MakerBuildPreview }
+  'maker:preview': { req: { prompt: string; projectId?: string; provider?: AssistProvider }; res: MakerBuildPreview }
   'maker:build': { req: { previewId: string }; res: MakerBuildResult }
   'maker:install': { req: { projectId: string }; res: FixOutcome }
-  'maker:fix-preview': { req: { projectId: string; logFile?: string }; res: MakerFixPreview | null }
+  'maker:fix-preview': { req: { projectId: string; logFile?: string; provider?: AssistProvider }; res: MakerFixPreview | null }
   'maker:fix': { req: { previewId: string }; res: MakerBuildResult }
   // v0.5.0 One-Click Auto-Fixer & Mod Status block
   'autofix:preview': { req: { issue: AutoFixIssue; useAi?: boolean; aiPreviewId?: string; scanId?: string }; res: AutoFixPlanPreview }
@@ -189,7 +189,7 @@ export interface IpcInvoke {
   'modstatus:open-link': { req: { url: string }; res: 'opened' | 'refused' }
   // 3D Creator PC Checker (Phase 1)
   'studio3d:pc-status': { req: void; res: Studio3dPcStatus }
-  'studio3d:pc-check': { req: void; res: Studio3dPcCheckResult }
+  'studio3d:pc-check': { req: { localOnly?: boolean } | void; res: Studio3dPcCheckResult }
   // v0.6.0 3D Creator (PR 3D-2 contract). Every channel answers not-ready while STUDIO3D_READY is false.
   'studio3d:addon-status': { req: void; res: Studio3dAddonStatus } // PR 3D-5
   'studio3d:addon-install': { req: { by: Studio3dAddonInstallBy }; res: Studio3dAddonResult } // progress on the 'progress' event

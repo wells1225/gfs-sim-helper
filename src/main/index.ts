@@ -9,6 +9,7 @@ import { appPaths } from './app-paths.ts'
 import { createElectronCredentialEncryption } from './assist/credential-encryption.ts'
 import { collectHandlers, registerIpc } from './ipc.ts'
 import { createContext, createRecoveryQuitGuard, updaterKeepOutOf, type RecoveryQuitGuard } from './services.ts'
+import { runStartupPcCheck } from './studio3d/handlers.ts'
 import { createUpdater } from './update/updater.ts'
 import { clampWindowBounds } from './window-bounds.ts'
 
@@ -195,6 +196,8 @@ if (!gotSingleInstanceLock) {
 
     // Start recovery once before the window opens without blocking first paint; IPC handlers and Shell wait on journal:recovery.
     const recoveryDone = ctx.startupRecovery()
+    // Silently probe local GPU/RAM/disk specs once on startup (strictly local-only, never touches Mods/Saves/Tray or pc-reports/).
+    void runStartupPcCheck(ctx)
     quitGuard = createRecoveryQuitGuard(recoveryDone, {
       platform: process.platform,
       quit: () => app.quit(),

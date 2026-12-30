@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 /** Privacy contract: only opaque creation IDs and single-bit UI flags are persisted here. Never names, prompts, or paths. */
 export const FAVORITE_CREATIONS_STORAGE_KEY = 'sims-helper.favorite-creations'
 export const FIRST_CREATION_CELEBRATED_KEY = 'sims-helper.first-creation-celebrated'
+export const CREATE_LOCAL3D_PROMPT_DISMISSED_KEY = 'sims-helper.create-local3d-prompt-dismissed'
 
 const OPAQUE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 const MAX_FAVORITE_IDS = 500
@@ -15,6 +16,9 @@ let cachedFavoriteSet: ReadonlySet<string> = new Set()
 
 let celebratedHydrated = false
 let inMemoryCelebrated = false
+
+let local3dPromptDismissedHydrated = false
+let inMemoryLocal3dPromptDismissed = false
 
 function sanitizeIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
@@ -165,6 +169,35 @@ export function claimFirstCreationCelebration(): boolean {
   return true
 }
 
+function hydrateLocal3dPromptDismissedOnce(): void {
+  if (local3dPromptDismissedHydrated) return
+  local3dPromptDismissedHydrated = true
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      inMemoryLocal3dPromptDismissed = window.localStorage.getItem(CREATE_LOCAL3D_PROMPT_DISMISSED_KEY) === '1'
+    }
+  } catch {
+    inMemoryLocal3dPromptDismissed = false
+  }
+}
+
+export function isLocal3dPromptDismissed(): boolean {
+  hydrateLocal3dPromptDismissedOnce()
+  return inMemoryLocal3dPromptDismissed
+}
+
+export function dismissLocal3dPrompt(): void {
+  local3dPromptDismissedHydrated = true
+  inMemoryLocal3dPromptDismissed = true
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CREATE_LOCAL3D_PROMPT_DISMISSED_KEY, '1')
+    }
+  } catch {
+    // Keep in-memory dismissal when storage writes throw.
+  }
+}
+
 /** Tests only: reset listeners and in-memory hydrated caches between tests. */
 export function resetPreferencesForTests(): void {
   if (typeof window !== 'undefined') {
@@ -177,4 +210,6 @@ export function resetPreferencesForTests(): void {
   favoriteListeners.clear()
   celebratedHydrated = false
   inMemoryCelebrated = false
+  local3dPromptDismissedHydrated = false
+  inMemoryLocal3dPromptDismissed = false
 }

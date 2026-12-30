@@ -5,6 +5,14 @@ import type { Studio3dPcCheckResult, Studio3dPcStatus, Studio3dTier } from '../.
 import type { AppContext } from '../ports.ts'
 import { syncModFolder } from '../requests/folder.ts'
 import { oneAtATime } from '../safety/lock.ts'
+import { isOffered, tierComponents } from './addon/manifest.ts'
+import { addonPaths, readInstalled } from './addon/state.ts'
+import {
+  TIER_HIGH_MIN_DISK_GB,
+  TIER_MID_MIN_DISK_GB,
+  TIER_TIGHT_MIN_DISK_GB,
+  pickStudio3dModel
+} from './model-picker.ts'
 import {
   cleanAddonOutcome,
   newPcReportId,
@@ -43,6 +51,9 @@ function stateLock(stateDir: string): object {
   }
   return lock
 }
+
+/** Tracks an in-flight silent startup PC check per stateDir so pc-status / addon-status can await it without racing. */
+const startupChecks = new Map<string, Promise<Studio3dPcCheckResult | null>>()
 
 function isValidRecommendedItem(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -183,54 +194,159 @@ export async function reportAddonOutcome(
   }
 }
 
-export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Handlers<Studio3dChannel> {
-  const checkLock = stateLock(ctx.paths.stateDir)
+const TIER_RANK: Readonly<Record<Studio3dTier, number>> = {
+  'procedural-only': 0,
+  'tight-local': 1,
+  'mid-local': 2,
+  'high-local': 3
+}
 
+function minDiskForTier(tier: Studio3dTier): number {
+  switch (tier) {
+    case 'high-local':
+      return TIER_HIGH_MIN_DISK_GB
+    case 'mid-local':
+      return TIER_MID_MIN_DISK_GB
+    case 'tight-local':
+      return TIER_TIGHT_MIN_DISK_GB
+    case 'procedural-only':
+      return 0
+  }
+}
+
+async function hasTierToolsInstalled(dataDir: string, tier: Studio3dTier): Promise<boolean> {
+  if (tier === 'procedural-only') return false
+  const offered = tierComponents(tier).filter(isOffered)
+  if (offered.length === 0) return false
+  const installed = await readInstalled(addonPaths(dataDir))
+  return offered.every((component) => Boolean(installed.components[component.id]))
+}
+
+async function performPcCheck(
+  ctx: AppContext,
+  probeDeps: PcProbeDeps | undefined,
+  localOnly: boolean,
+  silent = false
+): Promise<Studio3dPcCheckResult> {
+  return oneAtATime(stateLock(ctx.paths.stateDir), async () => {
+    const now = ctx.clock.now()
+    const rawEvaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
+    const prev = await readStoredPcCheck(ctx.paths.stateDir)
+
+    // Never let a silent startup check downgrade a saved local GPU tier when the GPU probe returned nothing
+    // (for example, nvidia-smi timed out during cold boot).
+    if (
+      silent &&
+      prev !== null &&
+      rawEvaluation.hardware.nvidia === null &&
+      TIER_RANK[rawEvaluation.result.tier] < TIER_RANK[prev.result.tier]
+    ) {
+      return prev.result
+    }
+
+    // Never let low free disk space downgrade a tier whose offered tools are already installed on this PC.
+    let evaluation = rawEvaluation
+    if (
+      prev !== null &&
+      TIER_RANK[rawEvaluation.result.tier] < TIER_RANK[prev.result.tier] &&
+      (await hasTierToolsInstalled(ctx.paths.dataDir, prev.result.tier))
+    ) {
+      const creditedDisk = Math.max(rawEvaluation.hardware.freeDiskGB ?? 0, minDiskForTier(prev.result.tier))
+      const creditedRecommendation = pickStudio3dModel({
+        ...rawEvaluation.hardware,
+        freeDiskGB: creditedDisk
+      })
+      if (TIER_RANK[creditedRecommendation.tier] >= TIER_RANK[prev.result.tier]) {
+        const preservedRec =
+          creditedRecommendation.tier === prev.result.tier ? creditedRecommendation : rawEvaluation.recommendation
+        evaluation = {
+          ...rawEvaluation,
+          fingerprint: prev.fingerprint,
+          recommendation: preservedRec,
+          result: {
+            ...prev.result,
+            checkedAt: rawEvaluation.checkedAt,
+            freeDiskGB: rawEvaluation.hardware.freeDiskGB
+          }
+        }
+      }
+    }
+
+    let reportedFingerprint = prev?.reportedFingerprint ?? null
+    let lastReportId = prev?.lastReportId ?? null
+
+    if (!localOnly && reportedFingerprint !== evaluation.fingerprint) {
+      try {
+        const reportId = await writePcReport(ctx, now, evaluation)
+        if (reportId !== null) {
+          reportedFingerprint = evaluation.fingerprint
+          lastReportId = reportId
+        }
+      } catch {
+        // Never fail her PC check UI if the shared Drive folder is unavailable or refused.
+      }
+    }
+
+    const nextState: StoredPcCheckState = {
+      format: 1,
+      fingerprint: evaluation.fingerprint,
+      reportedFingerprint,
+      lastReportId,
+      checkedAt: evaluation.checkedAt,
+      result: evaluation.result,
+      ...(prev?.reportedAddonOutcome ? { reportedAddonOutcome: prev.reportedAddonOutcome } : {})
+    }
+
+    try {
+      await writeStoredPcCheck(ctx, nextState)
+    } catch {
+      // Best-effort state persistence; still return the completed check result.
+    }
+
+    return evaluation.result
+  })
+}
+
+/**
+ * Silent, strictly local-only hardware probe run once on app startup.
+ * Never touches Mods/, Saves/, or Tray/, never downloads anything, and never writes shared pc-reports/ files.
+ */
+export function runStartupPcCheck(
+  ctx: AppContext,
+  probeDeps?: PcProbeDeps
+): Promise<Studio3dPcCheckResult | null> {
+  const existing = startupChecks.get(ctx.paths.stateDir)
+  if (existing) return existing
+  const pending = performPcCheck(ctx, probeDeps, true, true)
+    .catch(() => null)
+    .finally(() => {
+      if (startupChecks.get(ctx.paths.stateDir) === pending) {
+        startupChecks.delete(ctx.paths.stateDir)
+      }
+    })
+  startupChecks.set(ctx.paths.stateDir, pending)
+  return pending
+}
+
+/** Waits for an in-flight startup PC check (if one was launched) before reading cached tier status. */
+export async function waitForStartupPcCheck(stateDir: string): Promise<void> {
+  const pending = startupChecks.get(stateDir)
+  if (pending) {
+    await pending.catch(() => null)
+  }
+}
+
+export function studio3dHandlers(ctx: AppContext, probeDeps?: PcProbeDeps): Handlers<Studio3dChannel> {
   return {
     async 'studio3d:pc-status'(): Promise<Studio3dPcStatus> {
+      await waitForStartupPcCheck(ctx.paths.stateDir)
       const stored = await readStoredPcCheck(ctx.paths.stateDir)
       return { lastCheck: stored?.result ?? null }
     },
 
-    'studio3d:pc-check'(): Promise<Studio3dPcCheckResult> {
-      return oneAtATime(checkLock, async () => {
-        const now = ctx.clock.now()
-        const evaluation = await runPcCheck(ctx.host, ctx.paths.dataDir, now, probeDeps, ctx.redact)
-        const prev = await readStoredPcCheck(ctx.paths.stateDir)
-
-        let reportedFingerprint = prev?.reportedFingerprint ?? null
-        let lastReportId = prev?.lastReportId ?? null
-
-        if (reportedFingerprint !== evaluation.fingerprint) {
-          try {
-            const reportId = await writePcReport(ctx, now, evaluation)
-            if (reportId !== null) {
-              reportedFingerprint = evaluation.fingerprint
-              lastReportId = reportId
-            }
-          } catch {
-            // Never fail her PC check UI if the shared Drive folder is unavailable or refused.
-          }
-        }
-
-        const nextState: StoredPcCheckState = {
-          format: 1,
-          fingerprint: evaluation.fingerprint,
-          reportedFingerprint,
-          lastReportId,
-          checkedAt: evaluation.checkedAt,
-          result: evaluation.result,
-          ...(prev?.reportedAddonOutcome ? { reportedAddonOutcome: prev.reportedAddonOutcome } : {})
-        }
-
-        try {
-          await writeStoredPcCheck(ctx, nextState)
-        } catch {
-          // Best-effort state persistence; still return the completed check result.
-        }
-
-        return evaluation.result
-      })
+    'studio3d:pc-check'(req): Promise<Studio3dPcCheckResult> {
+      const localOnly = Boolean(req && typeof req === 'object' && (req as { localOnly?: unknown }).localOnly === true)
+      return performPcCheck(ctx, probeDeps, localOnly)
     }
   }
 }

@@ -2,7 +2,7 @@ import type { Handlers } from '../../../shared/ipc.ts'
 import { STUDIO3D_READY, type Studio3dAddonResult, type Studio3dAddonStatus, type Studio3dComponentId } from '../../../shared/model.ts'
 import type { AppContext } from '../../ports.ts'
 import { createDescribeSandbox } from '../engine/sandbox.ts'
-import { reportAddonOutcome } from '../handlers.ts'
+import { reportAddonOutcome, waitForStartupPcCheck } from '../handlers.ts'
 import { addonOutcomeFrom, type PcAddonOutcome } from '../pc-check.ts'
 import { createAddonInstaller, type InstallerDeps } from './installer.ts'
 import { runSmokeTest, smokeProbes, type SmokeTestReport } from './smoke-test.ts'
@@ -95,6 +95,7 @@ export function studio3dAddonHandlers(ctx: AppContext, options: AddonHandlerOpti
 
   return {
     async 'studio3d:addon-status'() {
+      await waitForStartupPcCheck(ctx.paths.stateDir)
       return installer.status()
     },
     async 'studio3d:addon-install'({ by }) {

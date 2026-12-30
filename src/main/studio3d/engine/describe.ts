@@ -8,6 +8,7 @@
 // hold when studio3d:create answers). Fail closed: when the OS sandbox cannot start, Describe it stays off.
 import { gameEligibility, SAVE_AND_CLOSE } from '../run/guard.ts'
 import type {
+  AssistProvider,
   MakerAskTylerReason,
   Studio3dCreateFailure,
   Studio3dCreatePreview,
@@ -17,6 +18,8 @@ import type {
   Studio3dJobCancel,
   Studio3dProject
 } from '../../../shared/model.ts'
+import { planState, type PlanSource } from '../../assist/plan.ts'
+import { generateWithPlan } from '../../assist/plan-generate.ts'
 import {
   estimateMaxCostCents,
   readBudgetSummary,
@@ -75,6 +78,7 @@ export type SandboxState = { kind: 'ok' } | { kind: 'sandbox-off' } | { kind: 'n
 export interface DescribeEngineDeps {
   ctx: AppContext
   store: DescribeStore
+  plan?: PlanSource
   judge(source: unknown): BpyVerdict
   guardModule: BlenderGuardModule
   sandboxState(): Promise<SandboxState>
@@ -95,11 +99,19 @@ export interface DescribeEngine {
   isActive(projectId: string): boolean
 }
 
-// Her wording.
+function providerLabel(provider: AssistProvider): string {
+  return provider === 'chatgpt' ? 'ChatGPT' : 'Claude'
+}
+
+function noScriptMessage(provider: AssistProvider): string {
+  return `${providerLabel(provider)} didn’t send back something Sims Helper could build. Try describing it a little differently.`
+}
+
+function blockedMessage(provider: AssistProvider): string {
+  return `${providerLabel(provider)}’s plan used something Sims Helper doesn’t allow, so nothing was built. Try describing it a little differently.`
+}
 const MESSAGES = {
   sandboxOff: 'Making things from your words can’t run safely on this PC, so it’s turned off. Pictures still work.',
-  noScript: 'Claude didn’t send back something Sims Helper could build. Try describing it a little differently.',
-  blocked: 'Claude’s plan used something Sims Helper doesn’t allow, so nothing was built. Try describing it a little differently.',
   busy: 'Sims Helper is still making your last creation. Wait for it to finish, then try again.',
   notSaved: 'Sims Helper could not save your creation. Try again in a moment.',
   stopped: 'Stopped. Nothing more was made or spent.',
@@ -129,6 +141,7 @@ interface Held {
   archetype: DescribeArchetype
   title: string
   request: string
+  provider: AssistProvider
 }
 
 interface Session {
@@ -136,6 +149,7 @@ interface Session {
   projectId: string
   template: DescribeTemplate
   request: string
+  provider: AssistProvider
   script: string
   nextRound: 1 | 2
   scriptCalls: number
@@ -196,6 +210,19 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   const now = (): number => ctx.clock.now().getTime()
   const nowIso = (): string => ctx.clock.now().toISOString()
 
+  async function resolveProvider(req: Studio3dCreateRequest): Promise<AssistProvider> {
+    if (req?.provider === 'chatgpt' || req?.provider === 'claude') return req.provider
+    if (deps.plan && (await planState(await deps.plan)) === 'ready') return 'chatgpt'
+    return 'claude'
+  }
+
+  async function planReady(): Promise<boolean> {
+    return Boolean(deps.plan && (await planState(await deps.plan)) === 'ready')
+  }
+
+  const PLAN_NOT_READY_MESSAGE =
+    'Sign in with ChatGPT in AI helpers, add a Claude API key, or use Build your own and Picture mode for free.'
+
   async function keyAsk(): Promise<'no-key' | 'encryption-unavailable' | null> {
     const status = await ctx.keyStore.status().catch(() => 'not-set' as const)
     if (status === 'not-set') return 'no-key'
@@ -235,9 +262,14 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     )
   }
 
-  async function eligibility(projectId: string, firstCallCents: number): Promise<Studio3dEligibility> {
+  async function eligibility(projectId: string, firstCallCents: number, provider: AssistProvider): Promise<Studio3dEligibility> {
     const off = await sandbox()
     if (off !== null) return off
+    if (provider === 'chatgpt') {
+      if (!(await planReady())) return { kind: 'ask-tyler', why: 'no-key', message: PLAN_NOT_READY_MESSAGE }
+      if ((await gameEligibility(ctx)).kind === 'game-running') return { kind: 'game-running' }
+      return { kind: 'ok' }
+    }
     const key = await keyAsk()
     if (key !== null) return { kind: 'ask-tyler', why: key, message: ASK_TYLER[key] }
     if ((await gameEligibility(ctx)).kind === 'game-running') return { kind: 'game-running' }
@@ -283,7 +315,40 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
     return { ok: false, result: failed(projectId, reply.why, MESSAGES.failed[reply.why]) }
   }
 
-  async function writeScript(projectId: string, userText: string): Promise<Call<string | null>> {
+  async function writeScript(projectId: string, userText: string, provider: AssistProvider): Promise<Call<string | null>> {
+    if (provider === 'chatgpt') {
+      if ((await gameEligibility(ctx)).kind === 'game-running') {
+        return { ok: false, result: failed(projectId, 'game-running', SAVE_AND_CLOSE) }
+      }
+      const reply = await generateWithPlan(await deps.plan, { system, user: userText })
+      if (reply.status === 'text') return { ok: true, value: extractScript(reply.text) }
+      if (reply.why === 'plan-access') {
+        return {
+          ok: false,
+          result: failed(projectId, 'key-rejected', 'Your ChatGPT session needs to be reconnected in AI helpers.')
+        }
+      }
+      if (reply.why === 'limit-reached') {
+        return {
+          ok: false,
+          result: failed(
+            projectId,
+            'limit-reached',
+            'Your ChatGPT plan reached its usage limit for now. Check ChatGPT usage or try again later.'
+          )
+        }
+      }
+      if (reply.why === 'offline') {
+        return {
+          ok: false,
+          result: failed(projectId, 'offline', 'Sims Helper could not reach ChatGPT. Check your internet connection and try again.')
+        }
+      }
+      return {
+        ok: false,
+        result: failed(projectId, 'error', 'Something went wrong while making it with ChatGPT. Try again later.')
+      }
+    }
     const sent = await paid(projectId, { promptChars: charsOf(system, [userText]), maxOutputTokens: DESCRIBE_SCRIPT_TOKENS_AT_MOST }, () =>
       ctx.keyStore.generate({
         model: MAKER_DEFAULT_MODEL,
@@ -302,30 +367,34 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
    * Gets a script that passes the verdict and builds in the sandbox. One repair is allowed per creation when a
    * script breaks a rule, does not fit, or builds nothing usable.
    */
-  async function scriptAndBuild(s: Pick<Session, 'projectId' | 'template' | 'request' | 'scriptCalls'>, firstText: string, mayRepair: boolean): Promise<Built & { calls: number }> {
+  async function scriptAndBuild(
+    s: Pick<Session, 'projectId' | 'template' | 'request' | 'scriptCalls' | 'provider'>,
+    firstText: string,
+    mayRepair: boolean
+  ): Promise<Built & { calls: number }> {
     let calls = s.scriptCalls
     let text = firstText
     let repaired = !mayRepair
     for (;;) {
       if (stopped()) return { ok: false, calls, result: failed(s.projectId, 'cancelled', MESSAGES.stopped) }
-      if (calls >= SCRIPT_CALLS_AT_MOST) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', MESSAGES.noScript) }
+      if (calls >= SCRIPT_CALLS_AT_MOST) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', noScriptMessage(s.provider)) }
       calls += 1
-      const got = await writeScript(s.projectId, text)
+      const got = await writeScript(s.projectId, text, s.provider)
       if (!got.ok) return { ...got, calls }
       if (stopped()) return { ok: false, calls, result: failed(s.projectId, 'cancelled', MESSAGES.stopped) }
       const script = got.value
       let problems: string[]
       if (script === null) {
         problems = ['The reply did not hold exactly one ```python code block.']
-        if (repaired) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', MESSAGES.noScript) }
+        if (repaired) return { ok: false, calls, result: failed(s.projectId, 'invalid-output', noScriptMessage(s.provider)) }
       } else {
         const verdict = deps.judge(script)
         if (verdict.verdict !== 'allow') {
           problems = (verdict.violations ?? []).map((v) => `line ${v.line}: ${v.detail}`)
           if (problems.length === 0) problems = ['The script used something that is not allowed.']
-          if (repaired) return { ok: false, calls, result: failed(s.projectId, 'safety-blocked', MESSAGES.blocked) }
+          if (repaired) return { ok: false, calls, result: failed(s.projectId, 'safety-blocked', blockedMessage(s.provider)) }
         } else {
-          const built = await build(s.projectId, s.template.archetype, script)
+          const built = await build(s.projectId, s.template.archetype, script, s.provider)
           if (built.ok) return { ok: true, calls, script, output: built.output }
           if (built.retry === null || repaired) return { ok: false, calls, result: built.result }
           problems = [built.retry]
@@ -339,10 +408,11 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
   async function build(
     projectId: string,
     archetype: DescribeArchetype,
-    script: string
+    script: string,
+    provider: AssistProvider = 'claude'
   ): Promise<{ ok: true; output: ValidatedBlenderOutput } | { ok: false; result: Studio3dCreateResult; retry: string | null }> {
     // Checked again right before the start: nothing reaches the sandbox that the verdict did not allow.
-    if (deps.judge(script).verdict !== 'allow') return { ok: false, retry: null, result: failed(projectId, 'safety-blocked', MESSAGES.blocked) }
+    if (deps.judge(script).verdict !== 'allow') return { ok: false, retry: null, result: failed(projectId, 'safety-blocked', blockedMessage(provider)) }
     if (sandboxBroken) return { ok: false, retry: null, result: failed(projectId, 'sandbox-unavailable', MESSAGES.sandboxOff) }
     // A measured donor's bounds are what the compiler checks at install, so Blender fits into that same envelope.
     const donor = measuredDonor(archetype)
@@ -490,16 +560,29 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
         if (!STUDIO3D_PROJECT_ID.test(projectId)) return notReady
       }
 
+      const provider = await resolveProvider(req)
+      const isSubscription = provider === 'chatgpt'
       const userText = buildDescribeUserPrompt(template, request)
-      const firstCallCents = estimateMaxCostCents(MAKER_DEFAULT_MODEL, charsOf(system, [userText]), DESCRIBE_SCRIPT_TOKENS_AT_MOST)
-      const eligible = await eligibility(projectId, firstCallCents)
+      const firstCallCents = isSubscription
+        ? 0
+        : estimateMaxCostCents(MAKER_DEFAULT_MODEL, charsOf(system, [userText]), DESCRIBE_SCRIPT_TOKENS_AT_MOST)
+      const eligible = await eligibility(projectId, firstCallCents, provider)
 
       const at = now()
       for (const [id, item] of held) if (at - item.at > PREVIEW_LIFE_MS) held.delete(id)
       while (held.size >= PREVIEWS_AT_MOST) held.delete(held.keys().next().value!)
       const id = `s3d-${ctx.newId()}`
-      held.set(id, { at, projectId, existing, archetype, title: cleanTitle(req.title, request, template), request })
-      return { id, projectId, text: request, sendsToClaude: true, eligibility: eligible, estimatedMaxCents: wholeEstimate(template, request) }
+      held.set(id, { at, projectId, existing, archetype, title: cleanTitle(req.title, request, template), request, provider })
+      return {
+        id,
+        projectId,
+        text: request,
+        sendsToClaude: true,
+        provider,
+        isSubscription,
+        eligibility: eligible,
+        estimatedMaxCents: isSubscription ? 0 : wholeEstimate(template, request)
+      }
     },
 
     async create(previewId) {
@@ -517,16 +600,32 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
             ? failed(h.projectId, 'sandbox-unavailable', MESSAGES.sandboxOff)
             : failed(h.projectId, 'error', 'Set up the 3D tools first: open More ways to make things and choose Install.')
         }
-        const key = await keyAsk()
-        if (key !== null) return askTyler(h.projectId, key)
+        if (h.provider === 'chatgpt') {
+          if (!(await planReady())) {
+            return { status: 'ask-tyler', projectId: h.projectId, why: 'no-key', message: PLAN_NOT_READY_MESSAGE }
+          }
+        } else {
+          const key = await keyAsk()
+          if (key !== null) return askTyler(h.projectId, key)
+        }
         if ((await gameEligibility(ctx)).kind === 'game-running') return failed(h.projectId, 'game-running', SAVE_AND_CLOSE)
         if (h.existing) {
           const got = await store.get(h.projectId)
           if (!got.ok || got.stored === null || got.stored.archetype !== h.archetype) return failed(h.projectId, 'error', MESSAGES.notSaved)
         }
         const template = DESCRIBE_TEMPLATES[h.archetype]
-        const made = await scriptAndBuild({ projectId: h.projectId, template, request: h.request, scriptCalls: 0 }, buildDescribeUserPrompt(template, h.request), true)
+        const made = await scriptAndBuild(
+          { projectId: h.projectId, template, request: h.request, scriptCalls: 0, provider: h.provider },
+          buildDescribeUserPrompt(template, h.request),
+          true
+        )
         if (!made.ok) return made.result
+        // ChatGPT subscription via @siwc/local is text-only, so finish directly once Blender builds the object.
+        if (h.provider === 'chatgpt') {
+          const readyProject = await saveBuild(h.projectId, h, made.script, made.output, 'ready', { rounds: 0, looksRight: null })
+          if (readyProject === null) return failed(h.projectId, 'error', MESSAGES.notSaved)
+          return { status: 'ready', project: readyProject }
+        }
         const project = await saveBuild(h.projectId, h, made.script, made.output, 'building', { rounds: 0, looksRight: null })
         if (project === null) return failed(h.projectId, 'error', MESSAGES.notSaved)
         // Held from here to the last round, so an update cannot restart the app between rounds.
@@ -536,6 +635,7 @@ export function createDescribeEngine(deps: DescribeEngineDeps): DescribeEngine {
           projectId: h.projectId,
           template,
           request: h.request,
+          provider: h.provider,
           script: made.script,
           nextRound: 1,
           scriptCalls: made.calls,

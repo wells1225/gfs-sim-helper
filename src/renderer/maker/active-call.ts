@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import type { SimsHelperApi } from '../../shared/ipc.ts'
-import type { MakerBuildResult, MakerProject } from '../../shared/model.ts'
+import type { AssistProvider, MakerBuildResult, MakerProject } from '../../shared/model.ts'
 
 /**
  * The one paid Mod Maker call (a build or a fix) running for an api. It lives outside the screen, so leaving
@@ -8,8 +8,8 @@ import type { MakerBuildResult, MakerProject } from '../../shared/model.ts'
  * gets the result. Keyed by the api object, so separate test apis never share a call.
  */
 export type ActivePaidCall =
-  | { kind: 'build'; projectId: string; projectTitle: null; prompt: string; previewId: string }
-  | { kind: 'fix'; projectId: string; projectTitle: string; project: MakerProject; previewId: string }
+  | { kind: 'build'; projectId: string; projectTitle: null; prompt: string; previewId: string; provider?: AssistProvider }
+  | { kind: 'fix'; projectId: string; projectTitle: string; project: MakerProject; previewId: string; provider?: AssistProvider }
 
 export type PaidCallOutcome = { ok: true; result: MakerBuildResult } | { ok: false }
 

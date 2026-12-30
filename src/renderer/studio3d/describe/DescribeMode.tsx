@@ -1,33 +1,41 @@
-import { Eye, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
+import { Eye, KeyRound, LoaderCircle, MessageSquareText, Sparkles, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import type { Studio3dCreatePreview } from '../../../shared/model.ts'
+import type { AssistProvider, AssistStatus, Studio3dCreatePreview } from '../../../shared/model.ts'
 import { useApi } from '../../api.tsx'
+import { ProviderSelect, type ProviderOption } from '../../assist/ProviderSelect.tsx'
 import { StatusText, useErrorShake } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription } from '../../components/ui/alert.tsx'
 import { Button } from '../../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx'
 import { Input } from '../../components/ui/input.tsx'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.tsx'
+import { useOptionalNav } from '../../nav.tsx'
 import { TITLE_CHARS_AT_MOST } from '../words.ts'
 import { runningDescribeJob, startDescribeJob, stopDescribeJob, takeDescribeDone, watchDescribeJob, type DescribeJobRunning } from './active-job.ts'
 import { DESCRIBE_KINDS, DESCRIBE_WORDS_AT_MOST, DID_NOT_GO_THROUGH, MAKING_ALREADY, dollars, eligibilityNote, type DescribeKind } from './words.ts'
 
 /**
- * Describe it: she picks a kind, reviews the opening request, possible follow-ups and estimated cost, then
+ * Describe it: she picks a kind, reviews the opening request (and estimated cost for metered API keys), then
  * Create. Main writes and builds it in the safety box; active-job.ts draws the four-view look-over picture when
  * asked, and keeps going if she leaves this screen.
  */
-export function DescribeMode({ initialPrompt, onCreated }: {
+export function DescribeMode({ initialPrompt, assistStatus = null, onCreated }: {
   initialPrompt?: string
+  assistStatus?: AssistStatus | null
   onCreated: (projectId: string, deferReveal: boolean) => void
 }) {
   const api = useApi()
+  const nav = useOptionalNav()
   const wordsId = useId()
   const titleId = useId()
   const consentId = useId()
   const wordsInput = useRef<HTMLTextAreaElement>(null)
   const review = useRef<HTMLElement>(null)
   const focusPreviewResult = useRef(false)
+  const chatgptReady = assistStatus?.plan === 'ready'
+  const claudeReady = assistStatus?.key === 'set'
+  const [provider, setProvider] = useState<AssistProvider>(() => (chatgptReady ? 'chatgpt' : 'claude'))
+  const userPickedProvider = useRef(false)
   const [kind, setKind] = useState<DescribeKind>('tabletop-decor')
   const [words, setWords] = useState(() => (initialPrompt ?? '').slice(0, DESCRIBE_WORDS_AT_MOST))
   const [title, setTitle] = useState('')
@@ -61,6 +69,12 @@ export function DescribeMode({ initialPrompt, onCreated }: {
   })
 
   useEffect(() => {
+    if (!userPickedProvider.current) {
+      setProvider(chatgptReady ? 'chatgpt' : 'claude')
+    }
+  }, [chatgptReady])
+
+  useEffect(() => {
     sync()
     return watchDescribeJob(api, sync)
   }, [api])
@@ -78,7 +92,16 @@ export function DescribeMode({ initialPrompt, onCreated }: {
     setProblem(null)
     setNote(null)
     try {
-      setPreview(await api.invoke('studio3d:create-preview', { mode: 'describe', archetype: kind, title, prompt: words }))
+      const includeProvider = chatgptReady || userPickedProvider.current
+      setPreview(
+        await api.invoke('studio3d:create-preview', {
+          mode: 'describe',
+          archetype: kind,
+          title,
+          prompt: words,
+          ...(includeProvider ? { provider } : {})
+        })
+      )
     } catch {
       setPreview(null)
       setProblem(DID_NOT_GO_THROUGH)
@@ -102,9 +125,27 @@ export function DescribeMode({ initialPrompt, onCreated }: {
 
   const blocked = preview === null ? null : eligibilityNote(preview)
   const showSent = preview !== null && preview.sendsToClaude && preview.text !== ''
+  const previewIsSubscription = preview?.isSubscription === true || preview?.provider === 'chatgpt'
   const making = job !== null
   const makingHere = making && preview?.id === job.jobId
   const fieldsBusy = makingHere || previewing
+  const showProviderPicker = chatgptReady
+  const providerOptions: ProviderOption[] = [
+    {
+      value: 'chatgpt',
+      name: 'ChatGPT',
+      subtitle: 'Subscription plan · No separate API estimate',
+      statusText: chatgptReady ? 'Ready' : 'Sign in first',
+      disabled: !chatgptReady
+    },
+    {
+      value: 'claude',
+      name: 'Claude',
+      subtitle: 'Anthropic API key · Metered billing',
+      statusText: claudeReady ? 'Ready' : 'Not set up',
+      disabled: !claudeReady
+    }
+  ]
 
   useEffect(() => {
     // Only a preview requested here should move focus. A previous job can fail while she types.
@@ -119,10 +160,25 @@ export function DescribeMode({ initialPrompt, onCreated }: {
       <CardHeader>
         <CardTitle>Describe it</CardTitle>
         <CardDescription>
-          Making an object with Claude is optional and costs money. Review the request and estimated cost for free.
+          {chatgptReady
+            ? 'Describe an object in your own words using your ChatGPT subscription or a Claude API key. Review the request for free.'
+            : 'Making an object with ChatGPT or Claude is optional. Review the request before anything is sent.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {showProviderPicker && (
+          <ProviderSelect
+            label="AI helper for Describe it"
+            value={provider}
+            options={providerOptions}
+            disabled={fieldsBusy}
+            onChange={(next) => {
+              userPickedProvider.current = true
+              setProvider(next)
+              changed()
+            }}
+          />
+        )}
         <section aria-label="Step 1: what kind" className="space-y-2">
           <h3 className="font-medium">1. What kind of thing?</h3>
           <RadioGroup
@@ -194,35 +250,71 @@ export function DescribeMode({ initialPrompt, onCreated }: {
             className="scroll-mb-20 space-y-2 rounded-lg border bg-muted/40 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <h3 className="flex items-center gap-2 font-medium">
-              <MessageSquareText className="size-4" aria-hidden="true" /> What Claude can receive
+              <MessageSquareText className="size-4" aria-hidden="true" />{' '}
+              {previewIsSubscription ? 'What ChatGPT can receive' : 'What Claude can receive'}
             </h3>
             <p className="whitespace-pre-wrap wrap-anywhere rounded-md border bg-background p-3 text-sm">{preview.text}</p>
             <div id={consentId} className="space-y-2 text-sm text-muted-foreground">
-              {blocked === null && !making && (
-                <p>
-                  Choose <strong>Create it</strong> to send Claude this description, the kind of object, its size limits
-                  and Sims Helper’s building rules. Nothing from your game folder is sent.
-                </p>
+              {previewIsSubscription ? (
+                <>
+                  {blocked === null && !making && (
+                    <p>
+                      Choose <strong>Create it</strong> to send ChatGPT this description, the kind of object, its size
+                      limits and Sims Helper’s building rules. Nothing from your game folder is sent.
+                    </p>
+                  )}
+                  <p>
+                    Without another preview, if the first build hits a problem, ChatGPT may also receive the code it
+                    wrote and the error message for one automatic repair. ChatGPT creations skip the optional four-view
+                    picture check.
+                  </p>
+                  <p>
+                    Uses your ChatGPT subscription allowance. No separate API charges or dollar estimates apply.
+                  </p>
+                </>
+              ) : (
+                <>
+                  {blocked === null && !making && (
+                    <p>
+                      Choose <strong>Create it</strong> to send Claude this description, the kind of object, its size limits
+                      and Sims Helper’s building rules. Nothing from your game folder is sent.
+                    </p>
+                  )}
+                  <p>
+                    Without another preview, Claude may get your request again with pictures for up to two checks.
+                    This PC draws four views of the new object. Claude may also get the code it wrote and feedback
+                    for revisions.
+                  </p>
+                  <p>
+                    Anthropic bills these API requests separately, even with ChatGPT connected.
+                  </p>
+                  <p>
+                    <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>,
+                    including checks and fixes. Sims Helper limits spending to $4 per creation.
+                  </p>
+                </>
               )}
-              <p>
-                Without another preview, Claude may get your request again with pictures for up to two checks.
-                This PC draws four views of the new object. Claude may also get the code it wrote and feedback
-                for revisions.
-              </p>
-              <p>
-                Anthropic bills these API requests separately, even with ChatGPT connected.
-              </p>
-              <p>
-                <strong className="text-foreground">Estimated maximum {dollars(preview.estimatedMaxCents)}</strong>,
-                including checks and fixes. Sims Helper limits spending to $4 per creation.
-              </p>
             </div>
           </section>
         )}
 
         {blocked !== null && (
           <Alert variant="info">
-            <AlertDescription>{blocked}</AlertDescription>
+            <AlertDescription className="space-y-2">
+              <p>{blocked}</p>
+              {preview?.eligibility.kind === 'ask-tyler' && preview.eligibility.why === 'no-key' && nav && (
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => nav.go({ screen: 'ai-helpers' })}>
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    Sign in with ChatGPT
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => nav.go({ screen: 'key-setup' })}>
+                    <KeyRound className="size-3.5" aria-hidden="true" />
+                    Set up API key
+                  </Button>
+                </div>
+              )}
+            </AlertDescription>
           </Alert>
         )}
 

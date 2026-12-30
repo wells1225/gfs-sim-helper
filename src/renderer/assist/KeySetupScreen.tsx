@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, KeyRound, LoaderCircle, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, KeyRound, LoaderCircle, ShieldAlert, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { KeySetResult, KeyStatus } from '../../shared/model.ts'
 import { cn } from '@/lib/utils'
@@ -8,6 +8,7 @@ import { Badge } from '../components/ui/badge.tsx'
 import { Button } from '../components/ui/button.tsx'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx'
 import { Input } from '../components/ui/input.tsx'
+import { useOptionalNav } from '../nav.tsx'
 import { ExpandablePanel } from './ExpandablePanel.tsx'
 import { KEY_STATUS_WORDS } from './words.ts'
 import './assist.css'
@@ -21,6 +22,7 @@ const OLD_KEY_KEPT = 'That key was not saved. The key stored before is still the
  */
 export function KeySetupScreen() {
   const api = useApi()
+  const nav = useOptionalNav()
   const field = useRef<HTMLInputElement>(null)
   const live = useRef(true)
   const reqId = useRef(0)
@@ -112,6 +114,7 @@ export function KeySetupScreen() {
             <div className="flex min-w-0 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle>Ask for help setup</CardTitle>
+                <Badge variant="outline">Metered API key</Badge>
                 {status !== null && (
                   <Badge
                     key={status}
@@ -135,8 +138,9 @@ export function KeySetupScreen() {
                 )}
               </div>
               <CardDescription>
-                For Tyler. Paste the Anthropic API key once. It is stored encrypted on this PC and is never shown again.
-                Set a monthly spending cap on the key in the Anthropic console first.
+                For Tyler or anyone using an Anthropic API key. Paste the key once; it is stored encrypted on this PC
+                and never shown again. Set a monthly spending cap in the Anthropic console first. Want to use a ChatGPT
+                subscription instead? Sign in through AI helpers without an API key.
               </CardDescription>
             </div>
           </div>
@@ -236,6 +240,12 @@ export function KeySetupScreen() {
               </>
             )}
           </Button>
+          {nav && (
+            <Button variant="ghost" className="ml-auto" onClick={() => nav.go({ screen: 'ai-helpers' })}>
+              <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+              ChatGPT sign-in
+            </Button>
+          )}
         </CardFooter>
       </Card>
     </main>

@@ -1,11 +1,12 @@
-import { AlertTriangle, CheckCircle2, Download, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Cpu, Download, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Progress as ProgressEvent,
   Studio3dAddonInstallBy,
   Studio3dAddonResult,
   Studio3dAddonStatus,
-  Studio3dComponentStatus
+  Studio3dComponentStatus,
+  Studio3dPcCheckResult
 } from '../../../shared/model.ts'
 import { StatusText, SuccessCheck } from '../../components/motion/MotionPrimitives.tsx'
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert.tsx'
@@ -70,24 +71,37 @@ function progressLabel(progress: ProgressEvent | null): string {
   return `Downloading ${formatSize(progress.done)} of ${formatSize(progress.total)}`
 }
 
-export function AddonSetup() {
+export interface AddonSetupProps {
+  onPcChecked?: (result: Studio3dPcCheckResult) => void
+  onAddonStatusChange?: (status: Studio3dAddonStatus) => void
+  autoInstallSignal?: number
+}
+
+export function AddonSetup({ onPcChecked, onAddonStatusChange, autoInstallSignal = 0 }: AddonSetupProps = {}) {
   const api = useOptionalApi()
   const [status, setStatus] = useState<Studio3dAddonStatus | null>(null)
   const [working, setWorking] = useState<Working>(null)
+  const [checkingPc, setCheckingPc] = useState(false)
   const [progress, setProgress] = useState<ProgressEvent | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const mounted = useRef(true)
   const actionBusyRef = useRef(false)
   const cancelBusyRef = useRef(false)
+  const pcCheckBusyRef = useRef(false)
+  const handledAutoInstallRef = useRef(0)
   const lastStage = useRef<string | null>(null)
   const lastTotal = useRef<number | null>(null)
   // Each status shown has a number; an older answer that arrives late never replaces a newer one.
   const seq = useRef(0)
 
+  const onStatusRef = useRef(onAddonStatusChange)
+  onStatusRef.current = onAddonStatusChange
+
   const show = useCallback((next: Studio3dAddonStatus, asked: number) => {
     if (!mounted.current || asked < seq.current) return
     seq.current = asked
     setStatus(next)
+    onStatusRef.current?.(next)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -190,6 +204,31 @@ export function AddonSetup() {
     }
   }, [api, working, finish, refresh])
 
+  const checkPc = useCallback(async () => {
+    if (!api || pcCheckBusyRef.current || actionBusyRef.current || working !== null) return
+    pcCheckBusyRef.current = true
+    setCheckingPc(true)
+    setMessage(null)
+    try {
+      const checked = await api.invoke('studio3d:pc-check', { localOnly: true })
+      if (!mounted.current) return
+      onPcChecked?.(checked)
+      await refresh()
+    } catch {
+      if (mounted.current) setMessage('Could not check your PC right now. Try again in a moment.')
+    } finally {
+      pcCheckBusyRef.current = false
+      if (mounted.current) setCheckingPc(false)
+    }
+  }, [api, onPcChecked, refresh, working])
+
+  useEffect(() => {
+    if (autoInstallSignal <= 0 || autoInstallSignal === handledAutoInstallRef.current) return
+    if (!status?.ready) return
+    handledAutoInstallRef.current = autoInstallSignal
+    void install('install-all')
+  }, [autoInstallSignal, install, status?.ready])
+
   // An install this screen did not start (she left and came back): watch it until it ends.
   const watching = working === null && status !== null && (status.busy || status.components.some((item) => ACTIVE.has(item.state)))
   useEffect(() => {
@@ -214,12 +253,30 @@ export function AddonSetup() {
           Check your PC first, so Sims Helper knows which 3D tools suit it. Nothing is downloaded until you click
           Install.
         </CardDescription>
+        {message !== null && (
+          <Alert variant="warn">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <AlertDescription>{message}</AlertDescription>
+            </div>
+          </Alert>
+        )}
+        <div>
+          <Button type="button" size="sm" disabled={!api || checkingPc} onClick={() => void checkPc()}>
+            {checkingPc ? (
+              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Cpu className="size-4" aria-hidden="true" />
+            )}
+            {checkingPc ? 'Checking PC…' : 'Check my PC'}
+          </Button>
+        </div>
       </Card>
     )
   }
 
   const items = status.components
-  const busy = working !== null || status.busy
+  const busy = working !== null || status.busy || checkingPc
   const installing = working === 'install' || items.some((item) => ACTIVE.has(item.state))
   const anyInstalled = items.some((item) => item.installedVersion !== null)
   const needsUpdate = items.some((item) => item.state === 'needs-update')
@@ -237,7 +294,24 @@ export function AddonSetup() {
   return (
     <Card className="gap-4 p-5" data-testid="studio3d-addon-setup">
       <CardHeader className="gap-1 p-0">
-        <CardTitle className="text-base">3D tools</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base">3D tools</CardTitle>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => void checkPc()}
+            data-testid="studio3d-recheck-pc"
+          >
+            {checkingPc ? (
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+            )}
+            {checkingPc ? 'Checking PC…' : 'Re-check PC'}
+          </Button>
+        </div>
         <CardDescription>
           These free tools let Sims Helper build 3D furniture and decor on your PC. They go in Sims Helper&apos;s own
           folder and never touch your game, mods or saves.

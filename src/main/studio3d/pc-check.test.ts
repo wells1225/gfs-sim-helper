@@ -19,7 +19,7 @@ import type { Host, NvidiaGpuProbe } from '../locate/host.ts'
 import { resetModFolderRoot } from '../requests/mod-folder.ts'
 import { createContext } from '../services.ts'
 import type { Studio3dAddonResult, Studio3dAddonStatus, Studio3dComponentStatus } from '../../shared/model.ts'
-import { reportAddonOutcome, studio3dHandlers } from './handlers.ts'
+import { reportAddonOutcome, runStartupPcCheck, studio3dHandlers } from './handlers.ts'
 import {
   ADDON_OUTCOME_COMPONENT_IDS,
   ADDON_OUTCOME_COMPONENT_STATES,
@@ -625,5 +625,93 @@ describe('studio3d install outcome in the PC report', () => {
     expect(await readdir(env.modFolder)).toEqual([])
     const throwingClock = { ...env.ctx, clock: { now: () => { throw new Error('clock') } } } as unknown as typeof env.ctx
     await expect(reportAddonOutcome(throwingClock, outcome, env.probeDeps)).resolves.toBeUndefined()
+  })
+
+  it('runStartupPcCheck caches local specs silently without writing pc-reports/ even when Drive is connected, and pc-status awaits it', async () => {
+    const env = await makeTempEnv({ connectModFolder: true })
+
+    let releaseDisk!: (gb: number) => void
+    let markDiskStarted!: () => void
+    const diskStarted = new Promise<void>((resolve) => {
+      markDiskStarted = resolve
+    })
+    const slowDeps: PcProbeDeps = {
+      ...env.probeDeps,
+      freeDiskGB: () => {
+        markDiskStarted()
+        return new Promise<number>((resolve) => {
+          releaseDisk = resolve
+        })
+      }
+    }
+
+    const startupPromise = runStartupPcCheck(env.ctx, slowDeps)
+    const statusPromise = env.handlers['studio3d:pc-status']()
+
+    // Wait until the hardware probe enters freeDiskGB, then release it and verify pc-status waited.
+    await diskStarted
+    releaseDisk(142.5)
+    const [startupResult, status] = await Promise.all([startupPromise, statusPromise])
+    expect(startupResult?.tier).toBe('mid-local')
+    expect(status.lastCheck).toEqual(startupResult)
+
+    // Strictly local-only: nothing written to Sims Helper Mods/pc-reports/
+    expect(await readdir(env.modFolder)).toEqual([])
+
+    // Subsequent localOnly studio3d:pc-check also writes nothing to Sims Helper Mods/
+    const localAgain = await env.handlers['studio3d:pc-check']({ localOnly: true })
+    expect(localAgain.tier).toBe('mid-local')
+    expect(await readdir(env.modFolder)).toEqual([])
+
+    // Explicit non-local check still writes one deduplicated pc-report because startup never reported it.
+    await env.handlers['studio3d:pc-check']()
+    expect(await readdir(join(env.modFolder, 'pc-reports'))).toHaveLength(1)
+  })
+
+  it('never downgrades a saved tier when silent startup GPU probe returns null or after that tier tools are installed and disk drops', async () => {
+    const env = await makeTempEnv({
+      gpu: { name: 'NVIDIA GeForce RTX 5080', vramMB: 16_384, driverVersion: '580.40', computeCap: '12.0' }
+    })
+    const highDeps: PcProbeDeps = {
+      ...env.probeDeps,
+      totalmem: () => 32 * 1024 ** 3,
+      freeDiskGB: async () => 45
+    }
+    const first = await runStartupPcCheck(env.ctx, highDeps)
+    expect(first?.tier).toBe('high-local')
+
+    // Case 1: silent startup probe times out / returns no NVIDIA GPU -> keeps saved high-local tier
+    env.setGpu(null)
+    const afterTimeout = await runStartupPcCheck(env.ctx, highDeps)
+    expect(afterTimeout?.tier).toBe('high-local')
+    expect((await env.handlers['studio3d:pc-status']()).lastCheck?.tier).toBe('high-local')
+
+    // Case 2: GPU is present and high-local tools are installed, but free disk dropped to 8 GB -> keeps high-local
+    env.setGpu({ name: 'NVIDIA GeForce RTX 5080', vramMB: 16_384, driverVersion: '580.40', computeCap: '12.0' })
+    const addonDir = join(env.paths.dataDir, 'addons', 'studio3d')
+    await mkdir(addonDir, { recursive: true })
+    await writeFile(
+      join(addonDir, 'installed.json'),
+      JSON.stringify({
+        format: 1,
+        components: {
+          blender: { version: '5.2.5', files: [] },
+          autoremesher: { version: '1.2.0', files: [] },
+          'trellis-cpp': { version: 'v0.8.1', files: [] },
+          'trellis2-q8': { version: 'a57397bd', files: [] }
+        }
+      })
+    )
+    const lowDiskDeps: PcProbeDeps = {
+      ...highDeps,
+      freeDiskGB: async () => 8
+    }
+    const afterInstallRestart = await runStartupPcCheck(env.ctx, lowDiskDeps)
+    expect(afterInstallRestart?.tier).toBe('high-local')
+    const afterManualRecheck = await env.handlers['studio3d:pc-check']({ localOnly: true })
+    // Explicit pc-check uses env.probeDeps (142.5 GB), test with lowDisk via runStartupPcCheck already verified above;
+    // also verify stored state stayed high-local.
+    expect(afterManualRecheck.tier).toBe('high-local')
+    expect((await env.handlers['studio3d:pc-status']()).lastCheck?.tier).toBe('high-local')
   })
 })

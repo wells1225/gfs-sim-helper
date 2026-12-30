@@ -1,5 +1,6 @@
 import type { Handlers } from '../../shared/ipc.ts'
-import type { MakerProject, MakerStatus } from '../../shared/model.ts'
+import type { AssistProvider, MakerProject, MakerStatus } from '../../shared/model.ts'
+import { planState, type PlanSource } from '../assist/plan.ts'
 import type { AppContext } from '../ports.ts'
 import { MAKER_PER_MOD_CAP_CENTS, readBudgetSummary } from './budget.ts'
 import { createMakerEngine } from './engine.ts'
@@ -16,18 +17,26 @@ export type MakerChannel =
   | 'maker:fix-preview'
   | 'maker:fix'
 
-export function makerHandlers(ctx: AppContext): Handlers<MakerChannel> {
+export function makerHandlers(ctx: AppContext, plan?: PlanSource): Handlers<MakerChannel> {
   const budgetDeps = { gate: ctx.gate, paths: ctx.paths, clock: ctx.clock }
   const store = createMakerStore({ gate: ctx.gate, paths: ctx.paths })
-  const engine = createMakerEngine(ctx, store)
+  const engine = createMakerEngine(ctx, store, plan)
 
   return {
     async 'maker:status'(): Promise<MakerStatus> {
-      const [keyStatus, { summary: budget }] = await Promise.all([ctx.keyStore.status(), readBudgetSummary(budgetDeps)])
+      const [keyStatus, { summary: budget }, resolvedPlan] = await Promise.all([
+        ctx.keyStore.status(),
+        readBudgetSummary(budgetDeps),
+        plan ? planState(await plan) : Promise.resolve(undefined)
+      ])
+      const planReady = resolvedPlan === 'ready'
+      const defaultProvider: AssistProvider = planReady ? 'chatgpt' : 'claude'
       return {
         keyStatus,
+        ...(resolvedPlan !== undefined ? { planStatus: resolvedPlan } : {}),
+        defaultProvider,
         budget,
-        canBuild: keyStatus === 'set' && !budget.monthlyCapReached && !budget.damaged
+        canBuild: planReady || (keyStatus === 'set' && !budget.monthlyCapReached && !budget.damaged)
       }
     },
 

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import type { FormEvent, ReactNode } from 'react'
 import type {
+  AssistProvider,
   MakerAskTylerReason,
   MakerBuildFailure,
   MakerBuildPreview,
@@ -45,8 +46,8 @@ export type BuildStep =
   | { phase: 'previewing' }
   | { phase: 'preview'; preview: MakerBuildPreview; building: boolean }
   | { phase: 'ready'; project: MakerProject }
-  | { phase: 'ask-tyler'; why: MakerAskTylerReason; message: string }
-  | { phase: 'failed'; why: MakerBuildFailure; detail: string; projectId: string | null }
+  | { phase: 'ask-tyler'; why: MakerAskTylerReason; message: string; provider?: AssistProvider }
+  | { phase: 'failed'; why: MakerBuildFailure; detail: string; projectId: string | null; provider?: AssistProvider }
 
 export interface BuildModCardProps {
   buildStep: BuildStep
@@ -54,6 +55,7 @@ export interface BuildModCardProps {
   retryProjectId: string | null
   /** The draft she was continuing is already finished or no longer active. */
   staleDraft?: boolean
+  isSubscription?: boolean
   previewError: string | null
   isActionBusy: boolean
   budgetDamaged: boolean
@@ -68,6 +70,7 @@ export interface BuildModCardProps {
   onEditIdea(): void
   onMakeAnother(): void
   onInstall(project: MakerProject): void
+  onOpenChatGpt?(): void
   onOpenKeySetup(): void
   onAskTyler(): void
   furnitureOption?: ReactNode
@@ -78,6 +81,7 @@ export function BuildModCard({
   prompt,
   retryProjectId,
   staleDraft = false,
+  isSubscription = false,
   previewError,
   isActionBusy,
   budgetDamaged,
@@ -92,6 +96,7 @@ export function BuildModCard({
   onEditIdea,
   onMakeAnother,
   onInstall,
+  onOpenChatGpt,
   onOpenKeySetup,
   onAskTyler,
   furnitureOption
@@ -128,8 +133,9 @@ export function BuildModCard({
                 <div className="flex flex-1 flex-col gap-2">
                   <AlertTitle>That earlier draft is already done</AlertTitle>
                   <AlertDescription>
-                    The draft you were continuing is already finished or no longer active, so nothing was sent. Click
-                    Start a new idea to make this a new mod with its own spending limit. Your words stay as they are.
+                    {isSubscription
+                      ? 'The draft you were continuing is already finished or no longer active, so nothing was sent. Click Start a new idea to begin a fresh mod. Your words stay as they are.'
+                      : 'The draft you were continuing is already finished or no longer active, so nothing was sent. Click Start a new idea to make this a new mod with its own spending limit. Your words stay as they are.'}
                   </AlertDescription>
                   <div>
                     <Button
@@ -147,7 +153,11 @@ export function BuildModCard({
             </Alert>
           ) : retryProjectId && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-              <span>Continuing your previous draft so it stays under the same mod limit.</span>
+              <span>
+                {isSubscription
+                  ? 'Continuing your previous draft.'
+                  : 'Continuing your previous draft so it stays under the same mod limit.'}
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
@@ -296,6 +306,7 @@ export function BuildModCard({
 
   if (buildStep.phase === 'preview') {
     const { eligibility } = buildStep.preview
+    const isSubPreview = buildStep.preview.isSubscription === true || buildStep.preview.provider === 'chatgpt'
     return (
       <Card className="gap-4 p-5">
         <CardHeader className="gap-2 p-0">
@@ -306,9 +317,15 @@ export function BuildModCard({
                 Personal names and folder paths are removed first. Open the exact message below to see every word.
               </CardDescription>
             </div>
-            <Badge variant="secondary" className="shrink-0 tabular-nums">
-              Up to {formatDollars(buildStep.preview.estimatedMaxCents)}
-            </Badge>
+            {isSubPreview ? (
+              <Badge variant="info" className="shrink-0">
+                ChatGPT subscription
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className="shrink-0 tabular-nums">
+                Up to {formatDollars(buildStep.preview.estimatedMaxCents)}
+              </Badge>
+            )}
           </div>
         </CardHeader>
 
@@ -341,6 +358,12 @@ export function BuildModCard({
                       <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                       Ask Tyler instead
                     </Button>
+                    {eligibility.why === 'no-key' && onOpenChatGpt && (
+                      <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                        <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                        Sign in with ChatGPT
+                      </Button>
+                    )}
                     {eligibility.why === 'no-key' && (
                       <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                         <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -449,6 +472,12 @@ export function BuildModCard({
                   <Send className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Ask Tyler instead
                 </Button>
+                {buildStep.why === 'no-key' && onOpenChatGpt && (
+                  <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                    <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                    Sign in with ChatGPT
+                  </Button>
+                )}
                 {buildStep.why === 'no-key' && (
                   <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenKeySetup}>
                     <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -466,7 +495,7 @@ export function BuildModCard({
     )
   }
 
-  const copy = buildFailureCopy(buildStep.why, buildStep.detail, 'build')
+  const copy = buildFailureCopy(buildStep.why, buildStep.detail, 'build', buildStep.provider)
   return (
     <Card className="gap-4 p-5">
       <Alert variant="warn">
@@ -480,6 +509,12 @@ export function BuildModCard({
                 <Button size="sm" disabled={budgetDamaged || isActionBusy} onClick={() => onRetryPreview(buildStep.projectId)}>
                   <RefreshCw className="size-4" strokeWidth={1.75} aria-hidden="true" />
                   Try again
+                </Button>
+              )}
+              {copy.showChatGpt && onOpenChatGpt && (
+                <Button variant="outline" size="sm" className="bg-card text-foreground" onClick={onOpenChatGpt}>
+                  <Sparkles className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                  {copy.chatGptActionLabel ?? 'Sign in with ChatGPT'}
                 </Button>
               )}
               {copy.showKeySetup && (

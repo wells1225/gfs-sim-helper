@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Studio3dProject } from '../../shared/model.ts'
+import type { AssistStatus, Studio3dAddonStatus, Studio3dPcCheckResult, Studio3dProject } from '../../shared/model.ts'
 import { useApi } from '../api.tsx'
-import { claimFirstCreationCelebration } from '../lib/preferences.ts'
+import { CreateRoutingBanner } from '../create/CreateRoutingBanner.tsx'
+import { Local3dPromptDialog } from '../create/Local3dPromptDialog.tsx'
+import { isLocalGpuCapableTier, resolveCreateRouting, shouldOfferLocal3dPopup } from '../create/routing.ts'
+import { claimFirstCreationCelebration, dismissLocal3dPrompt, isLocal3dPromptDismissed } from '../lib/preferences.ts'
+import { useOptionalNav } from '../nav.tsx'
 import { ModularBuilder } from './builder/ModularBuilder.tsx'
 import type { ChairDraft } from './builder/chair-draft.ts'
 import { Creations } from './creations/Creations.tsx'
@@ -24,8 +28,15 @@ function jumpTo(id: string, block: ScrollLogicalPosition = 'start') {
 }
 
 /** The 3D Creator: Picture mode and the builder work with no download; the add-on card sets up the other ways to make things. */
-export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
+export function Studio3dScreen({
+  initialPrompt,
+  autoInstall3d
+}: {
+  initialPrompt?: string
+  autoInstall3d?: boolean
+}) {
   const api = useApi()
+  const nav = useOptionalNav()
   const [projects, setProjects] = useState<Studio3dProject[] | null | 'failed'>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null)
@@ -35,9 +46,16 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
   const [missingCreation, setMissingCreation] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [showFirstConfetti, setShowFirstConfetti] = useState(false)
-  const [lowMemory, setLowMemory] = useState(false)
+  const [pcCheck, setPcCheck] = useState<Studio3dPcCheckResult | null>(null)
+  const [addonStatus, setAddonStatus] = useState<Studio3dAddonStatus | null>(null)
+  const [assistStatus, setAssistStatus] = useState<AssistStatus | null>(null)
+  const [promptDismissed, setPromptDismissed] = useState<boolean>(() => isLocal3dPromptDismissed())
+  const [popupOpen, setPopupOpen] = useState(false)
+  const [autoInstallSignal, setAutoInstallSignal] = useState(0)
+  const autoInstallConsumedRef = useRef(false)
   const [builderDraft, setBuilderDraft] = useState<ChairDraft | null>(null)
   const asked = useRef(0)
+  const lowMemory = pcCheck?.tier === 'tight-local'
 
   const reveal = useCallback((id: string) => {
     setDeferredId(null)
@@ -104,18 +122,88 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
     void api
       .invoke('studio3d:pc-status')
       .then((status) => {
-        if (active) setLowMemory(status?.lastCheck?.tier === 'tight-local')
+        if (active) setPcCheck(status?.lastCheck ?? null)
       })
       .catch(() => {
         // Leave standard UI note if PC status could not be read.
+      })
+    void api
+      .invoke('assist:status')
+      .then((status) => {
+        if (active) setAssistStatus(status)
+      })
+      .catch(() => {
+        // Leave default provider state when assist status is unavailable.
       })
     return () => {
       active = false
     }
   }, [api])
 
+  const offerLocalPopup = shouldOfferLocal3dPopup({
+    pcCheck,
+    addon: addonStatus,
+    dismissed: promptDismissed
+  })
+
+  useEffect(() => {
+    if (offerLocalPopup) setPopupOpen(true)
+  }, [offerLocalPopup])
+
+  useEffect(() => {
+    if (!autoInstall3d || autoInstallConsumedRef.current) return
+    if (!addonStatus?.ready) return
+    autoInstallConsumedRef.current = true
+    nav?.go(
+      { screen: 'studio3d', ...(initialPrompt !== undefined ? { initialPrompt } : {}) },
+      { replace: true }
+    )
+    setAutoInstallSignal((n) => n + 1)
+    document.querySelector('[data-testid="studio3d-addon-setup"]')?.scrollIntoView?.({ block: 'start' })
+  }, [autoInstall3d, addonStatus?.ready, initialPrompt, nav])
+
+  const routingSummary =
+    pcCheck !== null
+      ? resolveCreateRouting({
+          surface: 'furniture',
+          pcCheck,
+          addon: addonStatus,
+          chatgptReady: assistStatus?.plan === 'ready',
+          claudeKeyReady: assistStatus?.key === 'set'
+        })
+      : null
+
+  const popupTier = pcCheck && isLocalGpuCapableTier(pcCheck.tier) ? pcCheck.tier : null
+
   return (
     <section aria-labelledby="studio3d-title" className="space-y-6">
+      {popupTier && (
+        <Local3dPromptDialog
+          open={popupOpen}
+          tier={popupTier}
+          addon={addonStatus}
+          onAccept={() => {
+            dismissLocal3dPrompt()
+            setPromptDismissed(true)
+            setPopupOpen(false)
+            setAutoInstallSignal((n) => n + 1)
+            document.querySelector('[data-testid="studio3d-addon-setup"]')?.scrollIntoView?.({ block: 'start' })
+          }}
+          onDecline={() => {
+            dismissLocal3dPrompt()
+            setPromptDismissed(true)
+          }}
+          onClose={() => setPopupOpen(false)}
+          onOpenChatGpt={() => {
+            setPopupOpen(false)
+            nav?.go({ screen: 'ai-helpers' })
+          }}
+          onOpenKeySetup={() => {
+            setPopupOpen(false)
+            nav?.go({ screen: 'key-setup' })
+          }}
+        />
+      )}
       <header className="space-y-1">
         <h1 id="studio3d-title" className="studio-heading font-display text-3xl font-semibold leading-tight tracking-tight">
           Make furniture
@@ -153,7 +241,20 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
       <section id="studio3d-build" aria-label="Build your own" tabIndex={-1} className="scroll-mt-4 rounded-2xl">
         <ModularBuilder draft={builderDraft} onCreated={(project) => handleCreated(project.id)} />
       </section>
-      <DescribeMode initialPrompt={initialPrompt} onCreated={handleCreated} />
+      {routingSummary && (
+        <CreateRoutingBanner
+          summary={routingSummary}
+          onInstallLocal={() => {
+            document.querySelector('[data-testid="studio3d-addon-setup"]')?.scrollIntoView?.({ block: 'start' })
+          }}
+          onSwitchToCloud={() => jumpTo('studio3d-describe')}
+          onOpenChatGpt={nav ? () => nav.go({ screen: 'ai-helpers' }) : undefined}
+          onOpenKeySetup={nav ? () => nav.go({ screen: 'key-setup' }) : undefined}
+        />
+      )}
+      <section id="studio3d-describe" tabIndex={-1} className="scroll-mt-4">
+        <DescribeMode initialPrompt={initialPrompt} assistStatus={assistStatus} onCreated={handleCreated} />
+      </section>
       <Creations
         projects={projects}
         openId={openId}
@@ -179,7 +280,11 @@ export function Studio3dScreen({ initialPrompt }: { initialPrompt?: string }) {
           onBuildUsableChair={setBuilderDraft}
           onCreated={(project) => handleCreated(project.id)}
         />
-        <AddonSetup />
+        <AddonSetup
+          onPcChecked={setPcCheck}
+          onAddonStatusChange={setAddonStatus}
+          autoInstallSignal={autoInstallSignal}
+        />
       </section>
     </section>
   )

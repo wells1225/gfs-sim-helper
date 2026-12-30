@@ -173,7 +173,7 @@ export function ProviderSelect({
   if (!selected) return null
 
   return (
-    <div ref={rootRef} className="relative flex flex-col gap-1.5">
+    <div ref={rootRef} className="assist-scope relative flex flex-col gap-1.5">
       <span id={labelId} className="text-sm font-medium text-foreground">
         {label}
       </span>
